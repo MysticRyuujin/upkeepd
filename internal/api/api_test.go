@@ -70,6 +70,8 @@ func newTestServerWithAccess(t *testing.T, access config.AccessEnv) *client {
 		ListenAddr:  ":0",
 		DataDir:     t.TempDir(),
 		AutoMigrate: false,
+		// The CalDAV server the tests connect to is on loopback.
+		CalDAVAllowPrivate: true,
 		Attachments: config.Attachments{
 			MaxBytes:          1 << 20,
 			MaxHouseholdBytes: 8 << 20,
@@ -94,7 +96,7 @@ func newTestServerWithAccess(t *testing.T, access config.AccessEnv) *client {
 	if err != nil {
 		t.Fatalf("NewGoogle: %v", err)
 	}
-	caldavSvc, err := service.NewCalDAV(db, links, clock, secret, base.String())
+	caldavSvc, err := service.NewCalDAV(db, links, clock, secret, base.String(), cfg.CalDAVAllowPrivate)
 	if err != nil {
 		t.Fatalf("NewCalDAV: %v", err)
 	}
@@ -863,5 +865,52 @@ func TestScheduleReadsBackInWriteForm(t *testing.T) {
 	_, detail = c.do(http.MethodGet, "/api/v1/households/"+hh+"/tasks/"+allDay["id"].(string), nil)
 	if v, present := detail["schedule"].(map[string]any)["local_time"]; !present || v != nil {
 		t.Errorf("all-day local_time = %#v (present %v), want null", v, present)
+	}
+}
+
+// The foreign key on assigned_to only says the user exists. A chore assigned
+// to somebody outside the household would show in a feed scoped to them.
+func TestTaskAssigneeMustBeAHouseholdMember(t *testing.T) {
+	c := newTestServer(t)
+	ownerID := c.register()
+	hh := c.createHousehold()
+	strangerID := c.secondClient().register()
+	member := c.joinAs(hh, "member")
+	memberID := member.me()["id"].(string)
+
+	task := func(assignee string) (*http.Response, map[string]any) {
+		return c.do(http.MethodPost, "/api/v1/households/"+hh+"/tasks", map[string]any{
+			"title": "Bins out", "assigned_to": assignee,
+			"schedule": map[string]any{
+				"kind": "fixed", "local_time": "07:00", "rrule": "FREQ=WEEKLY;BYDAY=TU",
+			},
+		})
+	}
+
+	if resp, body := task(strangerID); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("create assigned to a stranger = %d %v, want 400", resp.StatusCode, body)
+	}
+	resp, created := task(memberID)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create assigned to a member = %d %v", resp.StatusCode, created)
+	}
+	path := "/api/v1/households/" + hh + "/tasks/" + created["id"].(string)
+
+	if resp, body := c.do(http.MethodPatch, path, map[string]any{"assigned_to": strangerID}); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("reassign to a stranger = %d %v, want 400", resp.StatusCode, body)
+	}
+	if resp, body := c.do(http.MethodPatch, path, map[string]any{"assigned_to": ownerID}); resp.StatusCode != http.StatusOK {
+		t.Errorf("reassign to the owner = %d %v, want 200", resp.StatusCode, body)
+	}
+	if resp, body := c.do(http.MethodPatch, path, map[string]any{"assigned_to": memberID}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("reassign to the member = %d %v, want 200", resp.StatusCode, body)
+	}
+
+	if resp, _ := c.do(http.MethodDelete, "/api/v1/households/"+hh+"/members/"+memberID, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove member = %d", resp.StatusCode)
+	}
+	_, got := c.do(http.MethodGet, path, nil)
+	if assignee := got["task"].(map[string]any)["assigned_to"]; assignee != nil {
+		t.Errorf("assigned_to = %v after the assignee was removed, want null", assignee)
 	}
 }

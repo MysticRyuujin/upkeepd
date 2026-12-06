@@ -599,7 +599,7 @@ type AuthToken struct {
 type CalendarAccount struct {
 	ID               uuid.UUID          `json:"id"`
 	HouseholdID      uuid.UUID          `json:"household_id"`
-	UserID           uuid.UUID          `json:"user_id"`
+	UserID           *uuid.UUID         `json:"user_id"`
 	Provider         CalendarProvider   `json:"provider"`
 	ExternalID       string             `json:"external_id"`
 	DisplayName      string             `json:"display_name"`
@@ -614,6 +614,8 @@ type CalendarAccount struct {
 	LastError        *string            `json:"last_error"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	RevokedAt        pgtype.Timestamptz `json:"revoked_at"`
+	HomeOrigin       *string            `json:"home_origin"`
 }
 
 type Completion struct {
@@ -638,6 +640,7 @@ type CompletionToken struct {
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
 	RevokedAt          pgtype.Timestamptz `json:"revoked_at"`
 	UsedAt             pgtype.Timestamptz `json:"used_at"`
+	LinkEpoch          int32              `json:"link_epoch"`
 }
 
 type Credential struct {
@@ -678,6 +681,7 @@ type Household struct {
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 	RollOverdueEvents bool               `json:"roll_overdue_events"`
+	LinkEpoch         int32              `json:"link_epoch"`
 }
 
 type HouseholdMember struct {

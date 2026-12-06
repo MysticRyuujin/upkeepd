@@ -131,6 +131,10 @@ func (g *Google) pushTasks(
 		q := dbgen.New(tx)
 		now := g.clock.Now()
 
+		household, err := q.GetHousehold(ctx, account.HouseholdID)
+		if err != nil {
+			return err
+		}
 		rows, err := q.FeedOccurrences(ctx, dbgen.FeedOccurrencesParams{
 			HouseholdID: account.HouseholdID,
 			Since:       pgtype.Timestamptz{Time: now.Add(-7 * 24 * time.Hour), Valid: true},
@@ -162,7 +166,7 @@ func (g *Google) pushTasks(
 				continue
 			}
 
-			secret, err := g.links.IssueFor(ctx, q, account.HouseholdID, occ.ID, occ.ScheduleRevisionID, existing)
+			secret, err := g.links.IssueFor(ctx, q, account.HouseholdID, household.LinkEpoch, occ.ID, occ.ScheduleRevisionID, existing)
 			if err != nil {
 				return err
 			}
@@ -235,21 +239,18 @@ func (g *Google) pushTasks(
 		}
 
 		occurrenceID := item.occ.ID
-		if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
-			_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
-				HouseholdID:  account.HouseholdID,
-				AccountID:    account.ID,
-				OccurrenceID: &occurrenceID,
-				ExternalID:   written.ID,
-				// Prefixed so a task mapping is never mistaken for a calendar
-				// event mapping on the same account.
-				CalendarID: taskSurfacePrefix + listID,
-				// Stored, or the skip above can never fire: the upsert writes
-				// whatever it is given, so omitting the hash cleared it on
-				// every pass and the next one had nothing to compare.
-				PayloadHash: hash,
-			})
-			return err
+		if err := recordWrite(ctx, g.db, account, dbgen.UpsertExternalEventParams{
+			HouseholdID:  account.HouseholdID,
+			AccountID:    account.ID,
+			OccurrenceID: &occurrenceID,
+			ExternalID:   written.ID,
+			// Prefixed so a task mapping is never mistaken for a calendar
+			// event mapping on the same account.
+			CalendarID: taskSurfacePrefix + listID,
+			// Stored, or the skip above can never fire: the upsert writes
+			// whatever it is given, so omitting the hash cleared it on
+			// every pass and the next one had nothing to compare.
+			PayloadHash: hash,
 		}); err != nil {
 			return err
 		}
@@ -313,6 +314,9 @@ func (g *Google) pullTaskCompletions(
 		for _, task := range page.Items {
 			res.Pulled++
 			if err := g.applyTask(ctx, log, account, task); err != nil {
+				if errors.Is(err, ErrAccountDisconnected) {
+					return err
+				}
 				log.Warn("apply google task", "task", task.ID, "error", err)
 				applyFailures = append(applyFailures, fmt.Errorf("task %s: %w", task.ID, err))
 			}
@@ -380,6 +384,10 @@ func (g *Google) applyTask(
 		return nil
 	}
 
+	if err := checkNotRevoked(ctx, g.db, account); err != nil {
+		return err
+	}
+
 	performed, ok := task.CompletedAt()
 	if !ok {
 		performed = g.clock.Now()
@@ -391,7 +399,7 @@ func (g *Google) applyTask(
 		// The real completion time from the user's own device, so a
 		// completion-anchored schedule anchors on when the work was done.
 		PerformedAt: performed,
-		ActorUserID: &account.UserID,
+		ActorUserID: account.UserID,
 		Source:      dbgen.CompletionSourceGoogle,
 	})
 	if err != nil {

@@ -16,9 +16,26 @@ SELECT * FROM ics_feeds
 WHERE household_id = $1 AND revoked_at IS NULL
 ORDER BY created_at;
 
--- name: RevokeFeed :execrows
+-- name: RevokeFeed :one
 UPDATE ics_feeds SET revoked_at = now()
-WHERE household_id = $1 AND id = $2 AND revoked_at IS NULL;
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NULL
+RETURNING action_links;
+
+-- A member who leaves keeps no feed: neither one they made, whose URL they
+-- hold, nor one scoped to them.
+-- name: RevokeFeedsForUser :exec
+UPDATE ics_feeds SET revoked_at = now()
+WHERE household_id = $1 AND revoked_at IS NULL
+  AND (created_by = sqlc.arg(user_id)::uuid OR user_id = sqlc.arg(user_id)::uuid);
+
+-- Locked, so a render and a revoke of the same feed run one after the other.
+-- A render that only read the row could pass this check, lose the race to a
+-- revoke that also raises the link epoch, and then issue links at the new
+-- epoch for a feed that no longer exists.
+-- name: LockLiveFeed :one
+SELECT id FROM ics_feeds
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NULL
+FOR NO KEY UPDATE;
 
 -- name: TouchFeed :exec
 UPDATE ics_feeds SET last_read_at = now() WHERE id = $1;
@@ -58,8 +75,8 @@ LIMIT sqlc.arg(max_rows);
 -- expiry out so a long-lived event does not lose its link mid-life.
 -- name: UpsertCompletionToken :one
 INSERT INTO completion_tokens
-    (token_hash, household_id, occurrence_id, schedule_revision_id, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+    (token_hash, household_id, occurrence_id, schedule_revision_id, expires_at, link_epoch)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (token_hash) DO UPDATE
 SET schedule_revision_id = EXCLUDED.schedule_revision_id,
     expires_at           = EXCLUDED.expires_at,

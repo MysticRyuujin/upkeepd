@@ -31,6 +31,11 @@ type CompleteInput struct {
 	// MeterValue is the reading at completion, which resets the threshold
 	// cycle for a meter schedule.
 	MeterValue *float64
+
+	// LinkEpoch is set for a completion link. The completion is refused unless
+	// the household is still at this epoch when it is written, so a link
+	// withdrawn between its lookup and this transaction completes nothing.
+	LinkEpoch *int32
 }
 
 // CompleteResult reports what a completion did.
@@ -56,6 +61,22 @@ func (s *Tasks) Complete(ctx context.Context, in CompleteInput) (CompleteResult,
 
 	err := s.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+
+		if in.LinkEpoch != nil {
+			// Held to the end of the transaction, and taken before the
+			// occurrence. A withdrawal of the links updates the household row,
+			// so it either lands first and this link is refused, or it waits
+			// until this completion is committed. A plain read let the
+			// withdrawal return while this transaction still waited for the
+			// occurrence, and the withdrawn link then completed it.
+			epoch, err := q.LockLinkEpoch(ctx, in.HouseholdID)
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && epoch != *in.LinkEpoch) {
+				return ErrTokenRetired
+			}
+			if err != nil {
+				return err
+			}
+		}
 
 		// Locked, not merely read: the transition below is decided from this
 		// state and then written, and two concurrent changes that both read

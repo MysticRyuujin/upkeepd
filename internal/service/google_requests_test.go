@@ -61,6 +61,9 @@ func (f *fakeGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPatch:
+		_, _ = io.Copy(w, r.Body)
+	case call == "POST /revoke":
 	case call == "GET /tasks/users/@me/lists":
 		_, _ = io.WriteString(w, `{"items":[{"id":"list-1","title":"Upkeepd"}]}`)
 	case call == "GET /tasks/lists/list-1/tasks":
@@ -300,8 +303,165 @@ func TestGoogleConnectRechecksTheRoleAtTheCallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("callback as the admin who started: %v", err)
 	}
-	if account.UserID != admin.ID || account.HouseholdID != hh.ID {
+	if account.UserID == nil || *account.UserID != admin.ID || account.HouseholdID != hh.ID {
 		t.Errorf("connected for user %s in %s, want %s in %s",
 			account.UserID, account.HouseholdID, admin.ID, hh.ID)
+	}
+}
+
+// A completion link is part of what a task carries, so withdrawing the
+// household's links has to reach Google on the next sync. The payload hash
+// covers the notes, and the link is in them.
+func TestWithdrawnLinksAreRewrittenOnTheNextSync(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if _, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household,
+		Title:       "Test the sump pump",
+		Schedule: ScheduleInput{
+			Kind: domain.KindOneTime, Timezone: "America/Chicago", AllDay: true,
+			DueOn: time.Date(2026, 9, 5, 0, 0, 0, 0, time.UTC),
+		},
+	}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	account, _ := seedGoogleAccount(t, f.db, f.household, f.user, []string{google.ScopeTasks})
+	secret := make([]byte, 32)
+	g, err := NewGoogle(f.db, NewLinks(f.db, f.tasks, f.clock, secret), f.clock, secret, "https://upkeepd.test")
+	if err != nil {
+		t.Fatalf("NewGoogle: %v", err)
+	}
+	fake := newFakeGoogle(t)
+	g.endpoints = fake.endpoints()
+	account = withAccessToken(t, g, account)
+
+	if _, err := g.SyncTasks(ctx, discardLog(), account); err != nil {
+		t.Fatalf("first SyncTasks: %v", err)
+	}
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		return dbgen.New(tx).BumpLinkEpoch(ctx, f.household)
+	}); err != nil {
+		t.Fatalf("BumpLinkEpoch: %v", err)
+	}
+
+	fake.reset()
+	second, err := g.SyncTasks(ctx, discardLog(), account)
+	if err != nil {
+		t.Fatalf("second SyncTasks: %v", err)
+	}
+	if second.Updated != 1 {
+		t.Errorf("Updated = %d after the links were withdrawn, want 1; requests:\n%s",
+			second.Updated, strings.Join(fake.calls(), "\n"))
+	}
+}
+
+func TestRevokedGoogleAccountIsEmptiedAndForgotten(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	member := f.addMember(t, dbgen.MemberRoleAdmin)
+
+	account, _ := seedGoogleAccount(t, f.db, f.household, member,
+		[]string{google.ScopeCalendar, google.ScopeTasks})
+	kept, _ := seedGoogleAccountAs(t, f.db, f.household, f.user, "owner@example.com",
+		[]string{google.ScopeCalendar})
+
+	g := googleForTest(t, f.db)
+	fake := newFakeGoogle(t)
+	g.endpoints = fake.endpoints()
+
+	if err := g.ForgetRevoked(ctx, account); err != nil {
+		t.Fatalf("ForgetRevoked before the removal: %v", err)
+	}
+	if got, _ := g.ListAccounts(ctx, f.household); len(got) != 2 {
+		t.Fatalf("accounts = %d after forgetting one that was never revoked, want 2", len(got))
+	}
+
+	var queued []uuid.UUID
+	err := NewHouseholds(f.db).RemoveMember(ctx, f.household, member, dbgen.MemberRoleOwner,
+		func(_ context.Context, _ pgx.Tx, _, accountID uuid.UUID) error {
+			queued = append(queued, accountID)
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+	if len(queued) != 1 || queued[0] != account.ID {
+		t.Fatalf("cleanup queued for %v, want only %s", queued, account.ID)
+	}
+
+	// Hidden at once, before the cleanup has run, and written to by nothing.
+	listed, err := g.ListAccounts(ctx, f.household)
+	if err != nil {
+		t.Fatalf("ListAccounts: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != kept.ID {
+		t.Errorf("accounts listed after the removal = %v, want only the owner's", listed)
+	}
+	for id, live := range liveMappings(t, f.db, f.household, account.ID) {
+		if live {
+			t.Errorf("mapping %s is still live on a revoked account", id)
+		}
+	}
+	for id, live := range liveMappings(t, f.db, f.household, kept.ID) {
+		if !live {
+			t.Errorf("mapping %s on another member's account was retired", id)
+		}
+	}
+
+	if err := g.RemoveRemote(ctx, discardLog(), withAccessToken(t, g, account)); err != nil {
+		t.Fatalf("RemoveRemote: %v", err)
+	}
+	calls := strings.Join(fake.calls(), "\n")
+	for _, want := range []string{
+		"DELETE /calendar/calendars/primary/events/event-1",
+		"DELETE /tasks/lists/list-1/tasks/task-1",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("missing request %q; got:\n%s", want, calls)
+		}
+	}
+
+	if err := g.ForgetRevoked(ctx, account); err != nil {
+		t.Fatalf("ForgetRevoked: %v", err)
+	}
+	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
+			HouseholdID: f.household, ID: account.ID,
+		})
+		return err
+	})
+	if !errors.Is(err, pgx.ErrNoRows) {
+		t.Errorf("revoked account after cleanup: %v, want it gone", err)
+	}
+}
+
+// Whoever reconnects an account holds it from then on, so the cleanup that
+// was queued for its first owner must leave it alone.
+func TestReconnectingARevokedAccountRestoresIt(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	member := f.addMember(t, dbgen.MemberRoleAdmin)
+	account, _ := seedGoogleAccount(t, f.db, f.household, member, []string{google.ScopeCalendar})
+
+	if err := NewHouseholds(f.db).RemoveMember(ctx, f.household, member, dbgen.MemberRoleOwner, nil); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+	again, _ := seedGoogleAccount(t, f.db, f.household, f.user, []string{google.ScopeCalendar})
+	if again.ID != account.ID {
+		t.Fatalf("reconnect made a new row %s, want %s", again.ID, account.ID)
+	}
+	if again.RevokedAt.Valid || again.UserID == nil || *again.UserID != f.user {
+		t.Errorf("after reconnect revoked = %v, user = %s, want live and %s",
+			again.RevokedAt.Valid, again.UserID, f.user)
+	}
+
+	g := googleForTest(t, f.db)
+	if err := g.ForgetRevoked(ctx, account); err != nil {
+		t.Fatalf("ForgetRevoked: %v", err)
+	}
+	if got, _ := g.ListAccounts(ctx, f.household); len(got) != 1 {
+		t.Errorf("accounts = %d after a late cleanup, want the reconnected one", len(got))
 	}
 }

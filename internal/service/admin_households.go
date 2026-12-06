@@ -269,7 +269,9 @@ func (a *Admin) SetHouseholdMemberRole(
 }
 
 // RemoveHouseholdMember drops a membership.
-func (a *Admin) RemoveHouseholdMember(ctx context.Context, actor, householdID, userID uuid.UUID) error {
+func (a *Admin) RemoveHouseholdMember(
+	ctx context.Context, actor, householdID, userID uuid.UUID, enqueue EnqueueCleanupInTx,
+) error {
 	return a.db.AsInstanceAdminIn(ctx, actor, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
@@ -283,7 +285,7 @@ func (a *Admin) RemoveHouseholdMember(ctx context.Context, actor, householdID, u
 			return err
 		}
 
-		if err := RemoveMemberTx(ctx, q, householdID, userID, dbgen.MemberRoleOwner); err != nil {
+		if err := RemoveMemberTx(ctx, tx, householdID, userID, dbgen.MemberRoleOwner, enqueue); err != nil {
 			return err
 		}
 

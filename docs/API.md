@@ -148,6 +148,17 @@ Account routes add these cases:
 - `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.
 - A password reset revokes every API token of the account. Create a new token after one.
 
+Membership and calendar routes add these cases:
+
+- `assigned_to` on a task must name a member of the household. Another user gets 400.
+- `DELETE /households/{householdID}/members/{userID}` revokes the feeds the member created or that are scoped to them, clears their task assignments, and disconnects the calendar accounts they connected. A background job removes the events and tasks written through those accounts.
+- `DELETE /admin/accounts/{userID}` does the same in every household the account belongs to, before it deletes the account.
+- A request from a member whose removal completes while the request runs returns 403. This applies to `POST /households/{householdID}/feeds` and to the routes that connect a calendar account.
+- `user_id` on a feed must name a member of the household. Another user gets 400.
+- The same removal, and `DELETE /households/{householdID}/feeds/{feedID}` for a feed with completion links, withdraws every completion link of the household. An old link returns 410. Feeds and synced calendars carry new links after their next read or sync.
+- `POST /households/{householdID}/calendar-accounts/caldav` with `allow_private: true` returns 400 unless the instance sets `UPKEEPD_CALDAV_ALLOW_PRIVATE`. `capabilities.caldav_private` on `GET /me` reports the setting.
+- A CalDAV server must answer on the origin of `server_url`. A redirect or an href to another scheme, host, or port is refused. The calendar home is the one exception, and only when the account is connected.
+
 Creation requests have no general idempotency key. A blind retry can create duplicates.
 List endpoints can cap results. Do not assume an agenda response contains every historical or future occurrence.
 The global agenda caps dated entries at 1000. A household agenda caps them at 500.

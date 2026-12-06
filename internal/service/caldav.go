@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -38,9 +39,14 @@ type CalDAV struct {
 	clock   domain.Clock
 	cipher  *auth.Cipher
 	baseURL string
+	// allowPrivate is the operator's permission for servers on a private
+	// network. An account's own flag counts only while this is set.
+	allowPrivate bool
 }
 
-func NewCalDAV(db *store.Pool, links *Links, clock domain.Clock, instanceSecret []byte, baseURL string) (*CalDAV, error) {
+func NewCalDAV(
+	db *store.Pool, links *Links, clock domain.Clock, instanceSecret []byte, baseURL string, allowPrivate bool,
+) (*CalDAV, error) {
 	if clock == nil {
 		clock = domain.SystemClock()
 	}
@@ -50,7 +56,8 @@ func NewCalDAV(db *store.Pool, links *Links, clock domain.Clock, instanceSecret 
 	}
 	return &CalDAV{
 		db: db, links: links, clock: clock, cipher: cipher,
-		baseURL: strings.TrimSuffix(baseURL, "/"),
+		baseURL:      strings.TrimSuffix(baseURL, "/"),
+		allowPrivate: allowPrivate,
 	}, nil
 }
 
@@ -81,6 +88,11 @@ func (c *CalDAV) httpClient(allowPrivate bool) *http.Client {
 
 // Connect verifies credentials and stores the account.
 func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAccount, error) {
+	if in.AllowPrivate && !c.allowPrivate {
+		return dbgen.CalendarAccount{}, badInput(
+			"this instance does not allow CalDAV servers on a private network. " +
+				"Its operator can set UPKEEPD_CALDAV_ALLOW_PRIVATE.")
+	}
 	if err := notify.ValidateURL(in.ServerURL, in.AllowPrivate); err != nil {
 		return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -109,21 +121,38 @@ func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAc
 	if err != nil {
 		return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
-	calendars, err := client.ListCalendars(ctx, home)
+	// The one point where the credentials may move to another origin, and
+	// only to the one the user's own server named as the calendar home.
+	homeClient, err := client.ForHome(home)
+	if err != nil {
+		return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	}
+	calendars, err := homeClient.ListCalendars(ctx, home)
 	if err != nil {
 		return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 
+	// The href comes from the server's response, and every later sync sends
+	// the password to it, so it is held to the bound origin like any other.
 	target := ""
 	for _, cal := range calendars {
 		if cal.SupportsVEVENT {
-			target = cal.Href
+			if target, err = homeClient.Absolute(cal.Href); err != nil {
+				return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
 			break
 		}
 	}
 	if target == "" {
 		return dbgen.CalendarAccount{}, fmt.Errorf(
 			"%w: that account has no calendar Upkeepd can write events to", ErrInvalidInput)
+	}
+	origin, path := splitBoundHref(target)
+	var homeOrigin *string
+	if homeClient == client {
+		target = path
+	} else {
+		homeOrigin = &origin
 	}
 
 	accountID := uuid.New()
@@ -139,11 +168,19 @@ func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAc
 
 	var account dbgen.CalendarAccount
 	err = c.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		// Beside the write, because discovery waited on the provider and the
+		// user may have been demoted or removed in that time.
+		if err := requireMember(ctx, q, in.HouseholdID, in.UserID, dbgen.MemberRoleAdmin); err != nil {
+			return err
+		}
+
 		var err error
-		account, err = dbgen.New(tx).UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
+		account, err = q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
 			ID:          accountID,
 			HouseholdID: in.HouseholdID,
-			UserID:      in.UserID,
+			UserID:      &in.UserID,
 			Provider:    dbgen.CalendarProviderCaldav,
 			// The server URL plus the username identifies the account, so
 			// reconnecting the same one updates rather than duplicates.
@@ -154,39 +191,31 @@ func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAc
 			RefreshToken:     sealed,
 			Scopes:           []string{"caldav"},
 			TargetCalendarID: &target,
+			HomeOrigin:       homeOrigin,
 			AllowPrivate:     in.AllowPrivate,
 			// CalDAV decides from what the server advertises rather than from
 			// a user choice, so this column says "whatever the server can
 			// hold" and the sync narrows it.
 			Surfaces: dbgen.CalendarSurfaceBoth,
 		})
+		if err != nil || account.ID == accountID {
+			return err
+		}
+
+		// The ciphertext is bound to the row id, so an upsert onto an existing
+		// row has to reseal or the password becomes undecryptable. In this
+		// transaction, so the membership lock covers it.
+		resealed, err := c.cipher.Encrypt([]byte(in.Password), account.ID[:])
+		if err != nil {
+			return err
+		}
+		account, err = q.ResealCalendarAccount(ctx, dbgen.ResealCalendarAccountParams{
+			HouseholdID: in.HouseholdID, ID: account.ID, RefreshToken: resealed,
+		})
 		return err
 	})
 	if err != nil {
 		return dbgen.CalendarAccount{}, err
-	}
-
-	if account.ID != accountID {
-		// The ciphertext is bound to the row id, so an upsert onto an existing
-		// row has to reseal or the password becomes undecryptable.
-		resealed, err := c.cipher.Encrypt([]byte(in.Password), account.ID[:])
-		if err != nil {
-			return dbgen.CalendarAccount{}, err
-		}
-		if err := c.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
-			_, err := dbgen.New(tx).UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
-				ID:          account.ID,
-				HouseholdID: in.HouseholdID, UserID: in.UserID,
-				Provider: dbgen.CalendarProviderCaldav, ExternalID: account.ExternalID,
-				DisplayName: display, RefreshToken: resealed,
-				Scopes: []string{"caldav"}, TargetCalendarID: &target,
-				AllowPrivate: in.AllowPrivate,
-				Surfaces:     dbgen.CalendarSurfaceBoth,
-			})
-			return err
-		}); err != nil {
-			return dbgen.CalendarAccount{}, err
-		}
 	}
 	return account, nil
 }
@@ -209,12 +238,45 @@ func (c *CalDAV) clientFor(account dbgen.CalendarAccount) (*caldav.Client, error
 	// stored account with the guard off would honour the user's answer once
 	// and then discard it: a public hostname that later resolves inside the
 	// network would be handed this password on the next sync.
-	return caldav.New(caldav.Config{
-		ServerURL:  server,
-		Username:   username,
-		Password:   string(password),
-		HTTPClient: c.httpClient(account.AllowPrivate),
-	})
+	//
+	// And only while the operator still permits it, so turning the instance
+	// setting off stops the accounts already connected.
+	bind := func(server string) (*caldav.Client, error) {
+		client, err := caldav.New(caldav.Config{
+			ServerURL:  server,
+			Username:   username,
+			Password:   string(password),
+			HTTPClient: c.httpClient(account.AllowPrivate && c.allowPrivate),
+		})
+		if err != nil || account.TargetCalendarID == nil {
+			return client, err
+		}
+		if _, err := client.Absolute(*account.TargetCalendarID); err != nil {
+			return nil, err
+		}
+		return client, nil
+	}
+
+	// The stored calendar is on the server the user typed, or on the calendar
+	// home recorded when they connected. The password goes nowhere else,
+	// whatever URL the row holds.
+	client, err := bind(server)
+	if errors.Is(err, caldav.ErrForeignOrigin) && account.HomeOrigin != nil {
+		return bind(*account.HomeOrigin)
+	}
+	return client, err
+}
+
+// splitBoundHref reads a stored target calendar. A calendar on the server the
+// user typed is stored as the path that server gave, and the origin is empty.
+// One whose calendar home was on another origin is stored as a full URL, and
+// that origin is then the only place a sync sends the password.
+func splitBoundHref(target string) (origin, href string) {
+	u, err := url.Parse(target)
+	if err != nil || !u.IsAbs() {
+		return "", target
+	}
+	return u.Scheme + "://" + u.Host, u.EscapedPath()
 }
 
 // IsApple reports an account on iCloud, whose limits differ.
@@ -233,7 +295,7 @@ func (c *CalDAV) Sync(ctx context.Context, log *slog.Logger, account dbgen.Calen
 	if account.TargetCalendarID == nil || *account.TargetCalendarID == "" {
 		return res, errors.New("caldav account has no target calendar")
 	}
-	calendarHref := *account.TargetCalendarID
+	_, calendarHref := splitBoundHref(*account.TargetCalendarID)
 
 	if err := c.pull(ctx, log, client, account, calendarHref, &res); err != nil {
 		return res, err
@@ -292,7 +354,7 @@ func (c *CalDAV) push(
 				notes = append(notes, *row.Task.Notes)
 			}
 			if !state.IsResolved() {
-				secret, err := c.links.IssueFor(ctx, q, account.HouseholdID, occ.ID, occ.ScheduleRevisionID, existing)
+				secret, err := c.links.IssueFor(ctx, q, account.HouseholdID, household.LinkEpoch, occ.ID, occ.ScheduleRevisionID, existing)
 				if err != nil {
 					return err
 				}
@@ -385,16 +447,13 @@ func (c *CalDAV) push(
 		}
 
 		occurrenceID := item.occ.ID
-		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
-			_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
-				HouseholdID:  account.HouseholdID,
-				AccountID:    account.ID,
-				OccurrenceID: &occurrenceID,
-				ExternalID:   href,
-				CalendarID:   calendarHref,
-				Etag:         strOrNil(etag),
-			})
-			return err
+		if err := recordWrite(ctx, c.db, account, dbgen.UpsertExternalEventParams{
+			HouseholdID:  account.HouseholdID,
+			AccountID:    account.ID,
+			OccurrenceID: &occurrenceID,
+			ExternalID:   href,
+			CalendarID:   calendarHref,
+			Etag:         strOrNil(etag),
 		}); err != nil {
 			return err
 		}
@@ -657,11 +716,14 @@ func (c *CalDAV) applyRemote(
 	if parsed.Cancelled || !parsed.Completed {
 		return nil
 	}
+	if err := checkNotRevoked(ctx, c.db, account); err != nil {
+		return err
+	}
 
 	result, err := c.links.tasks.Complete(ctx, CompleteInput{
 		HouseholdID:  account.HouseholdID,
 		OccurrenceID: occurrenceID,
-		ActorUserID:  &account.UserID,
+		ActorUserID:  account.UserID,
 		Source:       dbgen.CompletionSourceCaldav,
 	})
 	if err != nil {

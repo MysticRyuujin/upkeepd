@@ -35,8 +35,12 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 
 	AutoMigrate bool
-	LogLevel    slog.Level
-	LogFormat   string
+	// CalDAVAllowPrivate lets a household connect a CalDAV server on a private
+	// network. Off by default: on a shared instance the choice is the
+	// operator's, because the network being reached is theirs.
+	CalDAVAllowPrivate bool
+	LogLevel           slog.Level
+	LogFormat          string
 
 	// SMTP, OIDC and Attachments are each optional and each report their own
 	// readiness. A flow that needs one says so rather than failing obscurely.
@@ -90,6 +94,12 @@ func Load() (*Config, error) {
 		fail("UPKEEPD_AUTO_MIGRATE: %w", err)
 	} else {
 		cfg.AutoMigrate = v
+	}
+
+	if v, err := parseBool(os.Getenv("UPKEEPD_CALDAV_ALLOW_PRIVATE"), false); err != nil {
+		fail("UPKEEPD_CALDAV_ALLOW_PRIVATE: %w", err)
+	} else {
+		cfg.CalDAVAllowPrivate = v
 	}
 
 	if lvl, err := parseLevel(envOr("UPKEEPD_LOG_LEVEL", "info")); err != nil {

@@ -23,6 +23,10 @@ type Querier interface {
 	// confirmation names real numbers and the service can refuse without them.
 	AssetDeleteImpact(ctx context.Context, arg AssetDeleteImpactParams) (AssetDeleteImpactRow, error)
 	BumpCredentialEpoch(ctx context.Context, id uuid.UUID) error
+	// Withdraws every completion link the household has issued. The links are
+	// derived from the epoch, so the next render or sync issues new ones.
+	BumpLinkEpoch(ctx context.Context, id uuid.UUID) error
+	CalendarAccountRevoked(ctx context.Context, arg CalendarAccountRevokedParams) (bool, error)
 	CancelOccurrencesForTask(ctx context.Context, arg CancelOccurrencesForTaskParams) ([]TaskOccurrence, error)
 	// Claims ready work for one worker.
 	//
@@ -35,6 +39,7 @@ type Querier interface {
 	// would give the post-update row, whose avatar_path is the null just written,
 	// so the file on disk would never be removed.
 	ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error)
+	ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignmentsParams) error
 	CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error)
 	ConfirmPendingEmail(ctx context.Context, id uuid.UUID) error
 	ConfirmReminder(ctx context.Context, arg ConfirmReminderParams) error
@@ -137,6 +142,9 @@ type Querier interface {
 	DeleteOldReminderLog(ctx context.Context) (int64, error)
 	DeleteProviderCredentials(ctx context.Context, provider CalendarProvider) error
 	DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) error
+	// Only a revoked row, so a reconnect that lands while the cleanup runs keeps
+	// the account it just restored.
+	DeleteRevokedCalendarAccount(ctx context.Context, arg DeleteRevokedCalendarAccountParams) (CalendarAccount, error)
 	DeleteTOTPSecret(ctx context.Context, userID uuid.UUID) error
 	DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, error)
 	DeleteTaskCategory(ctx context.Context, arg DeleteTaskCategoryParams) (int64, error)
@@ -277,6 +285,7 @@ type Querier interface {
 	ImportOccurrence(ctx context.Context, arg ImportOccurrenceParams) (TaskOccurrence, error)
 	IncrementAuthTokenAttempts(ctx context.Context, tokenHash []byte) error
 	InstallAssetTypeCatalogEntry(ctx context.Context, arg InstallAssetTypeCatalogEntryParams) (AssetType, error)
+	JobRunning(ctx context.Context, dedupeKey *string) (bool, error)
 	// Anchors the next due date for an after-completion schedule. Ordered by when
 	// the work was performed, not when it was recorded, so a backdated entry moves
 	// the schedule to where it actually belongs.
@@ -408,6 +417,25 @@ type Querier interface {
 	// Serializes the attachment quota check for one household. Transaction-scoped,
 	// so it releases on commit or rollback without any unlock path to forget.
 	LockHouseholdQuota(ctx context.Context, dollar_1 string) error
+	// Locked, so a completion by link and a withdrawal of the links run one after
+	// the other: BumpLinkEpoch updates this row and waits for the completion.
+	LockLinkEpoch(ctx context.Context, id uuid.UUID) (int32, error)
+	// Locked, so a render and a revoke of the same feed run one after the other.
+	// A render that only read the row could pass this check, lose the race to a
+	// revoke that also raises the link epoch, and then issue links at the new
+	// epoch for a feed that no longer exists.
+	LockLiveFeed(ctx context.Context, arg LockLiveFeedParams) (uuid.UUID, error)
+	// Locked, so a write that names a member and that member's removal run one
+	// after the other: the removal either sees the write or the write sees the
+	// member gone.
+	// Taken before LockMembership. Deleting an account locks the user row and then
+	// removes the memberships, so a writer that held the membership first and then
+	// needed the user row for a foreign key would deadlock with it.
+	LockMemberUser(ctx context.Context, id uuid.UUID) error
+	LockMembership(ctx context.Context, arg LockMembershipParams) (MemberRole, error)
+	// Locked, so a reconnect waits for the cleanup step that holds it, and the
+	// step sees a reconnect that came first as no row.
+	LockRevokedCalendarAccount(ctx context.Context, arg LockRevokedCalendarAccountParams) (uuid.UUID, error)
 	LockUser(ctx context.Context, id uuid.UUID) error
 	MarkCompletionPushed(ctx context.Context, arg MarkCompletionPushedParams) error
 	MarkEmailVerified(ctx context.Context, id uuid.UUID) error
@@ -459,6 +487,9 @@ type Querier interface {
 	RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error)
 	RenameWebAuthnCredential(ctx context.Context, arg RenameWebAuthnCredentialParams) (int64, error)
 	RescheduleOccurrence(ctx context.Context, arg RescheduleOccurrenceParams) (TaskOccurrence, error)
+	// Rebinds the credentials to the row an upsert landed on. It leaves revoked_at
+	// alone: only the upsert, which runs under the membership lock, restores a row.
+	ResealCalendarAccount(ctx context.Context, arg ResealCalendarAccountParams) (CalendarAccount, error)
 	// Invalidates the position after a 410, so the next run does a full sync.
 	ResetSyncCursor(ctx context.Context, arg ResetSyncCursorParams) error
 	ResetTOTPFailures(ctx context.Context, userID uuid.UUID) error
@@ -478,7 +509,13 @@ type Querier interface {
 	RetainCompletedExternalEvent(ctx context.Context, arg RetainCompletedExternalEventParams) (int64, error)
 	RetryDeadJob(ctx context.Context, id int64) (int64, error)
 	RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) (int64, error)
-	RevokeFeed(ctx context.Context, arg RevokeFeedParams) (int64, error)
+	// Marks the accounts a departing member connected. A revoked account is
+	// written to by nothing but its cleanup job.
+	RevokeCalendarAccountsForUser(ctx context.Context, arg RevokeCalendarAccountsForUserParams) ([]uuid.UUID, error)
+	RevokeFeed(ctx context.Context, arg RevokeFeedParams) (bool, error)
+	// A member who leaves keeps no feed: neither one they made, whose URL they
+	// hold, nor one scoped to them.
+	RevokeFeedsForUser(ctx context.Context, arg RevokeFeedsForUserParams) error
 	RevokeSession(ctx context.Context, tokenHash []byte) error
 	// Revoked the moment an occurrence leaves the actionable states, so a link
 	// already printed into a calendar event stops working.
@@ -530,6 +567,9 @@ type Querier interface {
 	// so one nobody touches runs out of dates and quietly disappears from the
 	// agenda. This finds the ones to top up.
 	TasksNeedingProjection(ctx context.Context, arg TasksNeedingProjectionParams) ([]uuid.UUID, error)
+	// Retires every mapping an account holds, whatever the surface, so the
+	// deletion pass takes all of it out of the provider.
+	TombstoneAccountEvents(ctx context.Context, arg TombstoneAccountEventsParams) error
 	// Retires everything written to one surface of an account.
 	//
 	// Run when that surface is switched off. Tombstoning rather than deleting is

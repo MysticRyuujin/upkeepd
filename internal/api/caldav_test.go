@@ -206,3 +206,41 @@ func TestGoogleLimitsFollowTheSurface(t *testing.T) {
 		t.Errorf("both caveats do not warn about the duplicate: %q", both.Caveats)
 	}
 }
+
+// allow_private in the request is a household admin's choice. On a shared
+// instance the network it opens belongs to the operator, so the request counts
+// only where the operator has allowed it.
+func TestConnectCalDAVPrivateNeedsTheInstanceSetting(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+
+	_, me := c.do(http.MethodGet, "/api/v1/me", nil)
+	if got := me["capabilities"].(map[string]any)["caldav_private"]; got != true {
+		t.Errorf("caldav_private = %v on an instance that allows it, want true", got)
+	}
+
+	forbidding, err := service.NewCalDAV(c.db, c.srv.links, c.srv.clock, make([]byte, 32), "http://upkeepd.test", false)
+	if err != nil {
+		t.Fatalf("NewCalDAV: %v", err)
+	}
+	c.srv.caldav = forbidding
+	c.srv.cfg.CalDAVAllowPrivate = false
+
+	resp, body := c.do(http.MethodPost, "/api/v1/households/"+hh+"/calendar-accounts/caldav",
+		map[string]any{
+			"server_url": "http://127.0.0.1:5232/", "username": "u", "password": "p",
+			"allow_private": true,
+		})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("connect with allow_private = %d %v, want 400", resp.StatusCode, body)
+	}
+	if message, _ := body["error"].(map[string]any)["message"].(string); !strings.Contains(message, "UPKEEPD_CALDAV_ALLOW_PRIVATE") {
+		t.Errorf("the refusal does not name the setting: %v", body)
+	}
+
+	_, me = c.do(http.MethodGet, "/api/v1/me", nil)
+	if got := me["capabilities"].(map[string]any)["caldav_private"]; got != false {
+		t.Errorf("caldav_private = %v on an instance that forbids it, want false", got)
+	}
+}

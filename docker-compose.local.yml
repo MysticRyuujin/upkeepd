@@ -49,6 +49,8 @@ services:
       UPKEEPD_SMTP_FROM_NAME: Upkeepd
       UPKEEPD_LOG_FORMAT: text
       UPKEEPD_LOG_LEVEL: debug
+      # A local instance is on the network its CalDAV server is on.
+      UPKEEPD_CALDAV_ALLOW_PRIVATE: ${UPKEEPD_CALDAV_ALLOW_PRIVATE:-true}
     volumes:
       - /data/upkeepd/app:/data
 

@@ -38,11 +38,17 @@ var (
 	ErrPreconditionFailed = errors.New("caldav: the resource changed since it was read")
 	ErrUnauthorized       = errors.New("caldav: credentials were rejected")
 	ErrNoCalendarHome     = errors.New("caldav: the server exposed no calendar home")
+	// ErrForeignOrigin reports a redirect or an href that leads away from the
+	// scheme, host, and port the account was connected to.
+	ErrForeignOrigin = errors.New("caldav: the server pointed at another origin")
 )
 
 // Client speaks CalDAV to one server as one user.
 type Client struct {
-	http     *http.Client
+	http *http.Client
+	// unbound is http before the redirect check for base was added, for
+	// building a client bound to another origin.
+	unbound  *http.Client
 	base     *url.URL
 	username string
 	password string
@@ -77,9 +83,86 @@ func New(cfg Config) (*Client, error) {
 		httpClient = &http.Client{Timeout: 45 * time.Second}
 	}
 	return &Client{
-		http: httpClient, base: base,
+		http: boundTo(httpClient, base), unbound: httpClient, base: base,
 		username: cfg.Username, password: cfg.Password,
 	}, nil
+}
+
+// boundTo copies a client so that it follows a redirect only within base's
+// origin.
+//
+// Every request carries the password. net/http drops the Authorization header
+// when a redirect leaves the host, but it compares host names without the
+// port, so a redirect to another port on the same host would be handed the
+// credentials. The copy keeps the transport, and with it the dial guard.
+func boundTo(client *http.Client, base *url.URL) *http.Client {
+	bound := *client
+	prior := client.CheckRedirect
+	bound.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if !sameOrigin(req.URL, base) {
+			return fmt.Errorf("%w: redirected to %s://%s", ErrForeignOrigin, req.URL.Scheme, req.URL.Host)
+		}
+		if prior != nil {
+			return prior(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("caldav: stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &bound
+}
+
+func sameOrigin(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		portOf(a) == portOf(b)
+}
+
+func portOf(u *url.URL) string {
+	if port := u.Port(); port != "" {
+		return port
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
+// ForHome returns the client to use for a calendar home.
+//
+// A provider may keep the calendars on another host than the one that answers
+// discovery: iCloud names a per-account server in calendar-home-set. When the
+// home is on another origin the result is a client bound to that origin, and
+// the home is the only href that can cause this. The caller does it once, when
+// the user connects the account, and stores the origin with the calendar; no
+// response read during a later sync can move the credentials again.
+//
+// A home may not leave HTTPS for plain HTTP.
+func (c *Client) ForHome(home string) (*Client, error) {
+	ref, err := url.Parse(home)
+	if err != nil {
+		return nil, err
+	}
+	target := c.base.ResolveReference(ref)
+	if sameOrigin(target, c.base) {
+		return c, nil
+	}
+	if target.Scheme != "https" && target.Scheme != c.base.Scheme {
+		return nil, fmt.Errorf("%w: the calendar home is at %s://%s",
+			ErrForeignOrigin, target.Scheme, target.Host)
+	}
+	return New(Config{
+		ServerURL:  target.Scheme + "://" + target.Host,
+		Username:   c.username,
+		Password:   c.password,
+		HTTPClient: c.unbound,
+	})
+}
+
+// Absolute is an href as the full URL this client would request.
+func (c *Client) Absolute(href string) (string, error) {
+	return c.resolve(href)
 }
 
 func (c *Client) request(
@@ -147,7 +230,13 @@ func (c *Client) resolve(href string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return c.base.ResolveReference(ref).String(), nil
+	// An href comes from the server's response, and the request built from it
+	// carries the password, so it may not name anywhere else.
+	target := c.base.ResolveReference(ref)
+	if !sameOrigin(target, c.base) {
+		return "", fmt.Errorf("%w: href points at %s://%s", ErrForeignOrigin, target.Scheme, target.Host)
+	}
+	return target.String(), nil
 }
 
 // multistatus is the WebDAV 207 response envelope.

@@ -71,6 +71,8 @@ export interface Capabilities {
   mail: boolean;
   sso: boolean;
   passkeys: boolean;
+  /** Whether the instance lets a CalDAV server sit on a private network. */
+  caldav_private: boolean;
 }
 
 export interface TotpStatus {

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -126,7 +127,7 @@ func (s *Server) handleRemoveMember(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, s.log, service.ErrNotFound)
 		return
 	}
-	if err := s.households.RemoveMember(r.Context(), householdID, userID, actor); err != nil {
+	if err := s.households.RemoveMember(r.Context(), householdID, userID, actor, s.cleanupAccount); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}
@@ -702,6 +703,15 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.AssignedTo.Set {
 			params.AssignedTo = body.AssignedTo.Value
+			if err := service.RequireAssignee(r.Context(), q, id, params.AssignedTo); err != nil {
+				return nil, 0, err
+			}
+		} else if err := service.RequireAssignee(r.Context(), q, id, params.AssignedTo); errors.Is(err, service.ErrInvalidInput) {
+			// The assignee read above left the household before this write.
+			// Writing the value back would undo what their removal cleared.
+			params.AssignedTo = nil
+		} else if err != nil {
+			return nil, 0, err
 		}
 		if body.Title.Set {
 			// A task has to have a title, so null is a request the field
@@ -1065,4 +1075,13 @@ func (s *Server) handleSchedulePreview(w http.ResponseWriter, r *http.Request) {
 		"dates":    out,
 		"forecast": in.Kind == domain.KindMeter,
 	})
+}
+
+// cleanupAccount is the hook member removal calls inside its transaction for
+// each calendar account it revokes.
+func (s *Server) cleanupAccount(ctx context.Context, tx pgx.Tx, householdID, accountID uuid.UUID) error {
+	if s.sync == nil {
+		return nil
+	}
+	return s.sync.EnqueueCleanup(ctx, tx, householdID, accountID)
 }

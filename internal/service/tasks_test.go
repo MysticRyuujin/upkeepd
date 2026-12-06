@@ -46,6 +46,21 @@ func newFixture(t *testing.T) *fixture {
 	}
 }
 
+func (f *fixture) addMember(t *testing.T, role dbgen.MemberRole) uuid.UUID {
+	t.Helper()
+	user := makeUser(t, f.db, uuid.NewString()+"@example.com")
+	err := f.db.InHousehold(context.Background(), []string{f.household.String()}, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).AddMember(context.Background(), dbgen.AddMemberParams{
+			HouseholdID: f.household, UserID: user.ID, Role: role,
+		})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("add member: %v", err)
+	}
+	return user.ID
+}
+
 func (f *fixture) occurrences(t *testing.T, taskID uuid.UUID) []dbgen.TaskOccurrence {
 	t.Helper()
 	var out []dbgen.TaskOccurrence
@@ -512,7 +527,7 @@ func TestCompletionLinkIsStableAcrossRenders(t *testing.T) {
 		var secret string
 		err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
 			var err error
-			secret, err = links.IssueFor(ctx, dbgen.New(tx), f.household,
+			secret, err = links.IssueFor(ctx, dbgen.New(tx), f.household, 0,
 				occ.ID, occ.ScheduleRevisionID, map[uuid.UUID]string{})
 			return err
 		})

@@ -12,6 +12,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const calendarAccountRevoked = `-- name: CalendarAccountRevoked :one
+SELECT (revoked_at IS NOT NULL)::boolean AS revoked
+FROM calendar_accounts WHERE household_id = $1 AND id = $2
+`
+
+type CalendarAccountRevokedParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+func (q *Queries) CalendarAccountRevoked(ctx context.Context, arg CalendarAccountRevokedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, calendarAccountRevoked, arg.HouseholdID, arg.ID)
+	var revoked bool
+	err := row.Scan(&revoked)
+	return revoked, err
+}
+
 const consumeOAuthState = `-- name: ConsumeOAuthState :one
 DELETE FROM oauth_states
 WHERE state_hash = $1 AND expires_at > now()
@@ -164,6 +181,46 @@ func (q *Queries) DeleteProviderCredentials(ctx context.Context, provider Calend
 	return err
 }
 
+const deleteRevokedCalendarAccount = `-- name: DeleteRevokedCalendarAccount :one
+DELETE FROM calendar_accounts
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NOT NULL
+RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin
+`
+
+type DeleteRevokedCalendarAccountParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Only a revoked row, so a reconnect that lands while the cleanup runs keeps
+// the account it just restored.
+func (q *Queries) DeleteRevokedCalendarAccount(ctx context.Context, arg DeleteRevokedCalendarAccountParams) (CalendarAccount, error) {
+	row := q.db.QueryRow(ctx, deleteRevokedCalendarAccount, arg.HouseholdID, arg.ID)
+	var i CalendarAccount
+	err := row.Scan(
+		&i.ID,
+		&i.HouseholdID,
+		&i.UserID,
+		&i.Provider,
+		&i.ExternalID,
+		&i.DisplayName,
+		&i.RefreshToken,
+		&i.AccessToken,
+		&i.TokenExpiresAt,
+		&i.Scopes,
+		&i.TargetCalendarID,
+		&i.Surfaces,
+		&i.AllowPrivate,
+		&i.DisconnectedAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.HomeOrigin,
+	)
+	return i, err
+}
+
 const deleteWatchChannel = `-- name: DeleteWatchChannel :exec
 DELETE FROM watch_channels WHERE household_id = $1 AND channel_id = $2
 `
@@ -198,7 +255,7 @@ func (q *Queries) DisconnectAccount(ctx context.Context, arg DisconnectAccountPa
 }
 
 const getCalendarAccount = `-- name: GetCalendarAccount :one
-SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at FROM calendar_accounts WHERE household_id = $1 AND id = $2
+SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin FROM calendar_accounts WHERE household_id = $1 AND id = $2
 `
 
 type GetCalendarAccountParams struct {
@@ -227,6 +284,8 @@ func (q *Queries) GetCalendarAccount(ctx context.Context, arg GetCalendarAccount
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.HomeOrigin,
 	)
 	return i, err
 }
@@ -370,8 +429,9 @@ func (q *Queries) GetWatchChannel(ctx context.Context, channelID string) (WatchC
 }
 
 const listActiveAccountsForProvider = `-- name: ListActiveAccountsForProvider :many
-SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at FROM calendar_accounts
+SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin FROM calendar_accounts
 WHERE household_id = $1 AND provider = $2 AND disconnected_at IS NULL
+  AND revoked_at IS NULL
 `
 
 type ListActiveAccountsForProviderParams struct {
@@ -406,6 +466,8 @@ func (q *Queries) ListActiveAccountsForProvider(ctx context.Context, arg ListAct
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RevokedAt,
+			&i.HomeOrigin,
 		); err != nil {
 			return nil, err
 		}
@@ -418,8 +480,8 @@ func (q *Queries) ListActiveAccountsForProvider(ctx context.Context, arg ListAct
 }
 
 const listCalendarAccounts = `-- name: ListCalendarAccounts :many
-SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at FROM calendar_accounts
-WHERE household_id = $1
+SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin FROM calendar_accounts
+WHERE household_id = $1 AND revoked_at IS NULL
 ORDER BY provider, display_name
 `
 
@@ -450,6 +512,8 @@ func (q *Queries) ListCalendarAccounts(ctx context.Context, householdID uuid.UUI
 			&i.LastError,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.RevokedAt,
+			&i.HomeOrigin,
 		); err != nil {
 			return nil, err
 		}
@@ -744,6 +808,26 @@ func (q *Queries) ListTombstonedEvents(ctx context.Context, arg ListTombstonedEv
 	return items, nil
 }
 
+const lockRevokedCalendarAccount = `-- name: LockRevokedCalendarAccount :one
+SELECT id FROM calendar_accounts
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NOT NULL
+FOR SHARE
+`
+
+type LockRevokedCalendarAccountParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Locked, so a reconnect waits for the cleanup step that holds it, and the
+// step sees a reconnect that came first as no row.
+func (q *Queries) LockRevokedCalendarAccount(ctx context.Context, arg LockRevokedCalendarAccountParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockRevokedCalendarAccount, arg.HouseholdID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const markCompletionPushed = `-- name: MarkCompletionPushed :exec
 UPDATE external_events
 SET completion_pushed_at = now(), updated_at = now()
@@ -782,6 +866,54 @@ UPDATE watch_channels SET degraded_at = now() WHERE channel_id = $1
 func (q *Queries) MarkWatchDegraded(ctx context.Context, channelID string) error {
 	_, err := q.db.Exec(ctx, markWatchDegraded, channelID)
 	return err
+}
+
+const resealCalendarAccount = `-- name: ResealCalendarAccount :one
+UPDATE calendar_accounts
+SET refresh_token = $3, access_token = $4, updated_at = now()
+WHERE household_id = $1 AND id = $2
+RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin
+`
+
+type ResealCalendarAccountParams struct {
+	HouseholdID  uuid.UUID `json:"household_id"`
+	ID           uuid.UUID `json:"id"`
+	RefreshToken []byte    `json:"refresh_token"`
+	AccessToken  []byte    `json:"access_token"`
+}
+
+// Rebinds the credentials to the row an upsert landed on. It leaves revoked_at
+// alone: only the upsert, which runs under the membership lock, restores a row.
+func (q *Queries) ResealCalendarAccount(ctx context.Context, arg ResealCalendarAccountParams) (CalendarAccount, error) {
+	row := q.db.QueryRow(ctx, resealCalendarAccount,
+		arg.HouseholdID,
+		arg.ID,
+		arg.RefreshToken,
+		arg.AccessToken,
+	)
+	var i CalendarAccount
+	err := row.Scan(
+		&i.ID,
+		&i.HouseholdID,
+		&i.UserID,
+		&i.Provider,
+		&i.ExternalID,
+		&i.DisplayName,
+		&i.RefreshToken,
+		&i.AccessToken,
+		&i.TokenExpiresAt,
+		&i.Scopes,
+		&i.TargetCalendarID,
+		&i.Surfaces,
+		&i.AllowPrivate,
+		&i.DisconnectedAt,
+		&i.LastError,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.HomeOrigin,
+	)
+	return i, err
 }
 
 const resetSyncCursor = `-- name: ResetSyncCursor :exec
@@ -826,6 +958,39 @@ func (q *Queries) RetainCompletedExternalEvent(ctx context.Context, arg RetainCo
 	return result.RowsAffected(), nil
 }
 
+const revokeCalendarAccountsForUser = `-- name: RevokeCalendarAccountsForUser :many
+UPDATE calendar_accounts SET revoked_at = now(), updated_at = now()
+WHERE household_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id
+`
+
+type RevokeCalendarAccountsForUserParams struct {
+	HouseholdID uuid.UUID  `json:"household_id"`
+	UserID      *uuid.UUID `json:"user_id"`
+}
+
+// Marks the accounts a departing member connected. A revoked account is
+// written to by nothing but its cleanup job.
+func (q *Queries) RevokeCalendarAccountsForUser(ctx context.Context, arg RevokeCalendarAccountsForUserParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, revokeCalendarAccountsForUser, arg.HouseholdID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const setAccountTargetCalendar = `-- name: SetAccountTargetCalendar :exec
 UPDATE calendar_accounts SET target_calendar_id = $3, updated_at = now()
 WHERE household_id = $1 AND id = $2
@@ -846,7 +1011,7 @@ const setCalendarAccountSurfaces = `-- name: SetCalendarAccountSurfaces :one
 UPDATE calendar_accounts
 SET surfaces = $3, updated_at = now()
 WHERE household_id = $1 AND id = $2
-RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at
+RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin
 `
 
 type SetCalendarAccountSurfacesParams struct {
@@ -876,6 +1041,8 @@ func (q *Queries) SetCalendarAccountSurfaces(ctx context.Context, arg SetCalenda
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.HomeOrigin,
 	)
 	return i, err
 }
@@ -907,6 +1074,26 @@ func (q *Queries) SupersedeOlderCompletions(ctx context.Context, arg SupersedeOl
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const tombstoneAccountEvents = `-- name: TombstoneAccountEvents :exec
+UPDATE external_events
+SET tombstoned_at = COALESCE(tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+WHERE household_id = $1
+  AND account_id = $2
+  AND (tombstoned_at IS NULL OR occurrence_id IS NOT NULL)
+`
+
+type TombstoneAccountEventsParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	AccountID   uuid.UUID `json:"account_id"`
+}
+
+// Retires every mapping an account holds, whatever the surface, so the
+// deletion pass takes all of it out of the provider.
+func (q *Queries) TombstoneAccountEvents(ctx context.Context, arg TombstoneAccountEventsParams) error {
+	_, err := q.db.Exec(ctx, tombstoneAccountEvents, arg.HouseholdID, arg.AccountID)
+	return err
 }
 
 const tombstoneAccountSurface = `-- name: TombstoneAccountSurface :execrows
@@ -985,8 +1172,8 @@ const upsertCalendarAccount = `-- name: UpsertCalendarAccount :one
 INSERT INTO calendar_accounts
     (id, household_id, user_id, provider, external_id, display_name,
      refresh_token, access_token, token_expires_at, scopes, target_calendar_id,
-     allow_private, surfaces)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     allow_private, surfaces, home_origin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (household_id, provider, external_id) DO UPDATE
 SET display_name = EXCLUDED.display_name,
     -- A refresh token is only issued on first consent, so a reconnect that
@@ -999,19 +1186,24 @@ SET display_name = EXCLUDED.display_name,
     -- one made reconnecting to a different calendar do nothing visible.
     target_calendar_id = COALESCE(EXCLUDED.target_calendar_id, calendar_accounts.target_calendar_id),
     allow_private = EXCLUDED.allow_private,
+    home_origin = EXCLUDED.home_origin,
     -- A reconnect states the surfaces afresh: it is the screen the user just
     -- chose them on, and the scopes granted alongside have to agree.
     surfaces = EXCLUDED.surfaces,
+    -- Whoever reconnects holds the account from then on. Without this a row
+    -- revoked with its first owner would stay theirs, and stay revoked.
+    user_id = EXCLUDED.user_id,
+    revoked_at = NULL,
     disconnected_at = NULL,
     last_error = NULL,
     updated_at = now()
-RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at
+RETURNING id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin
 `
 
 type UpsertCalendarAccountParams struct {
 	ID               uuid.UUID          `json:"id"`
 	HouseholdID      uuid.UUID          `json:"household_id"`
-	UserID           uuid.UUID          `json:"user_id"`
+	UserID           *uuid.UUID         `json:"user_id"`
 	Provider         CalendarProvider   `json:"provider"`
 	ExternalID       string             `json:"external_id"`
 	DisplayName      string             `json:"display_name"`
@@ -1022,6 +1214,7 @@ type UpsertCalendarAccountParams struct {
 	TargetCalendarID *string            `json:"target_calendar_id"`
 	AllowPrivate     bool               `json:"allow_private"`
 	Surfaces         CalendarSurface    `json:"surfaces"`
+	HomeOrigin       *string            `json:"home_origin"`
 }
 
 func (q *Queries) UpsertCalendarAccount(ctx context.Context, arg UpsertCalendarAccountParams) (CalendarAccount, error) {
@@ -1039,6 +1232,7 @@ func (q *Queries) UpsertCalendarAccount(ctx context.Context, arg UpsertCalendarA
 		arg.TargetCalendarID,
 		arg.AllowPrivate,
 		arg.Surfaces,
+		arg.HomeOrigin,
 	)
 	var i CalendarAccount
 	err := row.Scan(
@@ -1059,6 +1253,8 @@ func (q *Queries) UpsertCalendarAccount(ctx context.Context, arg UpsertCalendarA
 		&i.LastError,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RevokedAt,
+		&i.HomeOrigin,
 	)
 	return i, err
 }

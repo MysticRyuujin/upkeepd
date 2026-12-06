@@ -104,8 +104,24 @@ func (f *Feeds) Create(ctx context.Context, in NewFeedInput) (dbgen.IcsFeed, str
 
 	var feed dbgen.IcsFeed
 	err = f.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := requireMember(ctx, q, in.HouseholdID, in.CreatedBy, dbgen.MemberRoleMember); err != nil {
+			return err
+		}
+		if in.UserID != nil {
+			if err := q.LockMemberUser(ctx, *in.UserID); err != nil {
+				return err
+			}
+			if _, err := q.LockMembership(ctx, dbgen.LockMembershipParams{
+				HouseholdID: in.HouseholdID, UserID: *in.UserID,
+			}); errors.Is(err, pgx.ErrNoRows) {
+				return badInput("user_id must be a member of this household")
+			} else if err != nil {
+				return err
+			}
+		}
 		var err error
-		feed, err = dbgen.New(tx).CreateFeed(ctx, dbgen.CreateFeedParams{
+		feed, err = q.CreateFeed(ctx, dbgen.CreateFeedParams{
 			HouseholdID:    in.HouseholdID,
 			TokenHash:      hash,
 			Lookup:         lookup,
@@ -171,6 +187,18 @@ func (f *Feeds) Render(ctx context.Context, secret string) ([]byte, error) {
 	err = f.db.InHousehold(ctx, []string{feed.HouseholdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
+		// The feed was live in the transaction above, which has ended. Taken
+		// again here under a lock, before the epoch is read, so a revoke either
+		// finished first and this stops, or waits and withdraws what this
+		// issues.
+		if _, err := q.LockLiveFeed(ctx, dbgen.LockLiveFeedParams{
+			HouseholdID: feed.HouseholdID, ID: feed.ID,
+		}); errors.Is(err, pgx.ErrNoRows) {
+			return ErrFeedUnknown
+		} else if err != nil {
+			return err
+		}
+
 		household, err = q.GetHousehold(ctx, feed.HouseholdID)
 		if err != nil {
 			return err
@@ -199,7 +227,7 @@ func (f *Feeds) Render(ctx context.Context, secret string) ([]byte, error) {
 			if household.RollOverdueEvents {
 				row.TaskOccurrence = rolledToToday(row.TaskOccurrence, now)
 			}
-			event, err := f.eventFor(ctx, q, feed, row, existing)
+			event, err := f.eventFor(ctx, q, feed, household.LinkEpoch, row, existing)
 			if err != nil {
 				return err
 			}
@@ -225,6 +253,7 @@ func (f *Feeds) eventFor(
 	ctx context.Context,
 	q *dbgen.Queries,
 	feed dbgen.IcsFeed,
+	epoch int32,
 	row dbgen.FeedOccurrencesRow,
 	existing map[uuid.UUID]string,
 ) (ics.Event, error) {
@@ -267,7 +296,7 @@ func (f *Feeds) eventFor(
 	// several clients, and putting the capability in two fields would double
 	// its exposure for no benefit.
 	if feed.ActionLinks && !state.IsResolved() {
-		secret, err := f.links.IssueFor(ctx, q, feed.HouseholdID, occ.ID, occ.ScheduleRevisionID, existing)
+		secret, err := f.links.IssueFor(ctx, q, feed.HouseholdID, epoch, occ.ID, occ.ScheduleRevisionID, existing)
 		if err != nil {
 			return ics.Event{}, err
 		}
@@ -292,17 +321,26 @@ func (f *Feeds) List(ctx context.Context, householdID uuid.UUID) ([]dbgen.IcsFee
 
 // Revoke stops a feed answering. The URL is a bearer capability that may be
 // pasted anywhere, so revocation is the only way to take it back.
+//
+// The completion links the feed carried are capabilities of their own, already
+// copied to wherever the feed was read, so a feed that had them takes the
+// household's links with it. Every other feed and calendar gets new ones on its
+// next render or sync.
 func (f *Feeds) Revoke(ctx context.Context, householdID, feedID uuid.UUID) error {
 	return f.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
-		n, err := dbgen.New(tx).RevokeFeed(ctx, dbgen.RevokeFeedParams{
+		q := dbgen.New(tx)
+		actionLinks, err := q.RevokeFeed(ctx, dbgen.RevokeFeedParams{
 			HouseholdID: householdID, ID: feedID,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return ErrNotFound
+		if !actionLinks {
+			return nil
 		}
-		return nil
+		return q.BumpLinkEpoch(ctx, householdID)
 	})
 }

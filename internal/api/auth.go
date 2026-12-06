@@ -447,6 +447,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 			"mail":     s.enrollment.MailConfigured(),
 			"sso":      s.sso.Configured(),
 			"passkeys": s.passkeys.Configured(),
+			// Whether a CalDAV server on a private network may be connected,
+			// so the form offers the choice only where it can be honoured.
+			"caldav_private": s.cfg.CalDAVAllowPrivate,
 		},
 	})
 }

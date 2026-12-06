@@ -147,7 +147,10 @@ export function Settings({
               onChanged={onChanged}
             />
             <Invites householdID={householdID} capabilities={capabilities} />
-            <Integrations householdID={householdID} />
+            <Integrations
+              householdID={householdID}
+              privateCalDAV={capabilities.caldav_private}
+            />
             <Transfer householdID={householdID} onImported={onChanged} />
             <AnotherHousehold
               count={households.length}

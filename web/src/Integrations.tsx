@@ -9,7 +9,13 @@ import {
 } from "./api";
 import { Alert, Button, Card, Field, cx, inputClass, useConfirm } from "./ui";
 
-export function Integrations({ householdID }: { householdID: string }) {
+export function Integrations({
+  householdID,
+  privateCalDAV,
+}: {
+  householdID: string;
+  privateCalDAV: boolean;
+}) {
   const [accounts, setAccounts] = useState<CalendarAccount[]>([]);
   const [feeds, setFeeds] = useState<CalendarFeed[]>([]);
   const [guide, setGuide] = useState<GoogleGuide | null>(null);
@@ -46,6 +52,7 @@ export function Integrations({ householdID }: { householdID: string }) {
       />
       <CalDAVCard
         householdID={householdID}
+        privateAllowed={privateCalDAV}
         onChanged={load}
         onError={setError}
       />
@@ -189,10 +196,12 @@ function GoogleCard({
 
 function CalDAVCard({
   householdID,
+  privateAllowed,
   onChanged,
   onError,
 }: {
   householdID: string;
+  privateAllowed: boolean;
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -276,14 +285,16 @@ function CalDAVCard({
               />
             </Field>
           </div>
-          <label className="flex gap-2 text-sm text-ink-muted">
-            <input
-              type="checkbox"
-              checked={allowPrivate}
-              onChange={(e) => setAllowPrivate(e.target.checked)}
-            />
-            Allow a server on this private network
-          </label>
+          {privateAllowed && (
+            <label className="flex gap-2 text-sm text-ink-muted">
+              <input
+                type="checkbox"
+                checked={allowPrivate}
+                onChange={(e) => setAllowPrivate(e.target.checked)}
+              />
+              Allow a server on this private network
+            </label>
+          )}
           <Button type="submit">Connect CalDAV</Button>
         </form>
       )}

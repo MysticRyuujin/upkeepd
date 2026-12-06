@@ -13,7 +13,7 @@ func setEnv(t *testing.T, kv map[string]string) {
 	for _, k := range []string{
 		"UPKEEPD_BASE_URL", "DATABASE_URL", "UPKEEPD_LISTEN_ADDR",
 		"UPKEEPD_DATA_DIR", "UPKEEPD_TRUSTED_PROXIES", "UPKEEPD_AUTO_MIGRATE",
-		"UPKEEPD_LOG_LEVEL", "UPKEEPD_LOG_FORMAT",
+		"UPKEEPD_LOG_LEVEL", "UPKEEPD_LOG_FORMAT", "UPKEEPD_CALDAV_ALLOW_PRIVATE",
 		"UPKEEPD_ADMIN_EMAIL", "UPKEEPD_ADMIN_PASSWORD",
 		"UPKEEPD_ADMIN_DISPLAY_NAME",
 		"UPKEEPD_REGISTRATION", "UPKEEPD_HOUSEHOLD_CREATION",
@@ -41,6 +41,9 @@ func TestLoadMinimal(t *testing.T) {
 	}
 	if !cfg.AutoMigrate {
 		t.Error("AutoMigrate = false, want true by default")
+	}
+	if cfg.CalDAVAllowPrivate {
+		t.Error("CalDAVAllowPrivate = true, want false by default")
 	}
 	if len(cfg.TrustedProxies) != 0 {
 		t.Errorf("TrustedProxies = %v, want none by default", cfg.TrustedProxies)
@@ -227,5 +230,28 @@ func TestRegistrationModeIsValidated(t *testing.T) {
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "UPKEEPD_REGISTRATION") {
 		t.Errorf("Load() error = %v, want it to name UPKEEPD_REGISTRATION", err)
+	}
+}
+
+func TestCalDAVAllowPrivate(t *testing.T) {
+	base := map[string]string{
+		"UPKEEPD_BASE_URL": "https://upkeep.example.com",
+		"DATABASE_URL":     "postgres://u:p@db:5432/upkeepd",
+	}
+
+	base["UPKEEPD_CALDAV_ALLOW_PRIVATE"] = "true"
+	setEnv(t, base)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.CalDAVAllowPrivate {
+		t.Error("CalDAVAllowPrivate = false with the variable set to true")
+	}
+
+	base["UPKEEPD_CALDAV_ALLOW_PRIVATE"] = "sometimes"
+	setEnv(t, base)
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "UPKEEPD_CALDAV_ALLOW_PRIVATE") {
+		t.Errorf("Load with a value that is not a boolean = %v, want an error naming the variable", err)
 	}
 }

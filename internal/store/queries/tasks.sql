@@ -19,6 +19,10 @@ SET task_category_id = $3, asset_id = $4, assigned_to = $5, title = $6, notes = 
 WHERE household_id = $1 AND id = $2
 RETURNING *;
 
+-- name: ClearTaskAssignments :exec
+UPDATE tasks SET assigned_to = NULL, updated_at = now()
+WHERE household_id = $1 AND assigned_to = $2;
+
 -- name: SetCurrentRevision :exec
 UPDATE tasks SET current_revision_id = $3, updated_at = now()
 WHERE household_id = $1 AND id = $2;

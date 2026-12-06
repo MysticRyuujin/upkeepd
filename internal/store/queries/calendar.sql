@@ -39,8 +39,8 @@ DELETE FROM oauth_states WHERE expires_at < now();
 INSERT INTO calendar_accounts
     (id, household_id, user_id, provider, external_id, display_name,
      refresh_token, access_token, token_expires_at, scopes, target_calendar_id,
-     allow_private, surfaces)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     allow_private, surfaces, home_origin)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 ON CONFLICT (household_id, provider, external_id) DO UPDATE
 SET display_name = EXCLUDED.display_name,
     -- A refresh token is only issued on first consent, so a reconnect that
@@ -53,12 +53,25 @@ SET display_name = EXCLUDED.display_name,
     -- one made reconnecting to a different calendar do nothing visible.
     target_calendar_id = COALESCE(EXCLUDED.target_calendar_id, calendar_accounts.target_calendar_id),
     allow_private = EXCLUDED.allow_private,
+    home_origin = EXCLUDED.home_origin,
     -- A reconnect states the surfaces afresh: it is the screen the user just
     -- chose them on, and the scopes granted alongside have to agree.
     surfaces = EXCLUDED.surfaces,
+    -- Whoever reconnects holds the account from then on. Without this a row
+    -- revoked with its first owner would stay theirs, and stay revoked.
+    user_id = EXCLUDED.user_id,
+    revoked_at = NULL,
     disconnected_at = NULL,
     last_error = NULL,
     updated_at = now()
+RETURNING *;
+
+-- Rebinds the credentials to the row an upsert landed on. It leaves revoked_at
+-- alone: only the upsert, which runs under the membership lock, restores a row.
+-- name: ResealCalendarAccount :one
+UPDATE calendar_accounts
+SET refresh_token = $3, access_token = $4, updated_at = now()
+WHERE household_id = $1 AND id = $2
 RETURNING *;
 
 -- name: GetCalendarAccount :one
@@ -66,12 +79,13 @@ SELECT * FROM calendar_accounts WHERE household_id = $1 AND id = $2;
 
 -- name: ListCalendarAccounts :many
 SELECT * FROM calendar_accounts
-WHERE household_id = $1
+WHERE household_id = $1 AND revoked_at IS NULL
 ORDER BY provider, display_name;
 
 -- name: ListActiveAccountsForProvider :many
 SELECT * FROM calendar_accounts
-WHERE household_id = $1 AND provider = $2 AND disconnected_at IS NULL;
+WHERE household_id = $1 AND provider = $2 AND disconnected_at IS NULL
+  AND revoked_at IS NULL;
 
 -- name: UpdateAccountTokens :exec
 UPDATE calendar_accounts
@@ -263,3 +277,37 @@ WHERE household_id = $1
   AND account_id = $2
   AND tombstoned_at IS NULL
   AND (calendar_id LIKE 'tasks:%') = sqlc.arg(tasks)::boolean;
+
+-- Marks the accounts a departing member connected. A revoked account is
+-- written to by nothing but its cleanup job.
+-- name: RevokeCalendarAccountsForUser :many
+UPDATE calendar_accounts SET revoked_at = now(), updated_at = now()
+WHERE household_id = $1 AND user_id = $2 AND revoked_at IS NULL
+RETURNING id;
+
+-- Locked, so a reconnect waits for the cleanup step that holds it, and the
+-- step sees a reconnect that came first as no row.
+-- name: LockRevokedCalendarAccount :one
+SELECT id FROM calendar_accounts
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NOT NULL
+FOR SHARE;
+
+-- name: CalendarAccountRevoked :one
+SELECT (revoked_at IS NOT NULL)::boolean AS revoked
+FROM calendar_accounts WHERE household_id = $1 AND id = $2;
+
+-- Only a revoked row, so a reconnect that lands while the cleanup runs keeps
+-- the account it just restored.
+-- name: DeleteRevokedCalendarAccount :one
+DELETE FROM calendar_accounts
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NOT NULL
+RETURNING *;
+
+-- Retires every mapping an account holds, whatever the surface, so the
+-- deletion pass takes all of it out of the provider.
+-- name: TombstoneAccountEvents :exec
+UPDATE external_events
+SET tombstoned_at = COALESCE(tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+WHERE household_id = $1
+  AND account_id = $2
+  AND (tombstoned_at IS NULL OR occurrence_id IS NOT NULL);

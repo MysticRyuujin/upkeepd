@@ -24,6 +24,10 @@ const (
 	KindSyncAll = "upkeepd.sync.all"
 	// KindRenewWatches replaces push channels nearing expiry.
 	KindRenewWatches = "upkeepd.sync.renew_watches"
+	// KindCleanupAccount removes what was written to a revoked account. Its
+	// own kind and dedupe key: enqueued under the sync key it would merge
+	// into a sync that is pending or running, and that sync does no cleanup.
+	KindCleanupAccount = "upkeepd.sync.cleanup_account"
 )
 
 // SyncAccountPayload names one account to sync.
@@ -58,6 +62,7 @@ func (s *Sync) Register(w *Worker) {
 	w.Register(KindSyncAll, s.handleSyncAll)
 	w.Register(KindSyncAccount, s.handleSyncAccount)
 	w.Register(KindRenewWatches, s.handleRenewWatches)
+	w.Register(KindCleanupAccount, s.handleCleanupAccount)
 }
 
 // Enqueue asks for one account to be synced soon.
@@ -69,7 +74,21 @@ func (s *Sync) Enqueue(ctx context.Context, householdID, accountID uuid.UUID) er
 		HouseholdID: householdID, AccountID: accountID,
 	}, EnqueueOptions{
 		HouseholdID: &householdID,
-		DedupeKey:   "sync:" + accountID.String(),
+		DedupeKey:   syncKey(accountID),
+		MaxAttempts: 8,
+	})
+}
+
+func syncKey(accountID uuid.UUID) string { return "sync:" + accountID.String() }
+
+// EnqueueCleanup queues the removal of everything written to a revoked
+// account, in the transaction that revokes it.
+func (s *Sync) EnqueueCleanup(ctx context.Context, tx pgx.Tx, householdID, accountID uuid.UUID) error {
+	return s.queue.Enqueue(ctx, tx, KindCleanupAccount, SyncAccountPayload{
+		HouseholdID: householdID, AccountID: accountID,
+	}, EnqueueOptions{
+		HouseholdID: &householdID,
+		DedupeKey:   "cleanup:" + accountID.String(),
 		MaxAttempts: 8,
 	})
 }
@@ -132,6 +151,10 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 		return err
 	}
 
+	if account.RevokedAt.Valid {
+		// The cleanup job owns the account from here.
+		return PermanentError(service.ErrAccountDisconnected)
+	}
 	if account.DisconnectedAt.Valid {
 		// Waiting for the user to reconnect. Retrying would fail identically
 		// until the attempt budget ran out.
@@ -205,6 +228,73 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 		"tasks_written", tasks.Created+tasks.Updated,
 	)
 	return nil
+}
+
+// handleCleanupAccount empties a revoked account at its provider and then
+// forgets it.
+func (s *Sync) handleCleanupAccount(ctx context.Context, job Job) error {
+	var payload SyncAccountPayload
+	if err := job.Decode(&payload); err != nil {
+		return PermanentError(err)
+	}
+
+	// A sync that was running when the account was revoked stops at its next
+	// write, and records what it wrote last. Deleting before it has stopped
+	// would miss that object, and it would stay in the provider with nothing
+	// left that knows it came from here.
+	var syncing bool
+	if err := s.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		key := syncKey(payload.AccountID)
+		var err error
+		syncing, err = dbgen.New(tx).JobRunning(ctx, &key)
+		return err
+	}); err != nil {
+		return err
+	}
+	if syncing && job.Attempts < job.MaxAttempts {
+		return errors.New("a sync of this account is still running")
+	}
+
+	var account dbgen.CalendarAccount
+	err := s.db.InHousehold(ctx, []string{payload.HouseholdID.String()}, func(tx pgx.Tx) error {
+		var err error
+		account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
+			HouseholdID: payload.HouseholdID, ID: payload.AccountID,
+		})
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !account.RevokedAt.Valid {
+		// Reconnected since. The mappings stay tombstoned, and the sync of the
+		// restored account deletes them and writes the events again.
+		return nil
+	}
+
+	if account.Provider == dbgen.CalendarProviderCaldav {
+		err = s.caldav.RemoveRemote(ctx, s.log, account)
+	} else {
+		err = s.google.RemoveRemote(ctx, s.log, account)
+	}
+	switch {
+	case err == nil:
+	case errors.Is(err, service.ErrAccountDisconnected):
+		// The credential no longer works, so nothing more can be removed.
+		s.log.Warn("revoked account cannot be reached, forgetting it",
+			"account", account.ID, "error", err)
+	case job.Attempts < job.MaxAttempts:
+		return err
+	default:
+		// Out of attempts. The credentials must not outlive the membership
+		// for the sake of events that will not delete.
+		s.log.Error("giving up on removing a revoked account's events",
+			"account", account.ID, "error", err)
+	}
+	return s.google.ForgetRevoked(ctx, account)
 }
 
 func (s *Sync) handleRenewWatches(ctx context.Context, _ Job) error {

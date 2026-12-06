@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -332,9 +334,61 @@ func (a *Admin) ResetSecondFactor(ctx context.Context, target uuid.UUID) (bool, 
 // Their households are not deleted with them, so an account that is the sole
 // owner of one is refused: the cascade on household_members would leave that
 // household with nobody able to administer it. Hand ownership over first.
-func (a *Admin) DeleteAccount(ctx context.Context, actor, target uuid.UUID) error {
+//
+// In every household they belong to, the account leaves as a removed member
+// does: its feeds, the completion links it saw, its assignments, and the
+// calendar accounts it connected are withdrawn in the same transaction. The
+// cascade alone deleted the membership rows and left all of that standing.
+func (a *Admin) DeleteAccount(ctx context.Context, actor, target uuid.UUID, enqueue EnqueueCleanupInTx) error {
 	if actor == target {
 		return ErrSelfTarget
+	}
+
+	// The transaction that withdraws the memberships needs every one of those
+	// households in its scope, and a scope is fixed when the transaction
+	// opens. So the list is read first, and read again under a lock on the
+	// user row: a membership added in between sends this round again.
+	for range 3 {
+		var households []uuid.UUID
+		err := a.db.AsInstanceAdmin(ctx, actor, func(tx pgx.Tx) error {
+			var err error
+			households, err = memberHouseholds(ctx, dbgen.New(tx), target)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		err = a.deleteAccountIn(ctx, actor, target, households, enqueue)
+		if !errors.Is(err, errMembershipsMoved) {
+			return err
+		}
+	}
+	return fmt.Errorf("delete account: %w", errMembershipsMoved)
+}
+
+var errMembershipsMoved = errors.New("the account's memberships changed while it was being deleted")
+
+// memberHouseholds lists a user's households in a fixed order, so two deletions
+// take their locks in the same sequence.
+func memberHouseholds(ctx context.Context, q *dbgen.Queries, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := q.ListHouseholdIDsForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.HouseholdID)
+	}
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	return ids, nil
+}
+
+func (a *Admin) deleteAccountIn(
+	ctx context.Context, actor, target uuid.UUID, households []uuid.UUID, enqueue EnqueueCleanupInTx,
+) error {
+	scoped := make([]string, 0, len(households))
+	for _, id := range households {
+		scoped = append(scoped, id.String())
 	}
 
 	// Instance-admin scope, not Unscoped, for the same reason ListAccounts
@@ -344,7 +398,10 @@ func (a *Admin) DeleteAccount(ctx context.Context, actor, target uuid.UUID) erro
 	// of a household, cascading their membership away and leaving the
 	// household with no member at all. users carries no policy of its own, so
 	// widening the scope admits membership reads and nothing else.
-	return a.db.AsInstanceAdmin(ctx, actor, func(tx pgx.Tx) error {
+	//
+	// The household scope on top of it is for the withdrawals, which write
+	// household tables.
+	return a.db.Tx(ctx, store.Scope{UserID: actor, InstanceAdmin: true, HouseholdIDs: scoped}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Deleting the last administrator is the same invariant as demoting
@@ -384,6 +441,24 @@ func (a *Admin) DeleteAccount(ctx context.Context, actor, target uuid.UUID) erro
 		if orphaned > 0 {
 			return fmt.Errorf("%w: they are the only owner of %d household(s). Hand ownership over first.",
 				ErrLastOwner, orphaned)
+		}
+
+		// A membership row holds a key share lock on its user, so from here
+		// none can be added, and the list read next is the one deleted below.
+		if err := q.LockUser(ctx, target); err != nil {
+			return err
+		}
+		current, err := memberHouseholds(ctx, q, target)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(current, households) {
+			return errMembershipsMoved
+		}
+		for _, householdID := range households {
+			if err := revokeMember(ctx, tx, householdID, target, enqueue); err != nil {
+				return err
+			}
 		}
 
 		n, err := q.DeleteUser(ctx, target)

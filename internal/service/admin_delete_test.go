@@ -35,7 +35,7 @@ func TestDeleteAccountRefusesSoleOwnerUnderRLS(t *testing.T) {
 		t.Fatalf("Create household: %v", err)
 	}
 
-	err = NewAdmin(db, nil).DeleteAccount(ctx, admin.ID, owner.ID)
+	err = NewAdmin(db, nil).DeleteAccount(ctx, admin.ID, owner.ID, nil)
 	if !errors.Is(err, ErrLastOwner) {
 		t.Fatalf("DeleteAccount error = %v, want ErrLastOwner", err)
 	}
@@ -89,7 +89,7 @@ func TestConfiguredAdminCannotBeRetiredInTheApp(t *testing.T) {
 	if _, err := admin.SetDisabled(ctx, other.ID, configured.ID, true); !errors.Is(err, ErrConfiguredAdmin) {
 		t.Errorf("SetDisabled(true) error = %v, want ErrConfiguredAdmin", err)
 	}
-	if err := admin.DeleteAccount(ctx, other.ID, configured.ID); !errors.Is(err, ErrConfiguredAdmin) {
+	if err := admin.DeleteAccount(ctx, other.ID, configured.ID, nil); !errors.Is(err, ErrConfiguredAdmin) {
 		t.Errorf("DeleteAccount error = %v, want ErrConfiguredAdmin", err)
 	}
 

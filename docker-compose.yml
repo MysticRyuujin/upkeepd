@@ -27,6 +27,9 @@ services:
       # Upkeepd is exposed directly; anything else lets clients forge their
       # own source address.
       UPKEEPD_TRUSTED_PROXIES: ${UPKEEPD_TRUSTED_PROXIES:-}
+      # Whether a household may connect a CalDAV server on a private network.
+      # Off by default. See .env.example.
+      UPKEEPD_CALDAV_ALLOW_PRIVATE: ${UPKEEPD_CALDAV_ALLOW_PRIVATE:-false}
 
       # The administrator account, created at startup when the instance has
       # none. An empty password is generated and logged once. See .env.example.

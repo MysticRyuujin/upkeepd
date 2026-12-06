@@ -285,20 +285,15 @@ func (g *Google) CompleteAuth(
 		// Checked again here, beside the write. The role was checked when the
 		// flow started, and the user may have been demoted or removed while
 		// they sat on the consent screen.
-		member, err := q.GetMembership(ctx, dbgen.GetMembershipParams{
-			HouseholdID: flow.HouseholdID, UserID: flow.UserID,
-		})
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !RoleAtLeast(member.Role, dbgen.MemberRoleAdmin)) {
-			return ErrForbidden
-		}
-		if err != nil {
+		if err := requireMember(ctx, q, flow.HouseholdID, flow.UserID, dbgen.MemberRoleAdmin); err != nil {
 			return err
 		}
 
+		var err error
 		account, err = q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
 			ID:               accountID,
 			HouseholdID:      flow.HouseholdID,
-			UserID:           flow.UserID,
+			UserID:           &flow.UserID,
 			Provider:         dbgen.CalendarProviderGoogle,
 			ExternalID:       email,
 			DisplayName:      email,
@@ -309,70 +304,40 @@ func (g *Google) CompleteAuth(
 			TargetCalendarID: target,
 			Surfaces:         surfaces,
 		})
+		if err != nil || account.ID == accountID {
+			return err
+		}
+
+		// The upsert matched an existing row, whose id differs from the one
+		// the tokens were sealed against. The ciphertext is bound to the row
+		// id as associated data, so a secret lifted from one row cannot be
+		// pasted into another, and the tokens must be sealed again or the next
+		// sync cannot decrypt them.
+		//
+		// In this transaction, under the membership lock. As a second upsert
+		// in a transaction of its own, it restored a row that the member's
+		// removal had revoked in between.
+		refresh, err := g.cipher.Encrypt([]byte(token.RefreshToken), account.ID[:])
+		if err != nil {
+			return err
+		}
+		access, err := g.cipher.Encrypt([]byte(token.AccessToken), account.ID[:])
+		if err != nil {
+			return err
+		}
+		// The stored row is returned, because the copy from the upsert holds
+		// ciphertext bound to the id that was discarded. Handing that copy on
+		// left the connect callback unable to decrypt anything, so the push
+		// channel was never opened and the account fell back to polling.
+		account, err = q.ResealCalendarAccount(ctx, dbgen.ResealCalendarAccountParams{
+			HouseholdID: flow.HouseholdID, ID: account.ID, RefreshToken: refresh, AccessToken: access,
+		})
 		return err
 	})
 	if err != nil {
 		return dbgen.CalendarAccount{}, err
 	}
-
-	// The upsert may have matched an existing row, whose id differs from the
-	// one the tokens were sealed against. Reseal so decryption works later.
-	if account.ID != accountID {
-		account, err = g.resealTokens(ctx, account, token)
-		if err != nil {
-			return dbgen.CalendarAccount{}, err
-		}
-	}
 	return account, nil
-}
-
-// resealTokens re-encrypts against the row id actually stored.
-//
-// The ciphertext is bound to the account id as associated data, so a secret
-// lifted from one row cannot be pasted into another. That binding means an
-// upsert onto an existing row has to reseal, or the tokens become
-// undecryptable on the next sync.
-// It returns the stored row, because the caller's copy still holds ciphertext
-// bound to the id that was discarded. Handing that copy on left the connect
-// callback unable to decrypt anything, so the push channel was never opened
-// and the account quietly fell back to polling.
-func (g *Google) resealTokens(
-	ctx context.Context, account dbgen.CalendarAccount, token google.Token,
-) (dbgen.CalendarAccount, error) {
-	refresh, err := g.cipher.Encrypt([]byte(token.RefreshToken), account.ID[:])
-	if err != nil {
-		return account, err
-	}
-	access, err := g.cipher.Encrypt([]byte(token.AccessToken), account.ID[:])
-	if err != nil {
-		return account, err
-	}
-	out := account
-	err = g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
-		stored, err := q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
-			ID:               account.ID,
-			HouseholdID:      account.HouseholdID,
-			UserID:           account.UserID,
-			Provider:         account.Provider,
-			ExternalID:       account.ExternalID,
-			DisplayName:      account.DisplayName,
-			RefreshToken:     refresh,
-			AccessToken:      access,
-			TokenExpiresAt:   pgtype.Timestamptz{Time: token.ExpiresAt, Valid: true},
-			Scopes:           token.Scopes(),
-			TargetCalendarID: account.TargetCalendarID,
-			// Preserved: this is a token refresh, not a reconnect, so it
-			// must not quietly widen or narrow what the user chose.
-			Surfaces: account.Surfaces,
-		})
-		if err != nil {
-			return err
-		}
-		out = stored
-		return nil
-	})
-	return out, err
 }
 
 // AccessToken returns a usable access token, refreshing when it has lapsed.
@@ -539,6 +504,7 @@ func (g *Google) eventFor(
 	ctx context.Context,
 	q *dbgen.Queries,
 	householdID uuid.UUID,
+	epoch int32,
 	occ dbgen.TaskOccurrence,
 	task dbgen.Task,
 	withLink bool,
@@ -583,7 +549,7 @@ func (g *Google) eventFor(
 		parts = append(parts, *task.Notes)
 	}
 	if withLink {
-		secret, err := g.links.IssueFor(ctx, q, householdID, occ.ID, occ.ScheduleRevisionID, existing)
+		secret, err := g.links.IssueFor(ctx, q, householdID, epoch, occ.ID, occ.ScheduleRevisionID, existing)
 		if err != nil {
 			return google.Event{}, err
 		}

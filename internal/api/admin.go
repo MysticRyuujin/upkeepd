@@ -170,7 +170,7 @@ func (s *Server) handleAdminDeleteAccount(w http.ResponseWriter, r *http.Request
 		writeError(w, r, s.log, service.ErrNotFound)
 		return
 	}
-	if err := s.admin.DeleteAccount(r.Context(), sess.User.ID, targetID); err != nil {
+	if err := s.admin.DeleteAccount(r.Context(), sess.User.ID, targetID, s.cleanupAccount); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}

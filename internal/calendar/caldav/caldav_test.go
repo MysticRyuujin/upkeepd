@@ -514,3 +514,131 @@ func TestCompletionSurvivesTheSyncRoundTrip(t *testing.T) {
 		t.Error("a completed event reads as cancelled")
 	}
 }
+
+// credentialSink is a server that must never be sent the password.
+func credentialSink(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, _, ok := r.BasicAuth(); ok {
+			t.Errorf("%s %s reached another origin with the credentials", r.Method, r.URL)
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestForeignHrefIsNotRequested(t *testing.T) {
+	foreign := credentialSink(t)
+
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprintf(w, `<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/</d:href><d:propstat>
+    <d:prop><d:current-user-principal><d:href>%s/principals/u/</d:href></d:current-user-principal></d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat></d:response>
+</d:multistatus>`, foreign.URL)
+	})
+
+	principal, err := c.Principal(context.Background())
+	if err != nil {
+		t.Fatalf("Principal: %v", err)
+	}
+	// Both stubs are on 127.0.0.1, so only the port tells them apart.
+	if _, err := c.CalendarHome(context.Background(), principal); !errors.Is(err, ErrForeignOrigin) {
+		t.Fatalf("CalendarHome on another origin = %v, want ErrForeignOrigin", err)
+	}
+	if _, err := c.Get(context.Background(), foreign.URL+"/cal/event.ics"); !errors.Is(err, ErrForeignOrigin) {
+		t.Fatalf("Get on another origin = %v, want ErrForeignOrigin", err)
+	}
+}
+
+func TestRedirectToAnotherPortIsRefused(t *testing.T) {
+	foreign := credentialSink(t)
+
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, foreign.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+
+	if _, err := c.Principal(context.Background()); !errors.Is(err, ErrForeignOrigin) {
+		t.Fatalf("Principal behind a redirect to another port = %v, want ErrForeignOrigin", err)
+	}
+}
+
+func TestRedirectWithinTheOriginIsFollowed(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/caldav" {
+			http.Redirect(w, r, "/dav/", http.StatusTemporaryRedirect)
+			return
+		}
+		if _, _, ok := r.BasicAuth(); !ok || r.URL.Path != "/dav/" {
+			t.Errorf("%s %s, authenticated = %v", r.Method, r.URL.Path, ok)
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprint(w, `<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:">
+  <d:response><d:href>/dav/</d:href><d:propstat>
+    <d:prop><d:current-user-principal><d:href>/dav/principals/u/</d:href></d:current-user-principal></d:prop>
+    <d:status>HTTP/1.1 200 OK</d:status>
+  </d:propstat></d:response>
+</d:multistatus>`)
+	})
+	c.base.Path = "/.well-known/caldav"
+
+	principal, err := c.Principal(context.Background())
+	if err != nil || principal != "/dav/principals/u/" {
+		t.Fatalf("Principal = %q, %v", principal, err)
+	}
+}
+
+// iCloud answers discovery on one host and names a per-account host as the
+// calendar home.
+func TestForHomeBindsToTheHomeOrigin(t *testing.T) {
+	var homeRequests int
+	home := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		homeRequests++
+		if _, _, ok := r.BasicAuth(); !ok {
+			t.Error("the home origin was asked without credentials")
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprint(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"/>`)
+	}))
+	t.Cleanup(home.Close)
+
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s %s reached the discovery origin", r.Method, r.URL)
+	})
+
+	same, err := c.ForHome("/calendars/u/")
+	if err != nil || same != c {
+		t.Fatalf("ForHome on the same origin = %p, %v, want the same client", same, err)
+	}
+
+	moved, err := c.ForHome(home.URL + "/calendars/u/")
+	if err != nil {
+		t.Fatalf("ForHome: %v", err)
+	}
+	if _, err := moved.ListCalendars(context.Background(), home.URL+"/calendars/u/"); err != nil {
+		t.Fatalf("ListCalendars at the home: %v", err)
+	}
+	if homeRequests != 1 {
+		t.Fatalf("home requests = %d, want 1", homeRequests)
+	}
+	// Bound to the home now, and to nothing else: not even the origin that
+	// named it.
+	if _, err := moved.Get(context.Background(), c.base.String()+"/x.ics"); !errors.Is(err, ErrForeignOrigin) {
+		t.Fatalf("Get back on the discovery origin = %v, want ErrForeignOrigin", err)
+	}
+}
+
+func TestForHomeRefusesADowngrade(t *testing.T) {
+	c, err := New(Config{ServerURL: "https://dav.example.com/", Username: "u", Password: "p"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.ForHome("http://home.example.com/calendars/u/"); !errors.Is(err, ErrForeignOrigin) {
+		t.Fatalf("ForHome from https to http = %v, want ErrForeignOrigin", err)
+	}
+}

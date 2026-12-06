@@ -178,7 +178,7 @@ func (s *Server) handleAdminRemoveHouseholdMember(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := s.admin.RemoveHouseholdMember(r.Context(), sess.User.ID, householdID, userID); err != nil {
+	if err := s.admin.RemoveHouseholdMember(r.Context(), sess.User.ID, householdID, userID, s.cleanupAccount); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}

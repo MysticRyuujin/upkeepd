@@ -233,6 +233,19 @@ func (q *Queries) FailJob(ctx context.Context, arg FailJobParams) (int64, error)
 	return result.RowsAffected(), nil
 }
 
+const jobRunning = `-- name: JobRunning :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs WHERE dedupe_key = $1 AND state = 'running'
+)::boolean AS running
+`
+
+func (q *Queries) JobRunning(ctx context.Context, dedupeKey *string) (bool, error) {
+	row := q.db.QueryRow(ctx, jobRunning, dedupeKey)
+	var running bool
+	err := row.Scan(&running)
+	return running, err
+}
+
 const listDeadJobs = `-- name: ListDeadJobs :many
 SELECT id, kind, household_id, payload, payload_version, dedupe_key, state, priority, run_at, attempts, max_attempts, lease_expires_at, fencing_token, last_error, created_at, updated_at FROM jobs WHERE state = 'dead' ORDER BY updated_at DESC LIMIT $1
 `

@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
@@ -76,20 +77,21 @@ func NewLinks(db *store.Pool, tasks *Tasks, clock domain.Clock, instanceSecret [
 func (l *Links) IssueFor(
 	ctx context.Context,
 	q *dbgen.Queries,
-	householdID, occurrenceID, revisionID uuid.UUID,
+	householdID uuid.UUID, epoch int32, occurrenceID, revisionID uuid.UUID,
 	existing map[uuid.UUID]string,
 ) (string, error) {
 	if secret, ok := existing[occurrenceID]; ok {
 		return secret, nil
 	}
 
-	secret := l.secretFor(occurrenceID)
+	secret := l.secretFor(occurrenceID, epoch)
 	if _, err := q.UpsertCompletionToken(ctx, dbgen.UpsertCompletionTokenParams{
 		TokenHash:          auth.HashToken(secret),
 		HouseholdID:        householdID,
 		OccurrenceID:       occurrenceID,
 		ScheduleRevisionID: revisionID,
 		ExpiresAt:          pgtype.Timestamptz{Time: l.clock.Now().Add(tokenLifetime), Valid: true},
+		LinkEpoch:          epoch,
 	}); err != nil {
 		return "", fmt.Errorf("create completion token: %w", err)
 	}
@@ -101,11 +103,18 @@ func (l *Links) IssueFor(
 //
 // Keyed on the instance secret through DeriveKey, so the value is unguessable
 // without it and cannot be carried into any other use of that secret. The
-// occurrence id is the only input, which is what makes the link stable across
-// renders and across a schedule revision the occurrence survives.
-func (l *Links) secretFor(occurrenceID uuid.UUID) string {
+// occurrence id and the household's link epoch are the only inputs, which is
+// what makes the link stable across renders and across a schedule revision the
+// occurrence survives, until the household withdraws its links.
+//
+// Epoch zero writes nothing extra, so a household that has never withdrawn its
+// links keeps the ones already printed into calendars.
+func (l *Links) secretFor(occurrenceID uuid.UUID, epoch int32) string {
 	mac := hmac.New(sha256.New, l.linkKey)
 	mac.Write(occurrenceID[:])
+	if epoch > 0 {
+		mac.Write(binary.BigEndian.AppendUint32(nil, uint32(epoch)))
+	}
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
@@ -131,6 +140,9 @@ type Target struct {
 	// "already done" rather than as an error. A revoked token may never
 	// actually complete anything.
 	Revoked bool
+	// LinkEpoch is the epoch the link was issued at. It acts only while the
+	// household is still at that epoch.
+	LinkEpoch int32
 }
 
 // Resolve looks up a completion link without changing anything.
@@ -167,6 +179,7 @@ func (l *Links) Resolve(ctx context.Context, secret string) (Target, error) {
 		}
 		out.HouseholdID = token.HouseholdID
 		out.OccurrenceID = token.OccurrenceID
+		out.LinkEpoch = token.LinkEpoch
 		return nil
 	})
 	if err != nil {
@@ -177,6 +190,13 @@ func (l *Links) Resolve(ctx context.Context, secret string) (Target, error) {
 	// the rest of the request runs under normal tenant isolation.
 	err = l.db.InHousehold(ctx, []string{out.HouseholdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+
+		// Compared with the household, not with the token's revoked_at. A feed
+		// render already in flight when the links were withdrawn writes its
+		// tokens afterwards and clears that mark, but it cannot move the epoch.
+		if err := requireLinkEpoch(ctx, q, out.HouseholdID, out.LinkEpoch); err != nil {
+			return err
+		}
 
 		occ, err := q.GetOccurrence(ctx, dbgen.GetOccurrenceParams{
 			HouseholdID: out.HouseholdID, ID: out.OccurrenceID,
@@ -260,6 +280,7 @@ func (l *Links) Complete(ctx context.Context, secret string, actor *uuid.UUID) (
 		OccurrenceID: target.OccurrenceID,
 		ActorUserID:  actor,
 		Source:       dbgen.CompletionSourceLink,
+		LinkEpoch:    &target.LinkEpoch,
 	})
 	if err != nil {
 		return CompleteResult{}, err
@@ -271,4 +292,20 @@ func (l *Links) Complete(ctx context.Context, secret string, actor *uuid.UUID) (
 		return dbgen.New(tx).MarkTokenUsed(ctx, auth.HashToken(secret))
 	})
 	return res, nil
+}
+
+// requireLinkEpoch refuses a link issued before the household last withdrew
+// its links.
+func requireLinkEpoch(ctx context.Context, q *dbgen.Queries, householdID uuid.UUID, epoch int32) error {
+	household, err := q.GetHousehold(ctx, householdID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTokenRetired
+	}
+	if err != nil {
+		return err
+	}
+	if household.LinkEpoch != epoch {
+		return ErrTokenRetired
+	}
+	return nil
 }

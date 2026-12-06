@@ -62,6 +62,21 @@ func (q *Queries) CancelOccurrencesForTask(ctx context.Context, arg CancelOccurr
 	return items, nil
 }
 
+const clearTaskAssignments = `-- name: ClearTaskAssignments :exec
+UPDATE tasks SET assigned_to = NULL, updated_at = now()
+WHERE household_id = $1 AND assigned_to = $2
+`
+
+type ClearTaskAssignmentsParams struct {
+	HouseholdID uuid.UUID  `json:"household_id"`
+	AssignedTo  *uuid.UUID `json:"assigned_to"`
+}
+
+func (q *Queries) ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignmentsParams) error {
+	_, err := q.db.Exec(ctx, clearTaskAssignments, arg.HouseholdID, arg.AssignedTo)
+	return err
+}
+
 const countOpenOccurrences = `-- name: CountOpenOccurrences :one
 SELECT count(*)::bigint FROM task_occurrences
 WHERE household_id = $1 AND task_id = $2
@@ -957,7 +972,7 @@ func (q *Queries) ListCompletionsForTask(ctx context.Context, arg ListCompletion
 }
 
 const listHouseholdsByID = `-- name: ListHouseholdsByID :many
-SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events FROM households WHERE id = ANY ($1::uuid[]) ORDER BY name
+SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch FROM households WHERE id = ANY ($1::uuid[]) ORDER BY name
 `
 
 func (q *Queries) ListHouseholdsByID(ctx context.Context, householdIds []uuid.UUID) ([]Household, error) {
@@ -979,6 +994,7 @@ func (q *Queries) ListHouseholdsByID(ctx context.Context, householdIds []uuid.UU
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.RollOverdueEvents,
+			&i.LinkEpoch,
 		); err != nil {
 			return nil, err
 		}

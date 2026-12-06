@@ -383,7 +383,7 @@ func (q *Queries) FeedOccurrences(ctx context.Context, arg FeedOccurrencesParams
 }
 
 const getCompletionToken = `-- name: GetCompletionToken :one
-SELECT token_hash, household_id, occurrence_id, schedule_revision_id, issued_at, expires_at, revoked_at, used_at FROM completion_tokens WHERE token_hash = $1
+SELECT token_hash, household_id, occurrence_id, schedule_revision_id, issued_at, expires_at, revoked_at, used_at, link_epoch FROM completion_tokens WHERE token_hash = $1
 `
 
 // Looks a token up without a household scope, because the token is what
@@ -401,6 +401,7 @@ func (q *Queries) GetCompletionToken(ctx context.Context, tokenHash []byte) (Com
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.UsedAt,
+		&i.LinkEpoch,
 	)
 	return i, err
 }
@@ -616,6 +617,28 @@ func (q *Queries) ListPushSubscriptions(ctx context.Context, userID uuid.UUID) (
 	return items, nil
 }
 
+const lockLiveFeed = `-- name: LockLiveFeed :one
+SELECT id FROM ics_feeds
+WHERE household_id = $1 AND id = $2 AND revoked_at IS NULL
+FOR NO KEY UPDATE
+`
+
+type LockLiveFeedParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Locked, so a render and a revoke of the same feed run one after the other.
+// A render that only read the row could pass this check, lose the race to a
+// revoke that also raises the link epoch, and then issue links at the new
+// epoch for a feed that no longer exists.
+func (q *Queries) LockLiveFeed(ctx context.Context, arg LockLiveFeedParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, lockLiveFeed, arg.HouseholdID, arg.ID)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const markTokenUsed = `-- name: MarkTokenUsed :exec
 UPDATE completion_tokens SET used_at = now() WHERE token_hash = $1 AND used_at IS NULL
 `
@@ -691,9 +714,10 @@ func (q *Queries) ReleaseReminder(ctx context.Context, arg ReleaseReminderParams
 	return err
 }
 
-const revokeFeed = `-- name: RevokeFeed :execrows
+const revokeFeed = `-- name: RevokeFeed :one
 UPDATE ics_feeds SET revoked_at = now()
 WHERE household_id = $1 AND id = $2 AND revoked_at IS NULL
+RETURNING action_links
 `
 
 type RevokeFeedParams struct {
@@ -701,12 +725,29 @@ type RevokeFeedParams struct {
 	ID          uuid.UUID `json:"id"`
 }
 
-func (q *Queries) RevokeFeed(ctx context.Context, arg RevokeFeedParams) (int64, error) {
-	result, err := q.db.Exec(ctx, revokeFeed, arg.HouseholdID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) RevokeFeed(ctx context.Context, arg RevokeFeedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, revokeFeed, arg.HouseholdID, arg.ID)
+	var action_links bool
+	err := row.Scan(&action_links)
+	return action_links, err
+}
+
+const revokeFeedsForUser = `-- name: RevokeFeedsForUser :exec
+UPDATE ics_feeds SET revoked_at = now()
+WHERE household_id = $1 AND revoked_at IS NULL
+  AND (created_by = $2::uuid OR user_id = $2::uuid)
+`
+
+type RevokeFeedsForUserParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	UserID      uuid.UUID `json:"user_id"`
+}
+
+// A member who leaves keeps no feed: neither one they made, whose URL they
+// hold, nor one scoped to them.
+func (q *Queries) RevokeFeedsForUser(ctx context.Context, arg RevokeFeedsForUserParams) error {
+	_, err := q.db.Exec(ctx, revokeFeedsForUser, arg.HouseholdID, arg.UserID)
+	return err
 }
 
 const revokeTokensForOccurrence = `-- name: RevokeTokensForOccurrence :execrows
@@ -735,14 +776,14 @@ func (q *Queries) TouchFeed(ctx context.Context, id uuid.UUID) error {
 
 const upsertCompletionToken = `-- name: UpsertCompletionToken :one
 INSERT INTO completion_tokens
-    (token_hash, household_id, occurrence_id, schedule_revision_id, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+    (token_hash, household_id, occurrence_id, schedule_revision_id, expires_at, link_epoch)
+VALUES ($1, $2, $3, $4, $5, $6)
 ON CONFLICT (token_hash) DO UPDATE
 SET schedule_revision_id = EXCLUDED.schedule_revision_id,
     expires_at           = EXCLUDED.expires_at,
     revoked_at           = NULL,
     used_at              = NULL
-RETURNING token_hash, household_id, occurrence_id, schedule_revision_id, issued_at, expires_at, revoked_at, used_at
+RETURNING token_hash, household_id, occurrence_id, schedule_revision_id, issued_at, expires_at, revoked_at, used_at, link_epoch
 `
 
 type UpsertCompletionTokenParams struct {
@@ -751,6 +792,7 @@ type UpsertCompletionTokenParams struct {
 	OccurrenceID       uuid.UUID          `json:"occurrence_id"`
 	ScheduleRevisionID uuid.UUID          `json:"schedule_revision_id"`
 	ExpiresAt          pgtype.Timestamptz `json:"expires_at"`
+	LinkEpoch          int32              `json:"link_epoch"`
 }
 
 // Writes the row for an occurrence's completion link, or refreshes the one
@@ -768,6 +810,7 @@ func (q *Queries) UpsertCompletionToken(ctx context.Context, arg UpsertCompletio
 		arg.OccurrenceID,
 		arg.ScheduleRevisionID,
 		arg.ExpiresAt,
+		arg.LinkEpoch,
 	)
 	var i CompletionToken
 	err := row.Scan(
@@ -779,6 +822,7 @@ func (q *Queries) UpsertCompletionToken(ctx context.Context, arg UpsertCompletio
 		&i.ExpiresAt,
 		&i.RevokedAt,
 		&i.UsedAt,
+		&i.LinkEpoch,
 	)
 	return i, err
 }

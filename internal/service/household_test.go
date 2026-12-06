@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MysticRyuujin/upkeepd/internal/domain"
 	"github.com/MysticRyuujin/upkeepd/internal/store"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
@@ -151,7 +153,7 @@ func TestCannotRemoveLastOwner(t *testing.T) {
 
 	// Removing the only owner would orphan the household: nobody left who can
 	// invite, change roles, or delete it.
-	if err := h.RemoveMember(ctx, hh.ID, owner.ID, dbgen.MemberRoleOwner); !errors.Is(err, ErrLastOwner) {
+	if err := h.RemoveMember(ctx, hh.ID, owner.ID, dbgen.MemberRoleOwner, nil); !errors.Is(err, ErrLastOwner) {
 		t.Errorf("err = %v, want ErrLastOwner", err)
 	}
 
@@ -166,7 +168,7 @@ func TestCannotRemoveLastOwner(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add second owner: %v", err)
 	}
-	if err := h.RemoveMember(ctx, hh.ID, owner.ID, dbgen.MemberRoleOwner); err != nil {
+	if err := h.RemoveMember(ctx, hh.ID, owner.ID, dbgen.MemberRoleOwner, nil); err != nil {
 		t.Errorf("RemoveMember with a second owner: %v", err)
 	}
 }
@@ -306,7 +308,7 @@ func TestDeleteHouseholdRefusedWhileOthersAreMembers(t *testing.T) {
 	}
 
 	// Once it is the owner's alone, the same call goes through.
-	if err := h.RemoveMember(ctx, hh.ID, other.ID, dbgen.MemberRoleOwner); err != nil {
+	if err := h.RemoveMember(ctx, hh.ID, other.ID, dbgen.MemberRoleOwner, nil); err != nil {
 		t.Fatalf("RemoveMember: %v", err)
 	}
 	if _, err := h.Delete(ctx, hh.ID, "Shared", nil); err != nil {
@@ -356,5 +358,100 @@ func TestDeleteHouseholdLeavesOtherHouseholdsAlone(t *testing.T) {
 	}
 	if categories != int64(len(DefaultTaskCategories)) {
 		t.Errorf("categories = %d, want %d", categories, len(DefaultTaskCategories))
+	}
+}
+
+// Membership is one row, and it is not the only thing a member holds. A feed
+// URL they made, a feed scoped to them, a chore assigned to them, and every
+// completion link they have seen all outlive that row unless the removal takes
+// them too.
+func TestRemovingAMemberTakesWhatTheyHeld(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	member := f.addMember(t, dbgen.MemberRoleMember)
+	feeds := NewFeeds(f.db, NewLinks(f.db, f.tasks, f.clock, make([]byte, 32)), f.clock, "https://upkeepd.test")
+
+	feed := func(name string, scope dbgen.FeedScope, about *uuid.UUID, by uuid.UUID) uuid.UUID {
+		t.Helper()
+		created, _, err := feeds.Create(ctx, NewFeedInput{
+			HouseholdID: f.household, Name: name, Scope: scope, UserID: about,
+			Visibility: dbgen.FeedVisibilityPrivate, CreatedBy: by,
+		})
+		if err != nil {
+			t.Fatalf("create feed %s: %v", name, err)
+		}
+		return created.ID
+	}
+	feed("made by the member", dbgen.FeedScopeHousehold, nil, member)
+	feed("about the member", dbgen.FeedScopeUser, &member, f.user)
+	kept := feed("the owner's", dbgen.FeedScopeHousehold, nil, f.user)
+
+	schedule := ScheduleInput{
+		Kind: domain.KindOneTime, Timezone: "UTC", AllDay: true,
+		DueOn: time.Date(2026, 9, 5, 0, 0, 0, 0, time.UTC),
+	}
+	theirs, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household, Title: "Theirs", AssignedTo: &member, Schedule: schedule,
+	})
+	if err != nil {
+		t.Fatalf("create assigned task: %v", err)
+	}
+	owners, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household, Title: "The owner's", AssignedTo: &f.user, Schedule: schedule,
+	})
+	if err != nil {
+		t.Fatalf("create the owner's task: %v", err)
+	}
+
+	if err := NewHouseholds(f.db).RemoveMember(ctx, f.household, member, dbgen.MemberRoleOwner, nil); err != nil {
+		t.Fatalf("RemoveMember: %v", err)
+	}
+
+	left, err := feeds.List(ctx, f.household)
+	if err != nil {
+		t.Fatalf("list feeds: %v", err)
+	}
+	if len(left) != 1 || left[0].ID != kept {
+		t.Errorf("feeds left = %d, want only the owner's", len(left))
+	}
+
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		for id, want := range map[uuid.UUID]*uuid.UUID{theirs.ID: nil, owners.ID: &f.user} {
+			task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: f.household, ID: id})
+			if err != nil {
+				return err
+			}
+			if (task.AssignedTo == nil) != (want == nil) {
+				t.Errorf("task %q assigned_to = %v, want %v", task.Title, task.AssignedTo, want)
+			}
+		}
+		household, err := q.GetHousehold(ctx, f.household)
+		if err != nil {
+			return err
+		}
+		if household.LinkEpoch != 1 {
+			t.Errorf("link epoch = %d after a removal, want 1", household.LinkEpoch)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+}
+
+func TestTaskAssigneeMustBeAMember(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	stranger := makeUser(t, f.db, uuid.NewString()+"@example.com")
+
+	_, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household, Title: "Not theirs", AssignedTo: &stranger.ID,
+		Schedule: ScheduleInput{
+			Kind: domain.KindOneTime, Timezone: "UTC", AllDay: true,
+			DueOn: time.Date(2026, 9, 5, 0, 0, 0, 0, time.UTC),
+		},
+	})
+	if !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("create assigned to a stranger = %v, want ErrInvalidInput", err)
 	}
 }

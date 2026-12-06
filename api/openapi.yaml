@@ -685,6 +685,11 @@ paths:
                       mail: { type: boolean }
                       sso: { type: boolean }
                       passkeys: { type: boolean }
+                      caldav_private:
+                        type: boolean
+                        description: >
+                          Whether the instance lets a CalDAV account use a
+                          server on a private network.
 
   /me/avatar:
     put:
@@ -977,6 +982,15 @@ paths:
     delete:
       tags: [households]
       summary: Remove a member
+      description: >
+        Takes with the membership everything the member could still reach the
+        household through. Feeds they created or that are scoped to them are
+        revoked. Every completion link the household has issued stops working,
+        and feeds and synced calendars receive new links on their next read or
+        sync. Tasks assigned to them become unassigned. Calendar accounts they
+        connected stop syncing at once; a background job removes the events
+        and tasks written through each account and then deletes the account
+        with its stored credentials.
       responses:
         "204": { description: Removed }
         "409":
@@ -1632,7 +1646,10 @@ paths:
                 notes: { type: string }
                 task_category_id: { type: string, format: uuid }
                 asset_id: { type: string, format: uuid }
-                assigned_to: { type: string, format: uuid }
+                assigned_to: 
+                  type: string
+                  format: uuid
+                  description: A member of the household. Anyone else is refused with 400.
                 schedule: { $ref: "#/components/schemas/Schedule" }
       responses:
         "201":
@@ -1701,7 +1718,11 @@ paths:
                 notes: { type: string, nullable: true }
                 task_category_id: { type: string, format: uuid, nullable: true }
                 asset_id: { type: string, format: uuid, nullable: true }
-                assigned_to: { type: string, format: uuid, nullable: true }
+                assigned_to: 
+                  type: string
+                  format: uuid
+                  nullable: true
+                  description: A member of the household. Anyone else is refused with 400.
                 archived: { type: boolean }
                 snooze_default_days:
                   type: integer
@@ -2686,7 +2707,13 @@ paths:
     delete:
       tags: [admin]
       summary: Delete an account
-      description: Their households are not deleted with them.
+      description: >
+        Their households are not deleted with them. In each household the
+        account belongs to, the deletion does what removing a member does:
+        it revokes their feeds, withdraws the household's completion links,
+        unassigns their tasks, and stops the calendar accounts they
+        connected. A background job removes the events and tasks written
+        through each of those accounts and then deletes its credentials.
       responses:
         "204": { description: Deleted }
         "409":
@@ -2952,6 +2979,9 @@ paths:
     delete:
       tags: [admin]
       summary: Remove a member
+      description: >
+        Has the same effects as removal by a household administrator. See
+        `DELETE /households/{householdID}/members/{userID}`.
       responses:
         "204": { description: Removed }
         "403":
@@ -3376,7 +3406,10 @@ paths:
                 password: { type: string, writeOnly: true }
                 allow_private:
                   type: boolean
-                  description: Allow a server on a private network.
+                  description: >
+                    Allow a server on a private network. Refused with 400
+                    unless the instance sets `UPKEEPD_CALDAV_ALLOW_PRIVATE`;
+                    `capabilities.caldav_private` on `/me` reports it.
       responses:
         "201":
           description: Connected
@@ -3554,7 +3587,7 @@ paths:
                 name: { type: string }
                 scope: { type: string, enum: [household, user, category], default: household }
                 visibility: { type: string, enum: [private, shared], default: private }
-                user_id: { type: string, format: uuid }
+                user_id: { type: string, format: uuid, description: A member of the household. }
                 task_category_id: { type: string, format: uuid }
                 action_links: { type: boolean }
       responses:
@@ -3581,6 +3614,11 @@ paths:
     delete:
       tags: [feeds]
       summary: Revoke a calendar feed
+      description: >
+        The URL stops answering. When the feed carried completion links, every
+        completion link the household has issued stops working too, because
+        the links were copied to wherever the feed was read. Other feeds and
+        synced calendars receive new links on their next read or sync.
       responses:
         "204": { description: Revoked }
         "404": { $ref: "#/components/responses/NotFound" }

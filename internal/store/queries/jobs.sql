@@ -81,3 +81,8 @@ WHERE id = $1 AND state = 'dead';
 -- which admits reading household rows and nothing else.
 -- name: ListHouseholdsForMaintenance :many
 SELECT id, timezone FROM households ORDER BY id;
+
+-- name: JobRunning :one
+SELECT EXISTS (
+    SELECT 1 FROM jobs WHERE dedupe_key = $1 AND state = 'running'
+)::boolean AS running;

@@ -192,6 +192,17 @@ func (q *Queries) AssetDeleteImpact(ctx context.Context, arg AssetDeleteImpactPa
 	return i, err
 }
 
+const bumpLinkEpoch = `-- name: BumpLinkEpoch :exec
+UPDATE households SET link_epoch = link_epoch + 1 WHERE id = $1
+`
+
+// Withdraws every completion link the household has issued. The links are
+// derived from the epoch, so the next render or sync issues new ones.
+func (q *Queries) BumpLinkEpoch(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, bumpLinkEpoch, id)
+	return err
+}
+
 const countAssetTypes = `-- name: CountAssetTypes :one
 SELECT count(*) FROM asset_types WHERE household_id = $1
 `
@@ -480,7 +491,7 @@ func (q *Queries) CreateAttachmentLink(ctx context.Context, arg CreateAttachment
 const createHousehold = `-- name: CreateHousehold :one
 INSERT INTO households (id, name, timezone, locale, unit_system, week_start, roll_overdue_events)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events
+RETURNING id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch
 `
 
 type CreateHouseholdParams struct {
@@ -514,6 +525,7 @@ func (q *Queries) CreateHousehold(ctx context.Context, arg CreateHouseholdParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RollOverdueEvents,
+		&i.LinkEpoch,
 	)
 	return i, err
 }
@@ -771,7 +783,7 @@ func (q *Queries) GetAdminGrant(ctx context.Context, arg GetAdminGrantParams) (A
 }
 
 const getAdminHousehold = `-- name: GetAdminHousehold :one
-SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events FROM households WHERE id = $1
+SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch FROM households WHERE id = $1
 `
 
 func (q *Queries) GetAdminHousehold(ctx context.Context, id uuid.UUID) (Household, error) {
@@ -787,6 +799,7 @@ func (q *Queries) GetAdminHousehold(ctx context.Context, id uuid.UUID) (Househol
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RollOverdueEvents,
+		&i.LinkEpoch,
 	)
 	return i, err
 }
@@ -901,7 +914,7 @@ func (q *Queries) GetAttachment(ctx context.Context, arg GetAttachmentParams) (A
 }
 
 const getHousehold = `-- name: GetHousehold :one
-SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events FROM households WHERE id = $1
+SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch FROM households WHERE id = $1
 `
 
 func (q *Queries) GetHousehold(ctx context.Context, id uuid.UUID) (Household, error) {
@@ -917,6 +930,7 @@ func (q *Queries) GetHousehold(ctx context.Context, id uuid.UUID) (Household, er
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RollOverdueEvents,
+		&i.LinkEpoch,
 	)
 	return i, err
 }
@@ -1580,7 +1594,7 @@ func (q *Queries) ListHouseholdIDsForUser(ctx context.Context, userID uuid.UUID)
 
 const listHouseholdsForAdmin = `-- name: ListHouseholdsForAdmin :many
 SELECT
-    households.id, households.name, households.timezone, households.locale, households.unit_system, households.week_start, households.created_at, households.updated_at, households.roll_overdue_events,
+    households.id, households.name, households.timezone, households.locale, households.unit_system, households.week_start, households.created_at, households.updated_at, households.roll_overdue_events, households.link_epoch,
     (
         SELECT count(*) FROM household_members m
         WHERE m.household_id = households.id
@@ -1625,6 +1639,7 @@ func (q *Queries) ListHouseholdsForAdmin(ctx context.Context) ([]ListHouseholdsF
 			&i.Household.CreatedAt,
 			&i.Household.UpdatedAt,
 			&i.Household.RollOverdueEvents,
+			&i.Household.LinkEpoch,
 			&i.MemberCount,
 			&i.OwnerCount,
 		); err != nil {
@@ -2007,6 +2022,52 @@ func (q *Queries) LockHouseholdQuota(ctx context.Context, dollar_1 string) error
 	return err
 }
 
+const lockLinkEpoch = `-- name: LockLinkEpoch :one
+SELECT link_epoch FROM households WHERE id = $1 FOR SHARE
+`
+
+// Locked, so a completion by link and a withdrawal of the links run one after
+// the other: BumpLinkEpoch updates this row and waits for the completion.
+func (q *Queries) LockLinkEpoch(ctx context.Context, id uuid.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, lockLinkEpoch, id)
+	var link_epoch int32
+	err := row.Scan(&link_epoch)
+	return link_epoch, err
+}
+
+const lockMemberUser = `-- name: LockMemberUser :exec
+SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE
+`
+
+// Locked, so a write that names a member and that member's removal run one
+// after the other: the removal either sees the write or the write sees the
+// member gone.
+// Taken before LockMembership. Deleting an account locks the user row and then
+// removes the memberships, so a writer that held the membership first and then
+// needed the user row for a foreign key would deadlock with it.
+func (q *Queries) LockMemberUser(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, lockMemberUser, id)
+	return err
+}
+
+const lockMembership = `-- name: LockMembership :one
+SELECT role FROM household_members
+WHERE household_id = $1 AND user_id = $2
+FOR SHARE
+`
+
+type LockMembershipParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	UserID      uuid.UUID `json:"user_id"`
+}
+
+func (q *Queries) LockMembership(ctx context.Context, arg LockMembershipParams) (MemberRole, error) {
+	row := q.db.QueryRow(ctx, lockMembership, arg.HouseholdID, arg.UserID)
+	var role MemberRole
+	err := row.Scan(&role)
+	return role, err
+}
+
 const meterReadingAt = `-- name: MeterReadingAt :one
 SELECT r.id, r.household_id, r.meter_id, r.value, r.observed_at, r.recorded_at, r.source, r.note, r.supersedes_id, r.reset_from FROM meter_readings r
 WHERE r.household_id = $1 AND r.meter_id = $2
@@ -2279,7 +2340,7 @@ UPDATE households
 SET name = $2, timezone = $3, locale = $4, unit_system = $5, week_start = $6,
     roll_overdue_events = $7, updated_at = now()
 WHERE id = $1
-RETURNING id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events
+RETURNING id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch
 `
 
 type UpdateHouseholdParams struct {
@@ -2313,6 +2374,7 @@ func (q *Queries) UpdateHousehold(ctx context.Context, arg UpdateHouseholdParams
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.RollOverdueEvents,
+		&i.LinkEpoch,
 	)
 	return i, err
 }

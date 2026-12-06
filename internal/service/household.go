@@ -175,13 +175,19 @@ func RoleAtLeast(have, need dbgen.MemberRole) bool {
 	return rank[have] >= rank[need]
 }
 
+// EnqueueCleanupInTx queues the removal of everything written to a revoked
+// calendar account, inside the transaction that revokes it.
+type EnqueueCleanupInTx func(ctx context.Context, tx pgx.Tx, householdID, accountID uuid.UUID) error
+
 // RemoveMember drops a membership, refusing to remove the last owner.
 //
 // Without that check a household can be orphaned: no one left who can invite,
 // change roles, or delete it, and no way to recover without database access.
-func (h *Households) RemoveMember(ctx context.Context, householdID, userID uuid.UUID, actor dbgen.MemberRole) error {
+func (h *Households) RemoveMember(
+	ctx context.Context, householdID, userID uuid.UUID, actor dbgen.MemberRole, enqueue EnqueueCleanupInTx,
+) error {
 	return h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
-		return RemoveMemberTx(ctx, dbgen.New(tx), householdID, userID, actor)
+		return RemoveMemberTx(ctx, tx, householdID, userID, actor, enqueue)
 	})
 }
 
@@ -189,9 +195,16 @@ func (h *Households) RemoveMember(ctx context.Context, householdID, userID uuid.
 // callers that must commit something else with it. Instance administration
 // writes its audit entry that way: a removal recorded in a second transaction
 // can be lost while the removal stands.
+//
+// Everything the member could still reach the household through goes in the
+// same transaction: the membership row alone leaves their feed URLs, the
+// completion links they have seen, and the calendar accounts they connected.
 func RemoveMemberTx(
-	ctx context.Context, q *dbgen.Queries, householdID, userID uuid.UUID, actor dbgen.MemberRole,
+	ctx context.Context, tx pgx.Tx, householdID, userID uuid.UUID, actor dbgen.MemberRole,
+	enqueue EnqueueCleanupInTx,
 ) error {
+	q := dbgen.New(tx)
+
 	// Taken before the count below, so two removals racing for the last two
 	// owners cannot both see two and both succeed.
 	if err := q.LockHouseholdOwners(ctx, householdID.String()); err != nil {
@@ -225,6 +238,20 @@ func RemoveMemberTx(
 		}
 	}
 
+	return revokeMember(ctx, tx, householdID, userID, enqueue)
+}
+
+// revokeMember deletes a membership and everything the member could still
+// reach the household through. It applies none of the rules about who may
+// remove whom: the caller does.
+func revokeMember(
+	ctx context.Context, tx pgx.Tx, householdID, userID uuid.UUID, enqueue EnqueueCleanupInTx,
+) error {
+	q := dbgen.New(tx)
+
+	// The membership row goes first. A write that gives this member something
+	// holds a share lock on it, so by the time the delete returns that write
+	// has committed and the statements below see it.
 	n, err := q.RemoveMember(ctx, dbgen.RemoveMemberParams{
 		HouseholdID: householdID,
 		UserID:      userID,
@@ -238,9 +265,71 @@ func RemoveMemberTx(
 	// Membership is what entitles somebody to hear about this household's
 	// chores, and notification_settings is keyed on the pair rather than
 	// on the membership row, so nothing else would stop the reminders.
-	_, err = q.DeleteNotificationSettings(ctx, dbgen.DeleteNotificationSettingsParams{
+	if _, err := q.DeleteNotificationSettings(ctx, dbgen.DeleteNotificationSettingsParams{
 		UserID: userID, HouseholdID: householdID,
+	}); err != nil {
+		return err
+	}
+
+	if err := q.RevokeFeedsForUser(ctx, dbgen.RevokeFeedsForUserParams{
+		HouseholdID: householdID, UserID: userID,
+	}); err != nil {
+		return err
+	}
+	// Unconditional, unlike a feed revoke: the member also saw the links in
+	// feeds and calendars that stay.
+	if err := q.BumpLinkEpoch(ctx, householdID); err != nil {
+		return err
+	}
+	if err := q.ClearTaskAssignments(ctx, dbgen.ClearTaskAssignmentsParams{
+		HouseholdID: householdID, AssignedTo: &userID,
+	}); err != nil {
+		return err
+	}
+
+	accounts, err := q.RevokeCalendarAccountsForUser(ctx, dbgen.RevokeCalendarAccountsForUserParams{
+		HouseholdID: householdID, UserID: &userID,
 	})
+	if err != nil {
+		return err
+	}
+	for _, accountID := range accounts {
+		if err := q.TombstoneAccountEvents(ctx, dbgen.TombstoneAccountEventsParams{
+			HouseholdID: householdID, AccountID: accountID,
+		}); err != nil {
+			return err
+		}
+		if enqueue == nil {
+			continue
+		}
+		if err := enqueue(ctx, tx, householdID, accountID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireMember refuses a user who is not in the household, or whose role is
+// below need.
+//
+// It is called beside every write that gives a user a way to reach the
+// household: a feed URL, a calendar account. The API checked the membership
+// before the request got here, and the member may have been removed since.
+// The row stays locked until the caller's transaction ends, so the removal
+// either waits for the write and then revokes it, or deletes the row first and
+// the write is refused.
+func requireMember(
+	ctx context.Context, q *dbgen.Queries, householdID, userID uuid.UUID, need dbgen.MemberRole,
+) error {
+	if err := q.LockMemberUser(ctx, userID); err != nil {
+		return err
+	}
+	role, err := q.LockMembership(ctx, dbgen.LockMembershipParams{
+		HouseholdID: householdID, UserID: userID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !RoleAtLeast(role, need)) {
+		return ErrForbidden
+	}
 	return err
 }
 

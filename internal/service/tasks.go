@@ -95,6 +95,9 @@ func (s *Tasks) Create(ctx context.Context, in NewTaskInput) (dbgen.Task, error)
 		if err := validateMeterOwnership(ctx, q, in.HouseholdID, in.AssetID, in.Schedule.MeterConditions); err != nil {
 			return err
 		}
+		if err := RequireAssignee(ctx, q, in.HouseholdID, in.AssignedTo); err != nil {
+			return err
+		}
 
 		var notes *string
 		if in.Notes != "" {
@@ -814,4 +817,29 @@ func (s *Tasks) ApplyArchive(
 	default:
 		return nil
 	}
+}
+
+// RequireAssignee refuses an assignee who is not in the household.
+//
+// The foreign key on the column only says the user exists. Without this a
+// chore could be assigned to somebody in another household, or to a member who
+// has left, and a feed scoped to that person would then carry it.
+//
+// The membership row is locked until the caller's transaction ends. A removal
+// that clears this member's assignments waits for it, so the write cannot land
+// just after that clearing ran.
+func RequireAssignee(ctx context.Context, q *dbgen.Queries, householdID uuid.UUID, assignee *uuid.UUID) error {
+	if assignee == nil {
+		return nil
+	}
+	if err := q.LockMemberUser(ctx, *assignee); err != nil {
+		return err
+	}
+	_, err := q.LockMembership(ctx, dbgen.LockMembershipParams{
+		HouseholdID: householdID, UserID: *assignee,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return badInput("assigned_to must be a member of this household")
+	}
+	return err
 }

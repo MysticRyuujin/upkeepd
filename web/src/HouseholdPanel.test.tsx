@@ -13,7 +13,12 @@ const owner: User = {
   avatar_updated_at: null,
 };
 
-const capabilities: Capabilities = { mail: true, passkeys: true, sso: false };
+const capabilities: Capabilities = {
+  mail: true,
+  passkeys: true,
+  sso: false,
+  caldav_private: false,
+};
 
 const asOwner: Membership[] = [
   {

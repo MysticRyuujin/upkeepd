@@ -535,3 +535,132 @@ func TestArchivingAChoreRetiresItsOccurrences(t *testing.T) {
 		t.Errorf("after restoring: %v, want one live occurrence again", got)
 	}
 }
+
+// postLink follows a completion link the way the confirmation page does.
+func (c *client) postLink(path string) int {
+	c.t.Helper()
+	req, err := http.NewRequest(http.MethodPost, c.server.URL+path, nil)
+	if err != nil {
+		c.t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		c.t.Fatalf("POST %s: %v", path, err)
+	}
+	resp.Body.Close()
+	return resp.StatusCode
+}
+
+// The links a feed carried are already wherever the feed was read. Revoking
+// the feed has to take them back too, or the feed's old audience keeps the
+// ability to complete chores.
+func TestRevokedFeedWithdrawsItsCompletionLinks(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	c.seedTask(hh, "Bins out")
+
+	resp, body := c.do(http.MethodPost, "/api/v1/households/"+hh+"/feeds", map[string]any{
+		"name": "Leaky", "scope": "household", "visibility": "private", "action_links": true,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create feed = %d", resp.StatusCode)
+	}
+	feedID := body["id"].(string)
+	path := body["url"].(string)
+	path = path[strings.Index(path, "/feed/"):]
+
+	kept := c.feedFor(hh, true)
+	kept = kept[strings.Index(kept, "/feed/"):]
+
+	anon := c.secondClient()
+	_, feed := anon.fetch(http.MethodGet, path)
+	old := completionLinkPattern.FindString(unfold(feed))
+	if old == "" {
+		t.Fatal("no completion link in the feed")
+	}
+
+	if resp, _ := c.do(http.MethodDelete, "/api/v1/households/"+hh+"/feeds/"+feedID, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke = %d", resp.StatusCode)
+	}
+
+	if resp, page := anon.fetch(http.MethodGet, old); resp.StatusCode != http.StatusGone || strings.Contains(page, "Bins out") {
+		t.Errorf("GET a withdrawn link = %d, names the task = %v; want 410 and no task",
+			resp.StatusCode, strings.Contains(page, "Bins out"))
+	}
+	if status := anon.postLink(old); status != http.StatusGone {
+		t.Errorf("POST a withdrawn link = %d, want 410", status)
+	}
+
+	// The feed that stays gets new links on its next read, and they work.
+	_, feed = anon.fetch(http.MethodGet, kept)
+	current := completionLinkPattern.FindString(unfold(feed))
+	if current == "" || current == old {
+		t.Fatalf("the remaining feed still carries %q after the links were withdrawn", current)
+	}
+	if status := anon.postLink(current); status != http.StatusOK {
+		t.Errorf("POST a current link = %d, want 200", status)
+	}
+}
+
+// A feed with no completion links gave nobody any, so revoking it leaves the
+// links in every other feed and calendar alone.
+func TestRevokingAFeedWithoutLinksKeepsTheOthers(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	c.seedTask(hh, "Bins out")
+
+	resp, body := c.do(http.MethodPost, "/api/v1/households/"+hh+"/feeds", map[string]any{
+		"name": "Read only", "scope": "household", "visibility": "shared",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create feed = %d", resp.StatusCode)
+	}
+	kept := c.feedFor(hh, true)
+	_, feed := c.fetch(http.MethodGet, kept[strings.Index(kept, "/feed/"):])
+	link := completionLinkPattern.FindString(unfold(feed))
+
+	if resp, _ := c.do(http.MethodDelete, "/api/v1/households/"+hh+"/feeds/"+body["id"].(string), nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("revoke = %d", resp.StatusCode)
+	}
+	if resp, _ := c.fetch(http.MethodGet, link); resp.StatusCode != http.StatusOK {
+		t.Errorf("link from another feed = %d after revoking a feed without links, want 200", resp.StatusCode)
+	}
+}
+
+// Removing a member takes back what they hold outside their session: the feed
+// URL they made and the completion links they read from it.
+func TestRemovedMemberLosesFeedAndLinks(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	c.seedTask(hh, "Secret chore one")
+
+	member := c.joinAs(hh, "member")
+	path := member.feedFor(hh, true)
+	path = path[strings.Index(path, "/feed/"):]
+	memberID := member.me()["id"].(string)
+
+	anon := c.secondClient()
+	_, feed := anon.fetch(http.MethodGet, path)
+	link := completionLinkPattern.FindString(unfold(feed))
+	if link == "" {
+		t.Fatal("no completion link in the member's feed")
+	}
+
+	if resp, _ := c.do(http.MethodDelete, "/api/v1/households/"+hh+"/members/"+memberID, nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("remove member = %d", resp.StatusCode)
+	}
+	c.seedTask(hh, "Created after removal")
+
+	resp, feed := anon.fetch(http.MethodGet, path)
+	if resp.StatusCode != http.StatusNotFound || strings.Contains(feed, "Created after removal") {
+		t.Errorf("the removed member's feed = %d, shows a later task = %v; want 404",
+			resp.StatusCode, strings.Contains(feed, "Created after removal"))
+	}
+	if status := anon.postLink(link); status != http.StatusGone {
+		t.Errorf("POST a link the removed member read = %d, want 410", status)
+	}
+}

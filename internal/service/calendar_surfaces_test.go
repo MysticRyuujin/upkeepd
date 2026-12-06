@@ -74,6 +74,13 @@ func seedGoogleAccount(
 	t *testing.T, db *store.Pool, householdID, userID uuid.UUID, scopes []string,
 ) (dbgen.CalendarAccount, uuid.UUID) {
 	t.Helper()
+	return seedGoogleAccountAs(t, db, householdID, userID, "primary", scopes)
+}
+
+func seedGoogleAccountAs(
+	t *testing.T, db *store.Pool, householdID, userID uuid.UUID, externalID string, scopes []string,
+) (dbgen.CalendarAccount, uuid.UUID) {
+	t.Helper()
 	ctx := context.Background()
 
 	var account dbgen.CalendarAccount
@@ -84,9 +91,9 @@ func seedGoogleAccount(
 		var err error
 		account, err = q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
 			ID:          uuid.New(),
-			HouseholdID: householdID, UserID: userID,
+			HouseholdID: householdID, UserID: &userID,
 			Provider:   dbgen.CalendarProviderGoogle,
-			ExternalID: "primary", DisplayName: "test@example.com",
+			ExternalID: externalID, DisplayName: "test@example.com",
 			Scopes:   scopes,
 			Surfaces: SurfacesFromScopes(scopes),
 		})

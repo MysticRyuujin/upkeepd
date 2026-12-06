@@ -124,6 +124,15 @@ With automatic migration disabled, an instance whose schema does not match the
 binary fails `/readyz` rather than serving against a schema it does not
 understand.
 
+### CalDAV servers on a private network
+
+A version that reads `UPKEEPD_CALDAV_ALLOW_PRIVATE` treats it as off when it is
+not set. CalDAV accounts that were connected with "Allow a server on this
+private network" then stop syncing: each sync fails with "destination address
+is not allowed". Set `UPKEEPD_CALDAV_ALLOW_PRIVATE=true` before you upgrade to
+keep them. The accounts keep their own setting, so they sync again as soon as
+the variable is on.
+
 ## Upgrading PostgreSQL
 
 The compose file runs PostgreSQL 18. A new major version cannot read the data
@@ -421,6 +430,27 @@ Three guards stop an instance locking itself out, each returning 409:
 Disabling an account revokes its live sessions as well as barring login.
 Leaving them running would mean a disabled account keeps working until its
 cookie expires.
+
+## CalDAV
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UPKEEPD_CALDAV_ALLOW_PRIVATE` | `false` | Let a household connect a CalDAV server on a private network. |
+
+`docker-compose.yml` passes this variable through. An account reaches a
+private address only when this is on and a household administrator also chose
+"Allow a server on this private network" for that account. Both are checked
+when the account is connected and again at every sync. Turn the variable on
+only when you trust every household administrator on the instance: the server
+address is theirs to type, and Upkeepd sends requests to it from inside your
+network.
+
+Upkeepd sends the account password only to the scheme, host, and port of the
+server URL. It refuses a redirect or a link to anywhere else. Give the address
+the server finally answers on: `https://`, not an `http://` address that
+redirects. One exception exists. When the server names a calendar home on
+another host as the account is connected, Upkeepd uses that host from then on.
+iCloud does this.
 
 ## Other settings
 

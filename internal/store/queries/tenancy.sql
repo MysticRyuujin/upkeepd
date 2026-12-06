@@ -26,6 +26,30 @@ VALUES ($1, $2, $3)
 ON CONFLICT (household_id, user_id) DO NOTHING
 RETURNING *;
 
+-- Withdraws every completion link the household has issued. The links are
+-- derived from the epoch, so the next render or sync issues new ones.
+-- name: BumpLinkEpoch :exec
+UPDATE households SET link_epoch = link_epoch + 1 WHERE id = $1;
+
+-- Locked, so a completion by link and a withdrawal of the links run one after
+-- the other: BumpLinkEpoch updates this row and waits for the completion.
+-- name: LockLinkEpoch :one
+SELECT link_epoch FROM households WHERE id = $1 FOR SHARE;
+
+-- Locked, so a write that names a member and that member's removal run one
+-- after the other: the removal either sees the write or the write sees the
+-- member gone.
+-- name: LockMemberUser :exec
+-- Taken before LockMembership. Deleting an account locks the user row and then
+-- removes the memberships, so a writer that held the membership first and then
+-- needed the user row for a foreign key would deadlock with it.
+SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE;
+
+-- name: LockMembership :one
+SELECT role FROM household_members
+WHERE household_id = $1 AND user_id = $2
+FOR SHARE;
+
 -- name: RemoveMember :execrows
 DELETE FROM household_members WHERE household_id = $1 AND user_id = $2;
 

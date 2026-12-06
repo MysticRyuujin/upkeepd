@@ -127,7 +127,7 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 			// No completion link on a chore that is already closed: the link
 			// would be a live capability to finish work that is finished, and
 			// the event is about to be cancelled anyway.
-			event, err := g.eventFor(ctx, q, account.HouseholdID, occ, row.Task, !state.IsResolved(), existing)
+			event, err := g.eventFor(ctx, q, account.HouseholdID, household.LinkEpoch, occ, row.Task, !state.IsResolved(), existing)
 			if err != nil {
 				return err
 			}
@@ -271,19 +271,16 @@ func (g *Google) recordMapping(
 		updated = pgtype.Timestamptz{Time: t, Valid: true}
 	}
 
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
-		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
-			HouseholdID:     account.HouseholdID,
-			AccountID:       account.ID,
-			OccurrenceID:    &occurrenceID,
-			ExternalID:      event.ID,
-			CalendarID:      calendarID,
-			IcalUid:         strOrNil(event.ICalUID),
-			Etag:            strOrNil(event.ETag),
-			RemoteUpdatedAt: updated,
-			PayloadHash:     hash,
-		})
-		return err
+	return recordWrite(ctx, g.db, account, dbgen.UpsertExternalEventParams{
+		HouseholdID:     account.HouseholdID,
+		AccountID:       account.ID,
+		OccurrenceID:    &occurrenceID,
+		ExternalID:      event.ID,
+		CalendarID:      calendarID,
+		IcalUid:         strOrNil(event.ICalUID),
+		Etag:            strOrNil(event.ETag),
+		RemoteUpdatedAt: updated,
+		PayloadHash:     hash,
 	})
 }
 
@@ -426,6 +423,9 @@ func (g *Google) Pull(ctx context.Context, log *slog.Logger, account dbgen.Calen
 
 		for _, event := range page.Items {
 			if err := g.applyRemote(ctx, log, account, event); err != nil {
+				if errors.Is(err, ErrAccountDisconnected) {
+					return res, err
+				}
 				log.Warn("apply remote event", "event", event.ID, "error", err)
 				applyFailures = append(applyFailures, fmt.Errorf("event %s: %w", event.ID, err))
 			}
@@ -490,6 +490,10 @@ func (g *Google) applyRemote(
 
 	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+
+		if err := stopIfRevoked(ctx, q, account); err != nil {
+			return err
+		}
 
 		mapping, err := q.GetExternalEventByID(ctx, dbgen.GetExternalEventByIDParams{
 			AccountID: account.ID, ExternalID: event.ID,

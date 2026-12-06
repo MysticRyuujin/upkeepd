@@ -195,7 +195,8 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	caldavSvc, err := service.NewCalDAV(db, links, clock, instanceSecret, cfg.BaseURL.String())
+	caldavSvc, err := service.NewCalDAV(
+		db, links, clock, instanceSecret, cfg.BaseURL.String(), cfg.CalDAVAllowPrivate)
 	if err != nil {
 		return err
 	}
