@@ -1,0 +1,530 @@
+# Operations
+
+## Backup
+
+Stop application writers before running the current backup script. Keep PostgreSQL running for the dump.
+Copying files and dumping the database while uploads continue can produce an inconsistent archive.
+
+Three things must be saved together:
+
+1. **The database.** Everything Upkeepd knows.
+2. **The instance secret**, `instance.key` in the data directory. It decrypts
+   every stored provider credential.
+3. **The uploaded files**, `attachments/` and `avatars/` in the data
+   directory: photos, manuals, receipts, and profile pictures.
+
+A database restored without its instance secret still holds every Google
+refresh token and iCloud app password, but encrypted under a key that no
+longer exists. Every calendar integration then has to be reconnected by hand.
+
+Attachment metadata is in the database and the bytes are on the data volume,
+so a database-only backup restores rows whose files are missing. `backup.sh`
+takes all three; both live under `UPKEEPD_DATA_DIR`, so pointing it at the
+right directory is the only thing to get right.
+
+```sh
+export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@localhost:5432/upkeepd
+export UPKEEPD_DATA_DIR=/var/lib/upkeepd
+./scripts/backup.sh /backups
+```
+
+The archive is written with mode 600. It contains the key to every provider
+credential, so store it as you would a password database.
+
+### Stop the app first
+
+`backup.sh` refuses to run while anything is connected as the application role.
+This is not caution for its own sake. An upload writes its file and then its
+row; a delete removes its row and then its file. A backup copies the files and
+then dumps the database, so work that lands between those two steps can put a
+row in the archive whose file is not there. No ordering of the two steps closes
+both cases: dumping first only moves the gap from uploads to deletes.
+
+The result is a restored attachment that points at nothing, and nothing notices
+until somebody opens it, long after the backup that caused it.
+
+Pass `--live` to take the backup anyway:
+
+```sh
+./scripts/backup.sh --live /backups
+```
+
+Use it when taking the instance down costs more than the risk. An archive taken
+that way is still worth having: only files written or deleted during the run
+are affected.
+
+### Why backup needs an admin connection
+
+Upkeepd connects as a role that row-level security applies to. `pg_dump`
+cannot read through that, and refuses rather than writing a partial backup:
+
+```
+pg_dump: error: query would be affected by row-level security policy
+```
+
+That refusal is Postgres protecting you. Use a superuser or `BYPASSRLS`
+connection for backups. With the bundled compose stack that is the `postgres`
+user and `POSTGRES_ADMIN_PASSWORD`.
+
+## Restore
+
+Stop the application before restoring. The script replaces database objects and uploaded files.
+
+```sh
+export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@localhost:5432/upkeepd
+export UPKEEPD_DATA_DIR=/var/lib/upkeepd
+./scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz
+```
+
+Then start Upkeepd and check `/readyz` before letting anyone in.
+
+The restore reasserts table ownership afterwards. Restoring with
+`pg_restore --no-owner` leaves every table owned by the admin role, and the
+application role can then no longer read its own data, so the instance
+restores "successfully" and fails to start.
+
+### After a restore, calendars are ahead of you
+
+A restore rolls Upkeepd back while Google and any CalDAV server still hold
+newer events. Upkeepd writes a private marker into every event it owns and
+reconciles against it on the next sync. Press **Sync** on each calendar
+account in Settings → Integrations before trusting the calendar state, and
+expect the first sync to be slower than usual.
+
+## Verifying backups
+
+`scripts/restore-test.sh` runs the whole cycle against a throwaway Postgres:
+seed, back up, destroy, restore, then check the data, the tenant isolation,
+and the instance secret. CI runs it on every change.
+
+Run it yourself after changing anything about the database or the deployment:
+
+```sh
+./scripts/restore-test.sh
+```
+
+An untested backup is a guess.
+
+## Upgrades
+
+Back up before you upgrade. A new version can add numbered schema migrations,
+and goose does not run them in reverse.
+
+Migrations run automatically at startup, under a Postgres advisory lock, so
+several replicas starting together cannot race on the schema.
+
+To run them as a separate step instead:
+
+```sh
+UPKEEPD_AUTO_MIGRATE=false   # on the server
+upkeepd migrate              # as a job, before rollout
+```
+
+With automatic migration disabled, an instance whose schema does not match the
+binary fails `/readyz` rather than serving against a schema it does not
+understand.
+
+## Upgrading PostgreSQL
+
+The compose file runs PostgreSQL 18. A new major version cannot read the data
+directory of an older one, and the image refuses to start on it rather than
+lose data. Move the data with a dump and a restore.
+
+The 18 image also stores data in `/var/lib/postgresql/18/docker`, so the
+volume mounts at `/var/lib/postgresql`. The compose file uses a new volume,
+`upkeepd-postgres`, for this. The old `upkeepd-db` volume stays untouched,
+so you can go back to it until you delete it.
+
+These steps move a compose deployment from PostgreSQL 17. Run them with the
+compose file you deployed before the upgrade, until step 3.
+
+```sh
+# 1. Stop the app. The database keeps running.
+docker compose stop upkeepd
+
+# 2. Dump with the old server's own tools. Owners and grants stay in the dump.
+docker compose exec -T db pg_dump -U postgres -d upkeepd --format=custom > upkeepd.dump
+
+# 3. Stop the old stack. Volumes are kept.
+docker compose down
+```
+
+Update to the new compose file, then continue:
+
+```sh
+# 4. Start only the new database. It creates an empty upkeepd-postgres
+#    volume and the application role.
+docker compose up -d db
+
+# 5. Restore as the admin role.
+docker compose exec -T db pg_restore -U postgres -d upkeepd --exit-on-error < upkeepd.dump
+
+# 6. Start the app.
+docker compose up -d
+```
+
+Check `/readyz` before letting anyone in. It must report `"isolation":"ok"`,
+which confirms the restored tables kept their owner and their forced
+row-level security. The data volume, with the instance secret and uploads, is
+not part of this move.
+
+When the instance works, delete the old volume:
+
+```sh
+docker volume rm upkeepd_upkeepd-db
+```
+
+Keep `upkeepd.dump` until then. It holds every household's data, so store it
+as you would a backup.
+
+## Email
+
+Three flows arrive by email, and all three refuse with a clear message when no
+relay is configured rather than accepting a request whose message would never
+be sent:
+
+- household invitations
+- password resets
+- email address confirmation
+
+Set it up either way:
+
+**From the app.** Admin → Email. The password is encrypted with a key derived
+from the instance secret, the same way the calendar provider credentials are,
+and is never sent back to the browser. Editing the host later does not mean
+retyping it.
+
+**From the environment.** Only the host and the from address are required:
+
+```sh
+UPKEEPD_SMTP_HOST=smtp.example.com
+UPKEEPD_SMTP_FROM=upkeepd@example.com
+```
+
+The environment wins where it is set, and the admin screen shows it read-only
+rather than offering an edit that would be refused. A half-file half-database
+configuration is the kind nobody can debug, so it is one or the other.
+
+The port defaults to 587 for `starttls` and 465 for `implicit`.
+`UPKEEPD_SMTP_TLS=none` sends in the clear, which is only sane for a relay on
+your own network; credentials are refused over an unencrypted connection
+rather than being put on the wire.
+
+Admin → Email sends a test message, which is the fastest way to find out
+whether the relay actually accepts mail from this host.
+
+Whether mail is configured is logged at every startup, because an instance
+that silently cannot send invitations looks identical to one that can until
+somebody tries.
+
+## Single sign-on
+
+Any provider publishing an OpenID Connect discovery document works through the
+same path: Google, Authelia, Authentik, Keycloak. One provider per instance.
+
+Set it up in Admin → Single sign-on, which prints the redirect URI to paste
+into the provider's console, or from the environment. As with SMTP, the
+environment wins where it is set. A provider saved from the screen takes
+effect at the next sign-in rather than the next restart: saving drops the
+cached discovery document.
+
+```sh
+UPKEEPD_OIDC_ISSUER=https://accounts.google.com
+UPKEEPD_OIDC_CLIENT_ID=...
+UPKEEPD_OIDC_CLIENT_SECRET=...
+UPKEEPD_OIDC_LABEL=Sign in with Google
+UPKEEPD_OIDC_ALLOW_SIGNUP=false
+```
+
+The provider must be told to allow this exact redirect URI, which the Admin
+screen also prints so it can be copied:
+
+```
+<UPKEEPD_BASE_URL>/api/v1/auth/sso/callback
+```
+
+`UPKEEPD_OIDC_ALLOW_SIGNUP=false` means SSO only signs in accounts that
+already exist here. That is usually what a private instance wants: your
+identity provider may have far more users than this Upkeepd should.
+
+Accounts are linked on the provider's subject claim rather than the email
+address, so somebody who changes their address keeps their account. An
+unverified address is refused outright: matching a local account on one would
+let anyone who can set their own email at the provider take that account over.
+
+## Google Calendar and Tasks
+
+Calendar and Tasks sync use their own OAuth client, set by an administrator in
+Settings → Integrations or with `PUT /api/v1/integrations/google`. It is a
+different setting from single sign-on, so the two can share one Google client
+or use two. Register this redirect URI on whichever client syncs:
+
+```
+<UPKEEPD_BASE_URL>/api/v1/oauth/google/callback
+```
+
+Google treats the Calendar and Tasks scopes as sensitive, which decides the
+layout:
+
+| Layout | Who can connect a calendar | Google's terms |
+| --- | --- | --- |
+| One External client for both, in **Testing** | Listed test users | Refresh tokens expire every 7 days, so sync needs reconnecting weekly |
+| One External client for both, **verified** | Anyone | Google's verification review: scope justification, a demo video, a privacy policy, days to weeks |
+| SSO on an External client in **production**, sync on a **Personal** client | Only the Google account that created the Personal project | No review and no expiry |
+
+The third suits a household where one person owns the shared calendar.
+Single sign-on asks only for `openid`, `email` and `profile`, which Google
+neither reviews nor expires, so that client can be published at once. A
+Personal project is created at
+`https://console.cloud.google.com/auth/overview/personal`. Other members still
+sign in with Google, and see Upkeepd's events when the owner shares the
+**Upkeepd** calendar with them or when they subscribe to the household feed.
+Move to the second layout when each member needs their own sync.
+
+A project cannot be switched to or from Personal mode after it is created.
+
+Events always go to a calendar of their own, named **Upkeepd**, never to the
+account's primary calendar. An account that starts with Tasks only gets that
+calendar at the first sync after events are turned on. Each member hides it in
+their own view, or shares it, with one toggle.
+
+A missed chore's event stays on the day it was due. Turn on **Move overdue
+chores to today in calendars** in the household settings to show open overdue
+chores on today instead. It applies to Google Calendar, CalDAV, and calendar
+feeds. Google Tasks needs no help: it lists overdue tasks itself.
+
+Upkeepd never deletes the **Upkeepd** calendar or the **Upkeepd** Tasks list.
+Disconnecting an account revokes the grant, and wiping the database loses the
+token, so both leave the calendar and the list in Google. Delete them in
+Google by hand. Otherwise a new connection creates a second **Upkeepd**
+calendar beside the first. It reuses the Tasks list by name, and the old tasks
+stay in it, unknown to Upkeepd.
+
+## First run
+
+Upkeepd appoints its administrator at startup rather than handing the job to
+whoever registers first. On a public URL that was a race the operator could
+not win.
+
+If the instance has no enabled administrator, one is created from
+`UPKEEPD_ADMIN_EMAIL` (default `admin@upkeepd.local`). Set
+`UPKEEPD_ADMIN_PASSWORD` to choose the password. Leave it empty and one is
+generated and written to the log once:
+
+```text
+level=WARN msg="created an administrator account with a generated password"
+  email=admin@upkeepd.local password=hQ7mTvKp3xRnW2sdYb9F
+  action="sign in and change it now; it is not shown again"
+```
+
+Read it with `docker compose logs upkeepd`, sign in, and change it. Until you
+do, the account is frozen to two routes: reading itself, and setting a new
+password. That is enforced by the server rather than by the interface, so it
+cannot be stepped around with `curl` or by minting an API token. The password
+is in a log file, and it stops working as soon as you replace it.
+
+Only a generated password sets that flag. One you supplied in
+`UPKEEPD_ADMIN_PASSWORD` does not, because it was never written to a log.
+
+Three further points, all deliberate:
+
+- The password is applied only when the account is created. Changing it in the
+  app is not undone by the next restart.
+- The check is "no enabled administrator", not "no users". So if the last
+  administrator is demoted, disabled, or deleted, a restart is the way back
+  in: the configured account is re-enabled and granted the flag, with its
+  existing password untouched.
+- The app refuses to demote, disable, or delete the account
+  `UPKEEPD_ADMIN_EMAIL` names, even for another administrator, and
+  **Admin -> Accounts** says why. The restart above restores it only when no
+  administrator is left, so an account removed in the app would stay removed.
+  To retire it, point `UPKEEPD_ADMIN_EMAIL` at another existing account and
+  restart. That account is made an administrator. The old one keeps its admin
+  flag but loses the protection, so you can then demote or delete it.
+
+## Who may join
+
+`UPKEEPD_REGISTRATION` is `open`, `invite`, or `closed`, defaulting to
+`invite`. `UPKEEPD_HOUSEHOLD_CREATION` is `anyone` or `admins`, defaulting to
+`anyone`. Both are also settable from **Admin -> Who may join**; a field set in
+the environment is shown there read-only rather than offering an edit that
+would be refused. They are independent, so pinning one in a compose file
+leaves the other editable.
+
+Under `invite`, an account can be created only by following a household
+invitation, and only at the address it was sent to. The link does both jobs:
+it authorizes the account and joins the household in the same transaction, so
+it cannot be spent twice and a failed registration leaves neither behind.
+Following it also marks the address verified, since reaching the mailbox is
+what the confirmation email would have proved.
+
+This governs single sign-on too. `UPKEEPD_OIDC_ALLOW_SIGNUP` can only narrow
+it further. That matters with a public issuer: under `open` with Google as the
+provider, anyone holding a Google account can create one here.
+
+## Administration
+
+An instance administrator manages accounts and the instance-wide settings:
+the account list, the admin flag, enabling and disabling, deletion, the mail
+relay, the sign-on provider, and the Google OAuth client.
+
+Administration also sees the household registry: every household, its member
+count, and who is in it. That covers a household whose last member is gone,
+which nothing else can reach. The registry reads no tasks or assets.
+
+To read a household's contents, an administrator opens it from the registry.
+The grant needs a stated reason, expires after an hour, and writes an entry to
+that household's own audit log. It does not cover membership changes,
+deletion, export, integrations, or calendar feeds. The registry and the grant
+refuse API tokens. See [architecture](ARCHITECTURE.md#instance-administration).
+
+Three guards stop an instance locking itself out, each returning 409:
+
+- you cannot disable your own account
+- you cannot remove the last administrator
+- you cannot delete your own account
+
+Disabling an account revokes its live sessions as well as barring login.
+Leaving them running would mean a disabled account keeps working until its
+cookie expires.
+
+## Other settings
+
+These are read by the binary, but `docker-compose.yml` does not pass them
+through. Add them under the service's `environment` to use them.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UPKEEPD_LISTEN_ADDR` | `:8080` | Address the HTTP server binds. |
+| `UPKEEPD_DATA_DIR` | `/data` | Instance secret, attachments, and avatars. |
+| `UPKEEPD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, or `error`. |
+| `UPKEEPD_LOG_FORMAT` | `json` | `json` or `text`. |
+| `UPKEEPD_AUTO_MIGRATE` | `true` | Run migrations at startup. See [upgrades](#upgrades). |
+| `UPKEEPD_OIDC_SCOPES` | `openid,email,profile` | Comma-separated scopes for single sign-on. |
+
+## Attachments and avatars
+
+Photos and documents are written under `UPKEEPD_DATA_DIR/attachments`, keyed by
+household. Profile pictures go beside them in `UPKEEPD_DATA_DIR/avatars`, named
+by a content hash so a replaced picture is a different URL and never served
+from a stale cache. Only the metadata is in the database, which keeps a dump
+small enough to restore quickly.
+
+A picture supplied by an identity provider is fetched once, server-side, at the
+first sign-in that carries one. It is not hot-linked: that would leak every
+viewer's address to the provider, and the content security policy blocks it.
+
+```sh
+UPKEEPD_ATTACHMENT_MAX_MB=10     # per file
+UPKEEPD_ATTACHMENT_QUOTA_MB=512  # per household
+```
+
+Uploads are served with `X-Content-Type-Options: nosniff` and a `sandbox`
+content security policy, so an uploaded file cannot run script on this origin.
+
+## Health endpoints
+
+| Path       | Meaning                                                                                          |
+| ---------- | ------------------------------------------------------------------------------------------------ |
+| `/healthz` | The process is alive. Touches no dependency, so a database outage does not cause a restart loop. |
+| `/readyz`  | Safe to send traffic: the database answers, the schema matches, and tenant isolation is active.  |
+
+### The isolation check
+
+`/readyz` fails if Upkeepd is connected as a Postgres superuser, as a role
+with `BYPASSRLS`, or if any table has a row-level security policy without
+`FORCE`. All three silently disable tenant isolation while the instance looks
+completely healthy, so refusing traffic is the only safe response.
+
+If you see this, the role in `DATABASE_URL` is wrong. See
+`deploy/postgres/init/10-app-role.sh` for the role Upkeepd expects.
+
+## The external URL
+
+`UPKEEPD_BASE_URL` is the one thing Upkeepd never guesses, and every absolute
+link is built from it:
+
+- OAuth redirect URIs, for Google and for single sign-on
+- published ICS feed URLs, which live in other people's calendars
+- completion links, which arrive from a calendar days later
+- the links in invitation, password reset, and confirmation emails
+- the session cookie's `Secure` flag, set when the scheme is `https`
+
+Set it to the URL people actually type:
+
+```sh
+UPKEEPD_BASE_URL=https://upkeepd.example.com
+```
+
+Startup logs the URLs it derives, so there is no guessing about what to paste
+into a provider's console:
+
+```
+level=INFO msg="external URLs" base=https://upkeepd.example.com
+  sso_callback=https://upkeepd.example.com/api/v1/auth/sso/callback
+  google_callback=https://upkeepd.example.com/api/v1/oauth/google/callback
+  feeds=https://upkeepd.example.com/feed/{token}
+```
+
+Guessing the host from a request header instead would be worse than useless
+here: a feed URL that changes depending on which hostname the browser happened
+to use is a feed that breaks when someone subscribes from the other one.
+
+### Reaching it from inside and outside your network
+
+Use one hostname with split-horizon DNS, so `upkeepd.example.com` resolves to
+the LAN address indoors and the public address outdoors. Both paths then match
+`UPKEEPD_BASE_URL`, and one certificate covers both.
+
+Reaching the same instance at a second address, such as
+`http://192.168.1.10:8080`, mostly works but has one real limit: with an
+`https` base URL the session cookie is marked `Secure`, and a browser will not
+send a `Secure` cookie over plain http. Signing in on the plain address then
+appears to do nothing. That is the cookie behaving correctly, not a bug, and
+split-horizon DNS is the fix rather than weakening the cookie.
+
+Callbacks need nothing special. The provider redirects the browser to the
+external URL, and the browser reaches Upkeepd through whichever route your DNS
+gives it. Cross-site protection uses the `Sec-Fetch-Site` header, which is
+relative to the origin the browser used, so it is unaffected by the proxy.
+
+### What needs a public address
+
+Most of Upkeepd works on a private network. Two features are called by other
+companies' servers, not by a browser, so they work only when the internet can
+reach `UPKEEPD_BASE_URL`:
+
+- Google Calendar sends change notifications to
+  `<UPKEEPD_BASE_URL>/api/v1/webhooks/google`. Without them, sync falls back to
+  polling, and edits made in Google reach Upkeepd later.
+- A calendar that subscribes to a published feed fetches `/feed/{token}` from
+  its own servers. A feed URL on a private address never updates there.
+
+Exposing the instance does not expose the data. Without a session, only the
+sign-in page, the feed URLs, the completion links, and these callbacks answer.
+Feed URLs and completion links are credentials, as `SECURITY.md` describes.
+Keep registration on `invite` on a public instance.
+
+## Reverse proxies
+
+Set `UPKEEPD_TRUSTED_PROXIES` to the network your proxy connects from, as a
+comma-separated list of CIDR blocks or addresses. Only then is
+`X-Forwarded-For` believed.
+
+Leaving it empty is safe: every request appears to come from the proxy, which
+is inconvenient but not exploitable. Setting it too wide is not safe, because
+any client inside that range can then forge its own source address for rate
+limiting and the audit log.
+
+A CDN proxy in front of your own proxy, such as Cloudflare, adds a hop.
+`X-Forwarded-For` then carries the CDN's edge address, and rate limiting and
+the audit log group all outside visitors together. To fix this, have your
+proxy take the client address from the CDN's own header. Do this only for
+requests that come from the CDN's published address ranges. Do not widen
+`UPKEEPD_TRUSTED_PROXIES` to cover the CDN.
+
+Examples for Caddy and nginx are in `deploy/`.
+
+When you use a sub-path, keep that prefix in the request sent to Upkeepd.
+For example, use Caddy's `handle`, not `handle_path`. Upkeepd mounts its
+routes at the path in `UPKEEPD_BASE_URL`.

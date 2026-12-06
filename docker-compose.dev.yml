@@ -1,0 +1,26 @@
+# Builds Upkeepd from this checkout instead of pulling the published image.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+#
+# Kept separate so the main compose file stays a pull-and-run for people who
+# just want to deploy it.
+
+services:
+  upkeepd:
+    build:
+      context: .
+      args:
+        VERSION: dev
+    image: upkeepd:dev
+    pull_policy: build
+    environment:
+      # The smoke test registers an ordinary account, which the shipped
+      # default of invitation-only refuses. A throwaway stack built from a
+      # checkout is not the instance that policy is protecting.
+      UPKEEPD_REGISTRATION: open
+      # A known administrator, so the smoke test can exercise the
+      # administration surface instead of skipping it. Fixed credentials are
+      # fine here and nowhere else: this stack is built from a checkout and
+      # thrown away.
+      UPKEEPD_ADMIN_EMAIL: smoke-admin@example.invalid
+      UPKEEPD_ADMIN_PASSWORD: a-long-enough-dev-password

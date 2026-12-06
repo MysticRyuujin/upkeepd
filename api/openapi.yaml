@@ -1,0 +1,4247 @@
+openapi: 3.1.0
+info:
+  title: Upkeepd API
+  version: "1.0.0"
+  description: |
+    Upkeepd tracks recurring household chores and maintenance.
+
+    Authentication uses a session cookie from `POST /auth/login`, or an API
+    bearer token. State-changing cookie requests must be same-origin. Bearer
+    tokens do not need browser origin headers.
+
+    Every household-scoped path enforces membership. A caller who is not a
+    member receives `404`, not `403`: a distinct "forbidden" would confirm that
+    the identifier names a real household.
+  license:
+    name: AGPL-3.0-or-later
+    identifier: AGPL-3.0-or-later
+
+servers:
+  - url: /api/v1
+
+tags:
+  - name: auth
+  - name: households
+  - name: tasks
+  - name: occurrences
+  - name: assets
+  - name: integrations
+  - name: feeds
+  - name: templates
+  - name: tokens
+  - name: attachments
+  - name: admin
+  - name: transfer
+
+paths:
+  /version:
+    get:
+      tags: [auth]
+      summary: Server version
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string }
+
+  /webhooks/google:
+    post:
+      tags: [integrations]
+      summary: Receive a Google Calendar change signal
+      description: Google authenticates this request with channel headers.
+      security: []
+      responses:
+        "200": { description: Notification accepted or ignored }
+        "400": { description: Missing channel identifier }
+
+  /oauth/google/callback:
+    get:
+      tags: [integrations]
+      summary: Finish Google OAuth
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        "200":
+          description: Human-readable connection result
+          content:
+            text/html: { schema: { type: string } }
+        "400":
+          description: The OAuth state or response is invalid
+          content:
+            text/html: { schema: { type: string } }
+
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Create an account
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                display_name: { type: string }
+                password:
+                  type: string
+                  minLength: 12
+                  description: >
+                    Length is the only rule. Composition requirements push people
+                    towards predictable substitutions and towards writing the
+                    result down.
+                invite_token:
+                  type: string
+                  description: >
+                    The secret from a household invitation link. Required when
+                    GET /auth/options reports registration "invite", and its
+                    address must match the one being registered. Supplying it
+                    also joins the household and marks the address verified, so
+                    one link both creates the account and completes the
+                    invitation.
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: >
+            Registration is closed, or it needs an invitation and none was
+            given. Codes registration_closed, registration_needs_invite, and
+            invite_wrong_recipient.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: An account with this email already exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: The invitation has expired or has already been used.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Sign in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200":
+          description: >
+            Signed in. When second_factor_required is true the session is only
+            half-authenticated and every other endpoint refuses it until
+            /auth/2fa/verify succeeds.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  second_factor_required: { type: boolean }
+        "401":
+          description: >
+            Incorrect credentials. An unknown account and a wrong password give
+            an identical response, so the API cannot be used to discover which
+            addresses have accounts.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/Throttled" }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Sign out
+      responses:
+        "204": { description: Signed out }
+
+  /auth/2fa/begin:
+    post:
+      tags: [auth]
+      summary: Start two-factor enrolment
+      responses:
+        "200":
+          description: >
+            The secret is returned once, for the QR code. It is not readable
+            again, and the enrolment stays inactive until a code confirms it.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  secret:
+                    type: string
+                    description: >
+                      The base32 seed, for an authenticator that cannot scan.
+                  uri: { type: string, description: "otpauth:// URI" }
+                  qr:
+                    type: string
+                    description: >
+                      The same URI as a PNG data URI, ready for an img src.
+
+  /auth/2fa/confirm:
+    post:
+      tags: [auth]
+      summary: Activate two-factor authentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        "200":
+          description: >
+            Recovery codes, shown once. Only their hashes are stored, so a lost
+            set cannot be recovered and must be regenerated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recovery_codes:
+                    type: array
+                    items: { type: string }
+
+  /auth/2fa/verify:
+    post:
+      tags: [auth]
+      summary: Complete a half-authenticated session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code:
+                  type: string
+                  description: A TOTP code or a recovery code. Each is single use.
+      responses:
+        "204": { description: Session fully authenticated }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /auth/2fa/options:
+    get:
+      tags: [auth]
+      summary: Which second factors this account can use
+      description: >
+        Reachable on a half-authenticated session, because that is exactly
+        when the screen asking for a second factor needs to know. Asked again
+        after a reload rather than remembered from the login response.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  passkey:
+                    type: boolean
+                    description: >
+                      Whether a registered security key can be used instead of
+                      a typed code.
+                  email:
+                    type: boolean
+                    description: >
+                      Whether a code can be emailed as a fallback. Needs both
+                      a mail relay on the instance and an account that has not
+                      turned the fallback off.
+
+  /auth/2fa/passkey/begin:
+    post:
+      tags: [auth]
+      summary: Start a security-key check for a half-authenticated session
+      responses:
+        "200":
+          description: >
+            Assertion options for navigator.credentials.get, listing this
+            account's credentials. Presence is enough here: the password was
+            the first factor.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicKeyOptions" }
+        "401":
+          description: That passkey was not accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/2fa/passkey/finish:
+    post:
+      tags: [auth]
+      summary: Complete a half-authenticated session with a security key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PublicKeyAssertion" }
+      responses:
+        "204": { description: Session fully authenticated }
+        "401":
+          description: That passkey was not accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/passkey/login/begin:
+    post:
+      tags: [auth]
+      summary: Start signing in with a passkey
+      description: >
+        Unauthenticated, and it names nobody: the credential itself says which
+        account is signing in, so this cannot be used to ask whether an
+        address has an account.
+      responses:
+        "200":
+          description: >
+            Assertion options for navigator.credentials.get, with no allowed
+            credential list. User verification is required, because this path
+            opens a full session with no password behind it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicKeyOptions" }
+        "404":
+          description: Passkeys are not available on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/passkey/login/finish:
+    post:
+      tags: [auth]
+      summary: Complete a passkey sign-in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PublicKeyAssertion" }
+      responses:
+        "200":
+          description: >
+            Signed in, with the session cookie set. second_factor_required is
+            always false: user verification was required of the ceremony, so
+            the credential was both factors on its own.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  second_factor_required: { type: boolean }
+        "401":
+          description: That passkey was not accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /me/passkeys:
+    get:
+      tags: [auth]
+      summary: List your registered passkeys and security keys
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Passkey" }
+
+  /me/passkeys/begin:
+    post:
+      tags: [auth]
+      summary: Start registering a passkey or security key
+      responses:
+        "200":
+          description: >
+            Creation options for navigator.credentials.create. Resident keys
+            are preferred rather than required, so one flow covers both a
+            phone passkey and an older security key.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicKeyOptions" }
+
+  /me/passkeys/finish:
+    post:
+      tags: [auth]
+      summary: Store the registered credential
+      parameters:
+        - name: name
+          in: query
+          schema: { type: string, maxLength: 60 }
+          description: >
+            What to call it. In the query rather than the body, because the
+            body is the attestation response exactly as the browser
+            serialized it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PublicKeyAttestation" }
+      responses:
+        "201":
+          description: Registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Passkey" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: That passkey was not accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /me/passkeys/{passkeyID}:
+    parameters:
+      - name: passkeyID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [auth]
+      summary: Rename a passkey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 60 }
+      responses:
+        "204": { description: Renamed }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [auth]
+      summary: Remove a passkey
+      responses:
+        "204": { description: Removed }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: >
+            The only way left to sign in to an account with no password.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/2fa:
+    get:
+      tags: [auth]
+      summary: Whether two-factor authentication is on
+      description: >
+        The settings screen keeps no state across a navigation, so without
+        this it can only offer to set up an enrolment that may already exist.
+        An enrolment that was started and never confirmed reports as off: it
+        is not protecting the account.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  confirmed_at:
+                    { type: string, format: date-time, nullable: true }
+                  recovery_codes_remaining:
+                    type: integer
+                    description: Unused codes, so the screen can prompt before they run out.
+                  email_backup:
+                    type: boolean
+                    description: >
+                      Whether this account accepts a code by email as a
+                      fallback. Independent of whether the instance can send
+                      mail at all, so a client can tell "you turned this off"
+                      from "this server cannot send mail".
+    patch:
+      tags: [auth]
+      summary: Choose which fallbacks the account accepts
+      description: >
+        Separate from turning two-factor on and off. The choice outlives any
+        one enrolment, so somebody who refuses the emailed fallback does not
+        silently get it back when they set up a new phone.
+
+        Turning it off also retires any code already in flight, so the change
+        takes effect on this sign-in rather than the next.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email_backup]
+              properties:
+                email_backup: { type: boolean }
+      responses:
+        "200":
+          description: The updated status.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: { type: boolean }
+                  confirmed_at:
+                    { type: string, format: date-time, nullable: true }
+                  recovery_codes_remaining: { type: integer }
+                  email_backup: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    delete:
+      tags: [auth]
+      summary: Turn off two-factor authentication
+      responses:
+        "204": { description: Removed }
+
+  /auth/2fa/recovery-codes:
+    post:
+      tags: [auth]
+      summary: Generate a fresh set of recovery codes
+      description: >
+        Replaces the current set, which stops working immediately. Needed
+        because codes are shown once: without this, losing them leaves no way
+        back to a usable set.
+      responses:
+        "200":
+          description: The new codes, shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recovery_codes:
+                    type: array
+                    items: { type: string }
+        "409":
+          description: Two-factor authentication is not set up on this account.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/2fa/email:
+    post:
+      tags: [auth]
+      summary: Email a sign-in code
+      description: >
+        A backup for somebody who cannot reach their authenticator. The code
+        goes to the address on the account and is checked by
+        `/auth/2fa/verify`, like the app code it stands in for.
+
+        This is deliberately weaker than an authenticator app: it reduces the
+        second factor to whoever can read the mailbox. It is a fallback, not a
+        default. Reachable on a half-authenticated session only.
+      responses:
+        "202":
+          description: >
+            Accepted. The address is not echoed back: a half-authenticated
+            session is exactly where an attacker might be.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+        "409":
+          description: This account has turned the emailed fallback off.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: A code was sent less than a minute ago.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: This instance has no mail relay configured.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /me:
+    patch:
+      tags: [auth]
+      summary: Edit your own account
+      description: >
+        Your name, your address, or both. Distinct from the admin routes,
+        which are about other people's accounts: renaming yourself needs no
+        privilege beyond being signed in.
+
+        Changing the address clears its verified flag, whatever it was, and
+        sends a fresh confirmation where mail is configured. Carrying the old
+        flag across would let a typo silently become "verified".
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: { type: string, maxLength: 200 }
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "409":
+          description: Another account already uses that address.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    get:
+      tags: [auth]
+      summary: The signed-in user and their households
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: "#/components/schemas/User" }
+                  households:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        household_id: { type: string, format: uuid }
+                        name: { type: string }
+                        role: { $ref: "#/components/schemas/Role" }
+                        timezone: { type: string }
+                        unit_system: { type: string }
+                  capabilities:
+                    type: object
+                    description: >
+                      What this instance can do, so the client offers only the
+                      flows that would actually work.
+                    properties:
+                      mail: { type: boolean }
+                      sso: { type: boolean }
+                      passkeys: { type: boolean }
+
+  /me/avatar:
+    put:
+      tags: [auth]
+      summary: Set your profile picture
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, format: binary }
+      responses:
+        "204": { description: Stored }
+        "413":
+          description: Larger than 2 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Not JPEG, PNG, WebP, or GIF.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [auth]
+      summary: Remove your profile picture
+      responses:
+        "204": { description: Removed }
+
+  /users/{userID}/avatar:
+    get:
+      tags: [auth]
+      summary: A user's profile picture
+      description: >
+        Readable by any signed-in caller, because an avatar appears beside a
+        name in a member list and hiding it from the people you share a
+        household with would make it pointless.
+      parameters:
+        - name: userID
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: The image
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households:
+    post:
+      tags: [households]
+      summary: Create a household
+      description: >
+        The caller becomes its owner. The default task categories and asset
+        types are seeded, including General, which every asset can fall back to.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                timezone:
+                  type: string
+                  default: UTC
+                  description: >
+                    IANA zone. Recurrence rules are wall-clock, so expanding one
+                    needs a zone, and it is never inferred from the request.
+                locale: { type: string }
+                unit_system: { type: string, enum: [metric, imperial] }
+                week_start: { type: integer, minimum: 0, maximum: 6 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Household" }
+
+  /households/{householdID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    patch:
+      tags: [households]
+      summary: Rename a household or change how its schedules are read
+      description: >
+        Omitted `locale`, `week_start` and `roll_overdue_events` keep their
+        current values rather than being reset, so editing only the name
+        leaves the rest alone.
+
+        Admin or owner. Changing the timezone does not rewrite occurrences
+        already projected: they stay where they were put, and the new zone
+        applies from the next projection. Silently shifting a year of history
+        because somebody corrected a typo would be worse than the
+        inconsistency.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, timezone, unit_system]
+              properties:
+                name: { type: string }
+                timezone: { type: string, examples: [America/Chicago] }
+                locale: { type: string }
+                unit_system: { type: string, enum: [metric, imperial] }
+                week_start: { type: integer, minimum: 0, maximum: 6 }
+                roll_overdue_events: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Household" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    get:
+      tags: [households]
+      summary: Read a household
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Household" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [households]
+      summary: Delete a household and everything in it
+      description: >
+        Owner only, and refused while anybody else is still a member: removing
+        them first is reversible and one click each, while this is neither.
+
+        Nothing survives. Every asset, task, occurrence, meter reading,
+        attachment and invitation cascades with the household, so the exact
+        name is always required rather than only when the impact happens to be
+        large. Uploaded files are swept by a job enqueued in the same
+        transaction as the delete.
+
+        An instance administrator deletes a household through
+        `DELETE /admin/households/{householdID}` instead, which does not
+        require the household to be empty and is recorded in the administration
+        audit. This route is for its own owner, and a break-glass grant does not
+        satisfy it: destruction should go through the route that records it.
+      parameters:
+        - name: confirm_name
+          in: query
+          required: true
+          schema: { type: string }
+          description: The household's exact current name, character for character.
+      responses:
+        "204": { description: Deleted }
+        "403":
+          description: The caller is a member or admin rather than the owner
+        "409":
+          description: >
+            Other members remain (`household_not_empty`), or the name was
+            missing or wrong (`household_delete_needs_confirmation`). The body
+            carries the impact so the caller can say what would be lost.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error:
+                    type: object
+                    properties:
+                      code:
+                        type: string
+                        enum:
+                          [household_not_empty, household_delete_needs_confirmation]
+                      message: { type: string }
+                      details:
+                        type: object
+                        properties:
+                          impact:
+                            $ref: "#/components/schemas/HouseholdDeleteImpact"
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/delete-impact:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [households]
+      summary: What deleting this household would destroy
+      description: >
+        Owner only. Read before offering the delete, so the confirmation can
+        name what is at stake rather than asking for a name in the abstract.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/HouseholdDeleteImpact" }
+        "403":
+          description: The caller is a member or admin rather than the owner
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/audit:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [households]
+      summary: The household's own record
+      description: >
+        What has been done to this household and by whom. Any member can read
+        it. Its purpose is transparency in one direction that nothing else
+        provides: an instance administrator who opens the household appears
+        here, with the reason they typed and when their access expires, so
+        being looked at is something the household can see rather than something
+        only the server knows.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditEntry" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/members:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [households]
+      summary: List members
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    user: { $ref: "#/components/schemas/User" }
+                    role: { $ref: "#/components/schemas/Role" }
+                    joined_at: { type: string, format: date-time }
+
+  /households/{householdID}/members/{userID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [households]
+      summary: Promote or demote a member
+      description: >
+        Admin or owner. Demoting the last owner is refused for the same reason
+        removing them is: it leaves a household nobody can administer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: string, format: uuid }
+                  role: { $ref: "#/components/schemas/Role" }
+        "409":
+          description: Refused because this is the last owner.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [households]
+      summary: Remove a member
+      responses:
+        "204": { description: Removed }
+        "409":
+          description: >
+            Refused because this is the last owner. Removing them would orphan
+            the household with nobody able to invite, change roles, or delete it.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/task-categories:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [households]
+      summary: List task categories
+      description: >
+        A task category answers "what area of work is this?". It groups tasks
+        and scopes a calendar feed. It does not apply to assets, which carry an
+        asset type instead.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/TaskCategory" }
+    post:
+      tags: [households]
+      summary: Create a task category
+      description: Requires the admin or owner role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                icon: { type: string }
+                color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
+                sort_order: { type: integer }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskCategory" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/task-categories/{taskCategoryID}/use:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: taskCategoryID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [households]
+      summary: What deleting this task category would change
+      description: >
+        Tasks in it become uncategorized, which is reversible by hand. A
+        category-scoped calendar feed is deleted with it, and every calendar
+        subscribed to that feed stops updating, which is not.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks: { type: integer }
+                  feeds: { type: integer }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/task-categories/{taskCategoryID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: taskCategoryID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [households]
+      summary: Replace a task category
+      description: Requires the admin or owner role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+                icon: { type: string }
+                color: { type: string, pattern: "^#[0-9a-fA-F]{6}$" }
+                sort_order: { type: integer }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TaskCategory" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    delete:
+      tags: [households]
+      summary: Delete a task category
+      description: >
+        Requires the admin or owner role. Tasks in it become uncategorized.
+        Calendar feeds scoped to it are deleted. Read the use endpoint first to
+        show both counts before confirming.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/assets:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [assets]
+      summary: List assets
+      parameters:
+        - name: archived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Asset" }
+    post:
+      tags: [assets]
+      summary: Create an asset
+      description: The thing being maintained, such as a car, a boiler, or a pet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetWrite" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Asset" }
+
+  /households/{householdID}/assets/{assetID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: assetID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [assets]
+      summary: Get one asset with everything hanging off it
+      description: >
+        Its ancestors for a breadcrumb, its children, its meters and their
+        latest readings, its attachments, and the tasks that name it.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  asset: { $ref: "#/components/schemas/Asset" }
+                  ancestors:
+                    type: array
+                    items: { $ref: "#/components/schemas/Asset" }
+                  children:
+                    type: array
+                    items: { $ref: "#/components/schemas/Asset" }
+                  meters:
+                    type: array
+                    items: { $ref: "#/components/schemas/Meter" }
+                  latest_readings:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        value: { type: number }
+                        observed_at: { type: string, format: date-time }
+                  attachments:
+                    type: array
+                    items: { $ref: "#/components/schemas/Attachment" }
+                  tasks:
+                    type: array
+                    items: { $ref: "#/components/schemas/Task" }
+                  asset_type: { $ref: "#/components/schemas/AssetType" }
+                  missing_details:
+                    type: array
+                    nullable: true
+                    description: Labels of required values this asset still needs.
+                    items: { type: string }
+                  delete_impact:
+                    $ref: "#/components/schemas/AssetDeleteImpact"
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [assets]
+      summary: Replace an asset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssetWrite" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Asset" }
+        "400":
+          description: >
+            The parent would make a cycle, or an attribute key is malformed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [assets]
+      summary: Delete an asset
+      description: >
+        Requires the admin or owner role; a member archives instead. Takes no
+        request body.
+
+        Contained assets and tasks survive: their link is cleared, so they
+        surface unattached rather than disappearing. Meters, readings, and
+        attachments are deleted with the asset and cannot be recovered, so that
+        case is refused with 409 until the request repeats with confirm_name.
+      parameters:
+        - name: confirm_name
+          in: query
+          required: false
+          schema: { type: string }
+          description: >
+            The asset's exact name. Required only when the delete would remove
+            meters or attachments.
+      responses:
+        "204": { description: Deleted }
+        "409":
+          description: >
+            The delete would destroy meters, readings, or files. The body
+            carries the counts to show before asking again with confirm_name.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      impact: { $ref: "#/components/schemas/AssetDeleteImpact" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/asset-types:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [assets]
+      summary: List asset types
+      description: >
+        An asset type answers "what is this?" and defines the fields its assets
+        carry. General sorts first, because it is what a new asset form
+        preselects.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AssetType" }
+    post:
+      tags: [assets]
+      summary: Define an asset type
+      description: Requires the admin or owner role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, fields]
+              properties:
+                name: { type: string }
+                fields:
+                  type: array
+                  items: { $ref: "#/components/schemas/AssetTypeField" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetType" }
+        "400":
+          description: >
+            A field key, type, or select without options was rejected, or the
+            name is already used by another type.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/asset-types/{assetTypeID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: assetTypeID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [assets]
+      summary: Redefine an asset type
+      description: >
+        Requires the admin or owner role. Assets already using it keep every
+        value they hold. A field removed here stops being shown, and its value
+        becomes a former value on each asset rather than being deleted.
+
+        Adding a required field, changing a data type, or removing a choice can
+        leave existing assets reporting needs_details.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, fields]
+              properties:
+                name: { type: string }
+                fields:
+                  type: array
+                  items: { $ref: "#/components/schemas/AssetTypeField" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetType" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+    delete:
+      tags: [assets]
+      summary: Delete an asset type
+      description: >
+        Requires the admin or owner role. A type still holding assets cannot be
+        deleted, and neither can a household's last type, because every asset
+        needs one.
+      responses:
+        "204": { description: Deleted }
+        "409":
+          description: The type is still in use, or it is the last one.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    properties:
+                      assets: { type: integer }
+                      last: { type: boolean }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/asset-type-catalog:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [assets]
+      summary: List the built-in asset type catalog
+      description: Any household member can read the grouped catalog.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AssetTypeCatalogEntry" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/asset-type-catalog/{catalogSlug}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: catalogSlug
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      tags: [assets]
+      summary: Install an asset type from the catalog
+      description: Requires the admin or owner role. A retry is safe.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Optional installed name used to resolve a conflict.
+      responses:
+        "200":
+          description: The entry was already installed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetType" }
+        "201":
+          description: Installed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetType" }
+        "409":
+          description: Another asset type uses the requested name.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/asset-types/{assetTypeID}/catalog-update:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: assetTypeID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [assets]
+      summary: Preview a catalog definition update
+      description: Requires the admin or owner role. Counts stop at 500 assets.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetTypeCatalogUpdatePreview" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/asset-types/{assetTypeID}/catalog-definition:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: assetTypeID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [assets]
+      summary: Apply a catalog definition update
+      description: Requires the admin or owner role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision]
+              properties:
+                revision: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AssetType" }
+        "409":
+          description: The requested catalog update is not available.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/meters:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [assets]
+      summary: List meters
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Meter" }
+    post:
+      tags: [assets]
+      summary: Create a meter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_id, name, unit]
+              properties:
+                asset_id: { type: string, format: uuid }
+                name: { type: string, examples: [Odometer] }
+                unit: { type: string, examples: [km, miles, hours] }
+                cumulative:
+                  type: boolean
+                  default: true
+                  description: >
+                    A cumulative meter only increases. A reading below the last
+                    one is recorded as a replacement or rollover, so the drop is
+                    not read as negative usage.
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Meter" }
+
+  /households/{householdID}/meters/{meterID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: meterID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    put:
+      tags: [assets]
+      summary: Rename a meter or change its unit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, unit]
+              properties:
+                name: { type: string }
+                unit: { type: string }
+                cumulative: { type: boolean, default: true }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Meter" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [assets]
+      summary: Delete a meter
+      description: >
+        Its readings go with it. A task with a threshold on it keeps its
+        schedule; the condition simply stops matching.
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/meters/{meterID}/readings:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: meterID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [assets]
+      summary: List meter readings
+      parameters:
+        - name: days
+          in: query
+          description: How far back to look. Defaults to five years.
+          schema: { type: integer, minimum: 1, maximum: 3650 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string, format: uuid }
+                    value: { type: number }
+                    observed_at: { type: string, format: date-time }
+                    source: { type: string }
+                    note: { type: string, nullable: true }
+    post:
+      tags: [assets]
+      summary: Record a meter reading
+      description: >
+        A cumulative reading lower than the last one is refused with 409 unless
+        `confirm_reset` is set. A mistyped odometer is far more likely than a
+        replaced one, and recording the drop silently rewrites the baseline
+        every meter-driven forecast is built on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: number }
+                confirm_reset:
+                  type: boolean
+                  description: >
+                    Accept a cumulative reading lower than the last one, as a
+                    replaced or rolled-over counter.
+                observed_at:
+                  type: string
+                  format: date-time
+                  description: >
+                    When the reading was true, which is not necessarily when it
+                    was typed in. Thresholds are evaluated against this, so a
+                    reading entered a week late is not treated as current.
+                note: { type: string }
+      responses:
+        "201": { description: Recorded }
+
+  /households/{householdID}/tasks:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [tasks]
+      summary: List tasks
+      parameters:
+        - name: archived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Task" }
+    post:
+      tags: [tasks]
+      summary: Create a task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, schedule]
+              properties:
+                title: { type: string }
+                notes: { type: string }
+                task_category_id: { type: string, format: uuid }
+                asset_id: { type: string, format: uuid }
+                assigned_to: { type: string, format: uuid }
+                schedule: { $ref: "#/components/schemas/Schedule" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /households/{householdID}/tasks/{taskID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - $ref: "#/components/parameters/TaskID"
+    get:
+      tags: [tasks]
+      summary: Read a task with its schedule and occurrences
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task: { $ref: "#/components/schemas/Task" }
+                  schedule:
+                    type: object
+                    description: >
+                      The current schedule revision. Its fields match the
+                      Schedule a client writes: local_time is "HH:MM" and
+                      due_on is "YYYY-MM-DD", or null when unset.
+                  meter_conditions:
+                    type: array
+                    description: >
+                      The thresholds for a meter schedule. They live in their
+                      own table, so a client editing the schedule without them
+                      would save its default over what was configured.
+                    items:
+                      type: object
+                      properties:
+                        meter_id: { type: string, format: uuid }
+                        threshold: { type: number }
+                  occurrences:
+                    type: array
+                    items: { $ref: "#/components/schemas/Occurrence" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [tasks]
+      summary: Update a task's details
+      description: >
+        Details only. Changing the schedule goes through PUT .../schedule,
+        because that opens a new revision and retires the occurrences the old
+        one produced.
+
+        Every nullable field distinguishes an omitted key from an explicit
+        null: omitted keeps the current value, null clears it. Without that
+        distinction a field could never be emptied.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                notes: { type: string, nullable: true }
+                task_category_id: { type: string, format: uuid, nullable: true }
+                asset_id: { type: string, format: uuid, nullable: true }
+                assigned_to: { type: string, format: uuid, nullable: true }
+                archived: { type: boolean }
+                snooze_default_days:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  maximum: 365
+                  description: >
+                    Omitted keeps the current value, null clears it back to the
+                    instance default, a number sets it.
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+    delete:
+      tags: [tasks]
+      summary: Delete a task
+      description: >
+        Its unresolved occurrences are cancelled first, so the completion links
+        and calendar events they carry are retired with the task rather than
+        left pointing at nothing.
+      responses:
+        "204": { description: Deleted }
+
+  /households/{householdID}/tasks/{taskID}/schedule:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - $ref: "#/components/parameters/TaskID"
+    put:
+      tags: [tasks]
+      summary: Replace a task's schedule
+      description: >
+        Opens a new schedule revision. Every unresolved occurrence from the old
+        revision becomes superseded, so a completion link already printed into a
+        calendar event stops resolving. History is never rewritten.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Schedule" }
+      responses:
+        "204": { description: Rescheduled }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /households/{householdID}/agenda:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [occurrences]
+      summary: Upcoming and outstanding work
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 400, default: 30 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    occurrence: { $ref: "#/components/schemas/Occurrence" }
+                    task: { $ref: "#/components/schemas/Task" }
+                    overdue:
+                      type: boolean
+                      description: >
+                        Derived from the due date and the clock, never stored, so
+                        it cannot disagree with the timestamp beside it.
+                    actionable: { type: boolean }
+
+  /households/{householdID}/occurrences/{occurrenceID}/complete:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - $ref: "#/components/parameters/OccurrenceID"
+    post:
+      tags: [occurrences]
+      summary: Mark an occurrence complete
+      description: >
+        Idempotent. Completing twice records one completion, because replaying a
+        completion link has to be harmless.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                performed_at:
+                  type: string
+                  format: date-time
+                  description: >
+                    When the work happened. Defaults to now, may be backdated,
+                    and cannot be in the future. This anchors the next due date
+                    for a completion-based schedule, so a late entry moves the
+                    whole schedule.
+                note: { type: string }
+                meter_value:
+                  type: number
+                  description: The reading at completion, which resets the threshold cycle.
+      responses:
+        "200":
+          description: Completed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  occurrence: { $ref: "#/components/schemas/Occurrence" }
+                  already_complete: { type: boolean }
+                  next_due: { type: string, format: date-time }
+        "409":
+          description: >
+            The occurrence is cancelled or superseded and cannot be completed.
+            This is what stops a stale link, printed into a calendar event before
+            a schedule edit, from resurrecting old work.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/occurrences/{occurrenceID}/skip:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - $ref: "#/components/parameters/OccurrenceID"
+    post:
+      tags: [occurrences]
+      summary: Skip an occurrence
+      description: >
+        Closes it without recording work. The schedule still advances, anchored
+        on the skipped occurrence's due date, so the same date is not proposed
+        again. A skip never appears in the completion history.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        "200":
+          description: Skipped
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Occurrence" }
+
+  /households/{householdID}/occurrences/{occurrenceID}/snooze:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - $ref: "#/components/parameters/OccurrenceID"
+    post:
+      tags: [occurrences]
+      summary: Snooze reminders for an occurrence
+      description: >
+        Suppresses reminders without moving the due date. Snoozing bin day is not
+        moving bin day; rescheduling is a separate operation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                until: { type: string, format: date-time }
+                days: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Snoozed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Occurrence" }
+
+  /agenda:
+    get:
+      tags: [occurrences]
+      summary: One agenda across every household
+      description: >
+        A household is a sharing boundary, not a place: locations are assets.
+        So the useful default is everything at once, narrowed by location or
+        category rather than by switching tenant.
+
+        Each entry carries the location it sits under, which is the top-level
+        ancestor of its asset, so a client can filter without walking the tree.
+        An entry with no asset belongs to no location, which is a real answer
+        rather than a gap.
+      parameters:
+        - name: days
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 400, default: 30 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  entries:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        occurrence: { $ref: "#/components/schemas/Occurrence" }
+                        task: { $ref: "#/components/schemas/Task" }
+                        overdue: { type: boolean }
+                        actionable: { type: boolean }
+                        household_id: { type: string, format: uuid }
+                        household_name: { type: string }
+                        asset:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                        location:
+                          type: object
+                          description: The top-level asset the chore's asset sits under.
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                        category:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                            color: { type: string, nullable: true }
+                  unscheduled:
+                    type: array
+                    description: Active tasks with no due date and no occurrence.
+                    items:
+                      type: object
+                      properties:
+                        task: { $ref: "#/components/schemas/Task" }
+                        household_id: { type: string, format: uuid }
+                        household_name: { type: string }
+                        asset:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                        location:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                        category:
+                          type: object
+                          properties:
+                            id: { type: string, format: uuid }
+                            name: { type: string }
+                            color: { type: string, nullable: true }
+                  locations:
+                    type: array
+                    description: Every top-level asset, for the filter control.
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        household_id: { type: string, format: uuid }
+                  task_categories:
+                    type: array
+                    items: { $ref: "#/components/schemas/TaskCategory" }
+                  households:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        timezone: { type: string }
+
+  /attachments/limits:
+    get:
+      tags: [attachments]
+      summary: What this instance accepts
+      description: >
+        So a file picker can filter, and a form can refuse an oversized file
+        before spending a minute sending it.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  max_bytes: { type: integer, format: int64 }
+                  quota_bytes: { type: integer, format: int64 }
+                  accepted_types:
+                    type: array
+                    items: { type: string }
+
+  /households/{householdID}/attachments:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [attachments]
+      summary: List every attachment in the household
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Attachment" }
+    post:
+      tags: [attachments]
+      summary: Upload a photo or document
+      description: >
+        Multipart rather than base64 in JSON: a phone photo is several
+        megabytes, and base64 inflates it by a third while forcing both ends to
+        hold the whole thing in memory. Exactly one of `asset_id` and `task_id`
+        must be given.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                asset_id: { type: string, format: uuid }
+                task_id: { type: string, format: uuid }
+                title:
+                  type: string
+                  maxLength: 200
+                  description: Optional. Shown instead of the filename.
+                note: { type: string, maxLength: 2000 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Attachment" }
+        "400":
+          description: No owner given, or both were.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The file is over the per-file limit.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: That content type is not accepted.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "507":
+          description: The household has used all of its attachment storage.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/attachment-links:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    post:
+      tags: [attachments]
+      summary: Record a document that lives somewhere else
+      description: >
+        A shared Drive folder, a manufacturer's manual, a scan in another
+        system. It stores no bytes, so it uses none of the household's quota
+        and there is nothing to clean up when it goes. Exactly one of
+        `asset_id` and `task_id` must be given.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  maxLength: 2000
+                  description: Must start with http:// or https://.
+                asset_id: { type: string, format: uuid }
+                task_id: { type: string, format: uuid }
+                title: { type: string, maxLength: 200 }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Attachment" }
+        "400":
+          description: No owner given, both were, or the URL is not a link.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/attachments/{attachmentID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: attachmentID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [attachments]
+      summary: Edit an attachment
+      description: >
+        Changes the name or note. For a link attachment, it can also change
+        the URL. Stored file bytes stay immutable. An empty title falls back
+        to the filename or URL.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string, maxLength: 200 }
+                note: { type: string, maxLength: 2000 }
+                url:
+                  type: string
+                  maxLength: 2000
+                  description: Only valid for a link attachment.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Attachment" }
+        "400":
+          description: The URL is invalid, or the attachment is a stored file.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    get:
+      tags: [attachments]
+      summary: Download an attachment
+      description: >
+        Served with `nosniff` and a sandbox content security policy, so an
+        uploaded file cannot run script on this origin.
+      parameters:
+        - name: download
+          in: query
+          description: 1 for an attachment disposition rather than inline.
+          schema: { type: string, enum: ["1"] }
+      responses:
+        "200":
+          description: The stored bytes
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [attachments]
+      summary: Delete an attachment
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/invites:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [households]
+      summary: List outstanding invitations
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Invite" }
+    post:
+      tags: [households]
+      summary: Invite someone by email
+      description: >
+        The token names the household and the role, and may precede the account
+        existing: someone with no Upkeepd account follows the link, registers,
+        and lands inside the household in one pass. Admin or owner only.
+
+
+        The role cannot be above the inviter's own, as on the role and removal
+        routes. An invitation is the third way into a household, and without
+        the same rule an admin invites themselves at a second address as an
+        owner and outranks the person who invited them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "201":
+          description: Sent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Invite" }
+        "409":
+          description: That person is already a member.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: No SMTP relay is configured on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/invites/{inviteID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: inviteID
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      tags: [households]
+      summary: Withdraw an invitation
+      responses:
+        "204": { description: Withdrawn }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /invites/preview:
+    get:
+      tags: [auth]
+      summary: Read an invitation without accepting it
+      description: >
+        Unauthenticated: the token is the credential, and the point is to show
+        what is being joined before anyone signs in.
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  household_name: { type: string }
+                  email: { type: string, format: email }
+                  role: { $ref: "#/components/schemas/Role" }
+                  account_exists: { type: boolean }
+        "410":
+          description: Expired, already used, or never existed. Which one is not disclosed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /invites/accept:
+    post:
+      tags: [auth]
+      summary: Accept an invitation
+      description: >
+        The address on the token must match the signed-in account, so a
+        forwarded invitation cannot be used to join under someone else's name.
+        Accepting also confirms the address, since following the link proved it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "200":
+          description: Joined
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  household_id: { type: string, format: uuid }
+        "403":
+          description: The invitation was sent to a different address.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "410":
+          description: Expired or already used.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/options:
+    get:
+      tags: [auth]
+      summary: What this instance offers
+      description: >
+        So the sign-in screen shows a reset link and an SSO button only when
+        they would actually work.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  password_reset: { type: boolean }
+                  passkeys: { type: boolean }
+                  registration:
+                    type: string
+                    enum: [open, invite, closed]
+                    description: >
+                      Who may create an account. invite needs the token from a
+                      household invitation, passed as invite_token to
+                      /auth/register. closed refuses every self-service path.
+                  sso:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+                      label: { type: string }
+
+  /auth/sso/start:
+    get:
+      tags: [auth]
+      summary: Begin single sign-on
+      description: >
+        Redirects to the identity provider. An invitation token may ride along
+        so an invited person joins and signs in through SSO in one pass.
+      parameters:
+        - name: invite
+          in: query
+          schema: { type: string }
+      responses:
+        "303": { description: Redirect to the provider }
+        "404":
+          description: No provider is configured on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/sso/callback:
+    get:
+      tags: [auth]
+      summary: Finish single sign-on
+      description: >
+        Where the provider sends the browser back. Sets the session cookie and
+        redirects into the app; a failure redirects with `?sso_error=`, because
+        whoever hit it is sitting in a browser expecting to arrive somewhere.
+      responses:
+        "303": { description: Redirect into the app }
+
+  /auth/password/forgot:
+    post:
+      tags: [auth]
+      summary: Ask for a password reset link
+      description: >
+        Answers the same way whether or not the address has an account.
+        Reporting the difference would turn this into an account enumerator.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        "202": { description: Accepted, whether or not anything was sent }
+        "503":
+          description: No SMTP relay is configured on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/password/reset:
+    post:
+      tags: [auth]
+      summary: Set a new password from a reset link
+      description: >
+        Single use. Succeeding revokes every other session, since whoever asked
+        may be locking someone else out.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 12 }
+      responses:
+        "204": { description: Password set }
+        "410":
+          description: Expired or already used.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/password/change:
+    post:
+      tags: [auth]
+      summary: Change your own password
+      description: >
+        Requires the current password. Succeeding revokes every other session
+        but keeps this one, and clears must_change_password. An API token needs
+        the admin scope, so a read or write token cannot take the account it was
+        minted from.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 12 }
+      responses:
+        "204": { description: Password changed }
+        "400":
+          description: The new password is too short.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          description: >
+            The current password is wrong, or the account has no password
+            because it signs in through SSO or a passkey.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/email/send-verification:
+    post:
+      tags: [auth]
+      summary: Send a confirmation link to your address
+      responses:
+        "202": { description: Sent }
+        "503":
+          description: No SMTP relay is configured on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /auth/email/verify:
+    post:
+      tags: [auth]
+      summary: Confirm an address from its link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "204": { description: Confirmed }
+        "410":
+          description: Expired or already used.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/export:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [transfer]
+      summary: Export the whole household as JSON
+      description: >
+        Every asset, meter reading, task, schedule, and completion. Owner only:
+        an export is every note, address, and serial number in one file, which
+        is a different thing from reading them one screen at a time.
+
+        Occurrences are excluded because they are projections and are rebuilt
+        on import. Calendar credentials and feed tokens are excluded because
+        they are tied to this instance. Attachment bytes are excluded; their
+        metadata travels, and the files are covered by the backup script.
+      responses:
+        "200":
+          description: The export document
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: integer }
+                  exported_at: { type: string, format: date-time }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/import:
+    post:
+      tags: [transfer]
+      summary: Import an export into a new household
+      description: >
+        Always a new household, never a merge. Merging needs a collision rule
+        for every record type, and a wrong one silently corrupts data somebody
+        trusted enough to keep a backup of.
+
+        A record that cannot be read is skipped and named in `warnings` rather
+        than failing the whole import.
+
+        Only the current format version is read. There is no reader for older
+        versions, because the project has had no releases.
+
+        An asset missing a required value is imported and counted in
+        `incomplete_assets` rather than refused: refusing it would lose the
+        record. Attribute keys the referenced type does not declare are
+        accepted as former values, because an export carries them.
+
+        Attachments that are links are restored and counted in `links`. A
+        stored file cannot be: its bytes travel beside the document rather
+        than in it, so those are counted in `skipped_files` and named in
+        `warnings`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        "201":
+          description: Imported
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  household_id: { type: string, format: uuid }
+                  task_categories: { type: integer }
+                  asset_types: { type: integer }
+                  assets: { type: integer }
+                  meters: { type: integer }
+                  meter_readings: { type: integer }
+                  tasks: { type: integer }
+                  incomplete_assets:
+                    type: integer
+                    description: Assets imported missing a required value.
+                  warnings:
+                    type: array
+                    items: { type: string }
+        "400":
+          description: Not a readable export, or a version this instance cannot read.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin:
+    get:
+      tags: [admin]
+      summary: Instance overview
+      description: >
+        Accounts, mail and single sign-on. The household registry is under
+        `/admin/households`, and reading a household's contents needs the
+        expiring, audited grant that `/admin/households/{householdID}/open`
+        issues. Nothing on this route reads a household's data.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  stats:
+                    type: object
+                    properties:
+                      users: { type: integer }
+                      admins: { type: integer }
+                      mail_configured: { type: boolean }
+                      sso_configured: { type: boolean }
+                  version: { type: string }
+        "403":
+          description: Not an instance administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/accounts:
+    get:
+      tags: [admin]
+      summary: List every account
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AccountSummary" }
+        "403":
+          description: Not an instance administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/accounts/{userID}:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [admin]
+      summary: Grant admin, or enable and disable an account
+      description: >
+        Disabling revokes live sessions as well as barring login. Three guards
+        stop an instance locking itself out, each a 409: you cannot disable
+        your own account, remove the last administrator, or delete yourself.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                is_admin: { type: boolean }
+                disabled: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AccountSummary" }
+        "409":
+          description: The change would lock the instance out of its own admin screen.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [admin]
+      summary: Delete an account
+      description: Their households are not deleted with them.
+      responses:
+        "204": { description: Deleted }
+        "409":
+          description: Your own account, or the last administrator.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/accounts/{userID}/2fa:
+    parameters:
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [admin]
+      summary: Reset an account's two-factor authentication
+      description: >
+        For the ordinary lockout: somebody replaces a phone without moving
+        their authenticator across, and their recovery codes were in the same
+        place. Clears the authenticator secret, the recovery codes, and any
+        emailed code still live, so nothing keeps the old device working.
+
+        Passkeys are deliberately left alone: those are a way in rather than a
+        lock on one, and removing one is the account owner's to do. Sessions
+        are left alone too, because this is lockout recovery rather than a
+        response to a stolen password.
+      responses:
+        "200":
+          description: >
+            Reset. `was_enrolled` is false when the account did not have it on,
+            so the screen can say so rather than claim to have done something.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  was_enrolled: { type: boolean }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/households:
+    get:
+      tags: [admin]
+      summary: List every household
+      description: >
+        The tenant registry. It carries names, member and owner counts, and
+        nothing a household owns: the scope it runs under admits no domain
+        table, so an asset or task count here would read zero rather than fail.
+        `GET /admin/households/{householdID}` reports those from inside the
+        household.
+
+
+        It exists for the household `orphaned` marks: one whose last member is
+        gone. Every household-scoped route checks membership first, so such a
+        household has no route of its own left and is invisible to everyone
+        without this.
+
+
+        Refused to an API token, even one owned by an administrator.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/HouseholdSummary" }
+        "403":
+          description: Not an instance administrator, or an API token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/audit:
+    get:
+      tags: [admin]
+      summary: What instance administration has done
+      description: >
+        Every household opened, membership changed, and household deleted by an
+        administrator, newest first. The policy behind it admits only rows
+        written by administration itself, so this cannot reach a household's own
+        history. A household reads its own at
+        `GET /households/{householdID}/audit`.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AuditEntry" }
+        "403":
+          description: Not an instance administrator, or an API token.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/households/{householdID}:
+    parameters:
+      - name: householdID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [admin]
+      summary: One household, as counts
+      description: >
+        What the household holds, so somebody can decide whether to delete it or
+        grant it a member. Counts and membership, never rows: this reports that
+        there are 82 tasks, not what any of them is.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  household: { $ref: "#/components/schemas/Household" }
+                  impact: { $ref: "#/components/schemas/HouseholdDeleteImpact" }
+                  members:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminMember" }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin]
+      summary: Delete a household
+      description: >
+        Nothing survives: every asset, task, occurrence, meter reading,
+        attachment and invitation cascades, and the uploaded files are swept by
+        a job enqueued in the same transaction.
+
+
+        The exact name is required, as on the household's own delete route.
+        Unlike that one it does not require the household to be empty, because
+        the case it exists for is a household with nobody left in it, which no
+        owner can reach to delete.
+
+
+        Recorded in the administration audit with the household's id and name in
+        the detail rather than in `household_id`, because that column cascades
+        and the entry would otherwise be destroyed by the delete it records.
+      parameters:
+        - name: confirm_name
+          in: query
+          required: true
+          schema: { type: string }
+          description: The household's exact current name, character for character.
+      responses:
+        "204": { description: Deleted }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "409":
+          description: The name was missing or wrong. The body carries the impact.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/households/{householdID}/members:
+    parameters:
+      - name: householdID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [admin]
+      summary: Who is in a household
+      description: >
+        Separate from the household's own member list, which requires
+        membership. Reading who is in a household must not require entering it,
+        or an administrator would have to open a household just to answer "who
+        would I grant this to".
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminMember" }
+        "403":
+          description: Not an instance administrator, or an API token.
+    post:
+      tags: [admin]
+      summary: Put an account into a household
+      description: >
+        The recovery this screen exists for. Defaults to `owner`, because the
+        household this is used on usually has none left.
+
+
+        Refused when the account is already a member. Changing an existing
+        member's role is the PATCH below, which holds the owner lock: an add
+        that quietly updated a role could demote a household's only owner and
+        orphan it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id: { type: string, format: uuid }
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminMember" }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "409":
+          description: That account is already a member (`already_member`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/households/{householdID}/members/{userID}:
+    parameters:
+      - name: householdID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+      - name: userID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [admin]
+      summary: Change a member's role
+      description: >
+        The "a household keeps at least one owner" rule is not waived for an
+        administrator. A household that has lost its owners is repaired by
+        granting one, not by removing the last.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { $ref: "#/components/schemas/Role" }
+      responses:
+        "204": { description: Changed }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "409":
+          description: It would leave the household with no owner (`last_owner`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin]
+      summary: Remove a member
+      responses:
+        "204": { description: Removed }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "409":
+          description: They are the last owner (`last_owner`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /admin/households/{householdID}/open:
+    parameters:
+      - name: householdID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [admin]
+      summary: Open a household, to see what is in it
+      description: >
+        Break glass. Everything else under `/admin` reads names, counts and
+        membership; this is what makes a household's assets and tasks readable
+        through the ordinary household routes, at owner level.
+
+
+        Three things bound it. It expires after an hour. It requires a reason,
+        which is stored. And it writes an entry into the household's *own* audit
+        log, readable by its members at `GET /households/{householdID}/audit`,
+        so being looked at is something the household can see.
+
+
+        A grant does not cover everything an owner can do. Membership changes,
+        deleting the household, exporting it whole, connecting an integration,
+        and creating a calendar feed all outlive the window, so they are
+        refused with `grant_insufficient`. The feed is the sharpest of them: the
+        URL is the credential and a private feed carries completion links, so
+        one minted during the window would still read the agenda and tick
+        chores off long after the window shut.
+
+
+        The refusals key on the caller not really belonging to the household. An
+        administrator who is genuinely a member keeps everything their own role
+        gives them, grant or no grant.
+
+
+        Refused to an API token. A credential that sits in a config file for a
+        year must not carry a way into every household on the instance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason:
+                  type: string
+                  maxLength: 500
+                  description: Why. Stored, and shown to the household.
+      responses:
+        "201":
+          description: Opened
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminGrant" }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [admin]
+      summary: Close a household early
+      responses:
+        "204": { description: Closed }
+        "403":
+          description: Not an instance administrator, or an API token.
+        "404":
+          description: No grant was open.
+
+  /admin/settings/smtp:
+    put:
+      tags: [admin]
+      summary: Set the outbound mail relay
+      description: >
+        Stored encrypted with a key derived from the instance secret, the same
+        way the calendar provider credentials are. Refused when
+        `UPKEEPD_SMTP_HOST` is set, because a half-file half-database
+        configuration is the kind nobody can debug: the overview reports
+        `from_env` so the screen can show it read-only instead.
+
+        An empty password leaves the stored one alone, so the host can be
+        edited without retyping a secret the screen never shows back.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [host, from]
+              properties:
+                host: { type: string }
+                port: { type: integer, minimum: 1, maximum: 65535 }
+                username: { type: string }
+                password: { type: string }
+                from: { type: string, format: email }
+                from_name: { type: string }
+                tls: { type: string, enum: [starttls, implicit, none] }
+                insecure_skip_verify: { type: boolean }
+      responses:
+        "200":
+          description: Saved, returning the refreshed overview.
+        "400":
+          description: Rejected, or pinned by the environment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [admin]
+      summary: Remove the mail relay
+      description: Disables invitations, password resets, and confirmation.
+      responses:
+        "204": { description: Removed }
+
+  /admin/settings/access:
+    put:
+      tags: [admin]
+      summary: Set who may join this instance
+      description: >
+        Each field is refused separately when its environment variable
+        (`UPKEEPD_REGISTRATION`, `UPKEEPD_HOUSEHOLD_CREATION`) is set, so
+        pinning one in a file leaves the other editable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [registration, household_creation]
+              properties:
+                registration:
+                  type: string
+                  enum: [open, invite, closed]
+                household_creation:
+                  type: string
+                  enum: [anyone, admins]
+                  description: >
+                    anyone means anyone holding an account, which registration
+                    already gates. It is not a second way in.
+      responses:
+        "200":
+          description: Saved, returning the refreshed overview.
+          content:
+            application/json:
+              schema: { type: object }
+        "400":
+          description: Unknown mode, or the field is pinned by the environment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /admin/settings/sso:
+    put:
+      tags: [admin]
+      summary: Set the single sign-on provider
+      description: >
+        Any provider publishing a discovery document. The client secret is
+        stored encrypted; an empty one leaves the stored value alone. Refused
+        when `UPKEEPD_OIDC_ISSUER` is set.
+
+        Saving drops the cached discovery document, so a changed provider
+        applies at the next sign-in rather than the next restart.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [issuer, client_id]
+              properties:
+                issuer: { type: string, examples: ["https://accounts.google.com"] }
+                client_id: { type: string }
+                client_secret: { type: string }
+                label: { type: string }
+                allow_signup:
+                  type: boolean
+                  description: >
+                    Whether an identity with no account here may create one.
+                    False is what a private instance usually wants.
+      responses:
+        "200":
+          description: Saved, returning the refreshed overview.
+        "400":
+          description: Rejected, or pinned by the environment.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    delete:
+      tags: [admin]
+      summary: Remove the sign-on provider
+      responses:
+        "204": { description: Removed }
+
+  /admin/mail/test:
+    post:
+      tags: [admin]
+      summary: Send a test message
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to:
+                  type: string
+                  format: email
+                  description: Defaults to the caller's own address.
+      responses:
+        "200":
+          description: Sent
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sent_to: { type: string, format: email }
+        "503":
+          description: No SMTP relay is configured on this instance.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /templates:
+    get:
+      tags: [templates]
+      summary: List task templates
+      parameters:
+        - name: category
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Template" }
+
+  /tokens:
+    get:
+      tags: [tokens]
+      summary: List API tokens
+      description: Token secrets are never returned after creation.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/APIToken" }
+    post:
+      tags: [tokens]
+      summary: Create an API token
+      description: |
+        The token authenticates as its owner and uses the owner's current household access.
+        Send it as `Authorization: Bearer upk_...` without a session cookie.
+        Browser sign-in and second-factor completion routes do not accept API tokens.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, scopes]
+              properties:
+                name: { type: string, maxLength: 100 }
+                scopes:
+                  type: array
+                  minItems: 1
+                  description: >
+                    Required. write includes read. admin permits security
+                    operations and does not grant administrator status.
+                  items: { type: string, enum: [read, write, admin] }
+                expires_in_days: { type: integer, minimum: 0, maximum: 3650, description: Omit or use 0 for no expiry. }
+      responses:
+        "201":
+          description: Created. The token is shown once.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, token, notice]
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string }
+                  token: { type: string }
+                  notice: { type: string }
+
+  /tokens/{tokenID}:
+    parameters:
+      - name: tokenID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [tokens]
+      summary: Revoke an API token
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /integrations/google:
+    get:
+      tags: [integrations]
+      summary: Get Google setup guidance
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  redirect_uri: { type: string, format: uri }
+                  steps: { type: array, items: { type: string } }
+                  notes: { type: array, items: { type: string } }
+                  configured: { type: boolean }
+                  push_supported: { type: boolean }
+    put:
+      tags: [integrations]
+      summary: Configure instance Google OAuth credentials
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [client_id, client_secret]
+              properties:
+                client_id: { type: string }
+                client_secret: { type: string, writeOnly: true }
+      responses:
+        "204": { description: Configured }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: Another user manages this instance provider configuration.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/calendar-accounts:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [integrations]
+      summary: List calendar accounts
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/CalendarAccount" }
+
+  /households/{householdID}/calendar-accounts/google:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    post:
+      tags: [integrations]
+      summary: Start Google OAuth
+      description: >
+        Both surface scopes are requested every time, along with the email
+        scope that names the account. Google's consent screen has a tick box
+        per scope, so asking for both is what lets somebody grant exactly what
+        they meant to.
+
+
+        What is stored is the choice made here, narrowed by what Google
+        actually granted. Choosing tasks and granting both writes tasks;
+        choosing both and unticking Calendar writes tasks. A grant that
+        withholds the surface that was chosen is refused rather than quietly
+        swapped for the other one.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                surfaces:
+                  allOf: [{ $ref: "#/components/schemas/CalendarSurface" }]
+                  default: tasks
+      responses:
+        "200":
+          description: Authorization URL created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authorization_url: { type: string, format: uri }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /households/{householdID}/calendar-accounts/caldav:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    post:
+      tags: [integrations]
+      summary: Connect a CalDAV account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [server_url, username, password]
+              properties:
+                display_name: { type: string }
+                server_url: { type: string, format: uri }
+                username: { type: string }
+                password: { type: string, writeOnly: true }
+                allow_private:
+                  type: boolean
+                  description: Allow a server on a private network.
+      responses:
+        "201":
+          description: Connected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CalendarAccount" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /households/{householdID}/calendar-accounts/{accountID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: accountID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    patch:
+      tags: [integrations]
+      summary: Change which surfaces an account writes to
+      description: >
+        Narrowing needs no new consent, and it retires what the dropped surface
+        already wrote: the events or tasks are removed from the provider rather
+        than abandoned there with nothing left that knows where they came from.
+        A sync is queued to carry that out.
+
+
+        Widening is refused with `surface_not_granted` unless Google already
+        granted the scope, because the consent screen is the only place that
+        can be changed.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [surfaces]
+              properties:
+                surfaces: { $ref: "#/components/schemas/CalendarSurface" }
+      responses:
+        "200":
+          description: Changed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  surfaces: { $ref: "#/components/schemas/CalendarSurface" }
+        "409":
+          description: Google has not granted the scope this needs.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [integrations]
+      summary: Disconnect a calendar account
+      responses:
+        "204": { description: Disconnected }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/calendar-accounts/{accountID}/sync:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: accountID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [integrations]
+      summary: Queue an account sync
+      responses:
+        "202": { description: Sync queued }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/templates/apply:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    post:
+      tags: [templates]
+      summary: Create a task from a template
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [slug]
+              properties:
+                slug: { type: string }
+                asset_id: { type: string, format: uuid }
+                meter_id: { type: string, format: uuid }
+                interval_days: { type: integer, minimum: 1 }
+                meter_threshold: { type: number, exclusiveMinimum: 0 }
+      responses:
+        "201":
+          description: Task created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task_id: { type: string, format: uuid }
+                  title: { type: string }
+                  why: { type: string }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /households/{householdID}/schedule/preview:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    post:
+      tags: [tasks]
+      summary: The next few dates a schedule would produce
+      description: >
+        Answers "when would this actually run?" for a schedule that has not
+        been saved, so a form can show the dates rather than asking someone to
+        picture them from a recurrence rule.
+
+        It runs the same next-due calculation the scheduler runs, on the same
+        schedule the task would store, so the preview cannot drift from the
+        task. History is empty: these are the dates for a task nobody has
+        completed yet.
+
+        A usage schedule also waits on meter readings nobody has entered, so
+        its dates are the time limit only and `forecast` is true.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Schedule" }
+      responses:
+        "200":
+          description: Up to five dates, soonest first. Empty when the rule never fires.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  dates:
+                    type: array
+                    items: { type: string, format: date-time }
+                  forecast:
+                    type: boolean
+                    description: True when the dates depend on usage nobody has recorded.
+        "400":
+          description: The schedule is not valid, with the reason.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+
+  /households/{householdID}/feeds:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+    get:
+      tags: [feeds]
+      summary: List calendar feeds
+      description: Feed URLs are never returned after creation.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Feed" }
+    post:
+      tags: [feeds]
+      summary: Create a calendar feed
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                scope: { type: string, enum: [household, user, category], default: household }
+                visibility: { type: string, enum: [private, shared], default: private }
+                user_id: { type: string, format: uuid }
+                task_category_id: { type: string, format: uuid }
+                action_links: { type: boolean }
+      responses:
+        "201":
+          description: Created. The feed URL is shown once.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Feed"
+                  - type: object
+                    properties:
+                      url: { type: string, format: uri }
+                      notice: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /households/{householdID}/feeds/{feedID}:
+    parameters:
+      - $ref: "#/components/parameters/HouseholdID"
+      - name: feedID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    delete:
+      tags: [feeds]
+      summary: Revoke a calendar feed
+      responses:
+        "204": { description: Revoked }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-upkeepd_session
+      description: >
+        Set by /auth/login. Prefixed with __Host- so the browser enforces HTTPS,
+        no Domain attribute, and Path=/, which stops a sibling subdomain planting
+        or overwriting it. Over plain HTTP the name falls back to
+        upkeepd_session, since browsers reject the prefix without Secure.
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: >
+        API token created through /tokens. Every token names its scopes. One
+        stored without any predates the requirement and reads as read and
+        write, never admin.
+
+  parameters:
+    HouseholdID:
+      name: householdID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    TaskID:
+      name: taskID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    OccurrenceID:
+      name: occurrenceID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    BadRequest:
+      description: The request could not be understood
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: >
+        Not found, or not visible to this caller. The two are deliberately
+        indistinguishable.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Throttled:
+      description: Too many attempts
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: A stable identifier to branch on, rather than the prose.
+              examples: [not_found, weak_password, invalid_state, throttled]
+            message: { type: string }
+            field: { type: string }
+
+    Role:
+      type: string
+      enum: [owner, admin, member]
+
+    Passkey:
+      type: object
+      description: >
+        One registered authenticator. The credential id and public key are
+        left out: neither is a secret, but neither is any use to the screen
+        that lists them either.
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        transports:
+          type: array
+          items: { type: string }
+        synced:
+          type: boolean
+          description: >
+            Whether the credential survives losing the device. A synced
+            passkey does, a hardware key does not.
+        discoverable:
+          type: boolean
+          description: >
+            Whether it can sign in without the account being named first.
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time, nullable: true }
+
+    PublicKeyOptions:
+      type: object
+      description: >
+        WebAuthn ceremony options, passed to navigator.credentials as-is.
+        Binary members are base64url strings and the browser needs them as
+        ArrayBuffers, so a client converts them before the call.
+      properties:
+        publicKey: { type: object, additionalProperties: true }
+
+    PublicKeyAttestation:
+      type: object
+      description: >
+        A PublicKeyCredential from navigator.credentials.create, serialized by
+        the client with its binary members as base64url.
+      additionalProperties: true
+
+    PublicKeyAssertion:
+      type: object
+      description: >
+        A PublicKeyCredential from navigator.credentials.get, serialized by
+        the client with its binary members as base64url.
+      additionalProperties: true
+
+    User:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        display_name: { type: string }
+        is_admin:
+          type: boolean
+          description: >
+            An instance administrator, which is a different thing from a
+            household owner. It grants the household registry, and no access to
+            a household's contents without an expiring, audited grant.
+        email_verified: { type: boolean }
+        must_change_password:
+          type: boolean
+          description: >
+            The account holds a password it was told to replace, which is how a
+            generated bootstrap password is retired. While it is true, every
+            route except GET /me and POST /auth/password/change answers 403
+            with code password_change_required. Present on GET /me only: every
+            other User describes somebody else.
+        avatar_updated_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: >
+            When the profile picture last changed, or null when there is none.
+            A client uses it to skip requesting an avatar that does not exist,
+            and to avoid showing a cached copy of one that has been replaced.
+        created_at: { type: string, format: date-time }
+
+    Household:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        timezone: { type: string }
+        locale: { type: string }
+        unit_system: { type: string }
+        week_start: { type: integer }
+        roll_overdue_events:
+          type: boolean
+          description: >
+            When true, an open overdue chore is shown on today in Google
+            Calendar, CalDAV and calendar feeds, until it is completed,
+            skipped or snoozed. Its real due date does not change.
+
+    HouseholdSummary:
+      type: object
+      description: >
+        One household as instance administration sees it. Names, counts and
+        nothing the household owns.
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        timezone: { type: string }
+        members: { type: integer }
+        owners: { type: integer }
+        created_at: { type: string, format: date-time }
+        orphaned:
+          type: boolean
+          description: >
+            No members at all. Every household-scoped route checks membership
+            first, so such a household has no route of its own left: it cannot
+            be opened, renamed or deleted by anybody except through the
+            administration routes.
+
+    AdminMember:
+      type: object
+      description: One member of a household, as administration sees them.
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        joined_at: { type: string, format: date-time }
+
+    AdminGrant:
+      type: object
+      description: >
+        An administrator's temporary access to one household's data. It expires
+        on its own; closing it early is a DELETE on the same route.
+      properties:
+        household_id: { type: string, format: uuid }
+        reason: { type: string }
+        granted_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    AuditEntry:
+      type: object
+      description: >
+        One recorded action. The same shape serves the administration log and a
+        household's own, which is how a member sees that an administrator opened
+        their household and what reason was given.
+      properties:
+        household_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            Null on an entry that outlives its household, which is what the
+            record of a deletion has to do: the column cascades, so a delete
+            would otherwise destroy its own audit entry. The id and name are in
+            `detail` on that one.
+        actor_name: { type: string }
+        action:
+          type: string
+          description: >
+            A stable identifier to branch on, such as `admin.household.open` or
+            `admin.member.add`.
+        subject: { type: string }
+        subject_id: { type: string, format: uuid, nullable: true }
+        by_instance_admin:
+          type: boolean
+          description: >
+            Set by the administration service alone. It is what the instance-wide
+            audit policy keys on, rather than a prefix of `action`, so a
+            household-scoped writer cannot put a row into that view.
+        detail: { type: object, additionalProperties: true }
+        occurred_at: { type: string, format: date-time }
+
+    HouseholdDeleteImpact:
+      type: object
+      description: >
+        What deleting a household destroys. Every count is permanent: unlike an
+        asset delete, where children and tasks survive unlinked, nothing here is
+        kept.
+      properties:
+        assets: { type: integer }
+        tasks: { type: integer }
+        readings: { type: integer }
+        attachments: { type: integer }
+        members:
+          type: integer
+          description: >
+            Includes the caller, so a household that is yours alone reports 1.
+            Anything higher refuses the delete.
+
+    TaskCategory:
+      type: object
+      description: >
+        What area of work a task belongs to. Groups tasks in the agenda and
+        scopes a calendar feed. It does not apply to assets.
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        icon: { type: string }
+        color: { type: string }
+        sort_order: { type: integer }
+        seeded_slug:
+          type: string
+          description: >
+            Set on the defaults. An upgrade adding new defaults matches on this,
+            so a renamed category is not duplicated.
+
+    Asset:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        notes: { type: string, nullable: true }
+        asset_type_id:
+          type: string
+          format: uuid
+          description: >
+            The asset type whose fields shape `attributes`. Required: every
+            asset has one, and a household always keeps a General type.
+        parent_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: >
+            The asset this one sits inside. A home contains an HVAC system
+            which contains a filter. Refused if it would make a cycle.
+        attributes:
+          type: object
+          additionalProperties: true
+          description: >
+            Values for the fields the type declares, keyed by field key. A
+            value whose field the type no longer declares is kept as a former
+            value rather than deleted. At most 100 values in total, former
+            ones included.
+        needs_details:
+          type: boolean
+          description: >
+            Derived on read: a required value is missing, or an active value no
+            longer fits its field. Always false for an archived asset, because
+            archiving is exempt from the required check.
+        archived: { type: boolean }
+        archived_at: { type: string, format: date-time, nullable: true }
+
+    AssetWrite:
+      type: object
+      required: [name, asset_type_id]
+      description: >
+        Replaces the asset rather than merging into it, so an omitted field is
+        cleared. The form always sends the whole record.
+
+        Attribute keys are validated as a delta. A key the type declares must
+        hold a value of its data type. A key it does not declare passes only
+        when it is already stored with the same value, which is what keeps
+        former values editable without letting a client invent new ones.
+
+        Required fields are enforced, except when the write archives the asset
+        or the asset is already archived.
+      properties:
+        name: { type: string }
+        notes: { type: string, nullable: true }
+        asset_type_id: { type: string, format: uuid }
+        parent_id: { type: string, format: uuid, nullable: true }
+        attributes: { type: object, additionalProperties: true }
+        archived: { type: boolean }
+
+    AssetDeleteImpact:
+      type: object
+      description: >
+        What a permanent delete would change. Children and tasks survive
+        unlinked; meters, readings, and attachments do not.
+      properties:
+        children: { type: integer }
+        tasks: { type: integer }
+        meters: { type: integer }
+        readings: { type: integer }
+        attachments: { type: integer }
+
+    AssetTypeField:
+      type: object
+      required: [key, label, type]
+      properties:
+        key:
+          type: string
+          pattern: "^[a-z][a-z0-9_]{0,39}$"
+          description: >
+            What the value is filed under in an asset's attributes. Stable
+            across renames, so changing the label orphans nothing.
+        label: { type: string, maxLength: 60 }
+        type:
+          type: string
+          enum: [text, number, date, url, boolean, select, note, address]
+          description: >
+            `address` is text the client can look up: it renders the value with
+            public search links to Zillow and Google Maps, built from the
+            address itself. There is no API behind it.
+        options:
+          type: array
+          items: { type: string }
+          description: Required for `select`, ignored otherwise.
+        required: { type: boolean }
+        hint: { type: string, maxLength: 200 }
+
+    AssetType:
+      type: object
+      description: >
+        What an asset is, and the fields its assets carry. Catalog types stay
+        editable. A type still holding assets cannot be deleted.
+      required:
+        - id
+        - name
+        - fields
+        - catalog_slug
+        - catalog_revision
+        - catalog_update_available
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        fields:
+          type: array
+          items: { $ref: "#/components/schemas/AssetTypeField" }
+        catalog_slug: { type: string, nullable: true }
+        catalog_revision: { type: integer, nullable: true }
+        catalog_update_available: { type: boolean }
+
+    AssetTypeCatalogEntry:
+      type: object
+      required:
+        - slug
+        - revision
+        - family
+        - name
+        - fields
+        - installed_asset_type_id
+        - installed_revision
+      properties:
+        slug: { type: string }
+        revision: { type: integer, minimum: 1 }
+        family: { type: string }
+        name: { type: string }
+        fields:
+          type: array
+          items: { $ref: "#/components/schemas/AssetTypeField" }
+        installed_asset_type_id:
+          type: string
+          format: uuid
+          nullable: true
+        installed_revision: { type: integer, nullable: true }
+
+    AssetTypeCatalogFieldChange:
+      type: object
+      required: [kind, key]
+      properties:
+        kind:
+          type: string
+          enum: [added, changed, removed]
+        key: { type: string }
+        before: { $ref: "#/components/schemas/AssetTypeField" }
+        after: { $ref: "#/components/schemas/AssetTypeField" }
+
+    AssetTypeCatalogUpdatePreview:
+      type: object
+      required:
+        - available
+        - installed_revision
+        - target_revision
+        - changes
+        - affected_asset_count
+        - former_value_count
+        - invalid_value_count
+        - counts_capped
+      properties:
+        available: { type: boolean }
+        installed_revision: { type: integer, nullable: true }
+        target_revision: { type: integer, nullable: true }
+        changes:
+          type: array
+          items: { $ref: "#/components/schemas/AssetTypeCatalogFieldChange" }
+        affected_asset_count: { type: integer }
+        former_value_count: { type: integer }
+        invalid_value_count: { type: integer }
+        counts_capped: { type: boolean }
+
+    Attachment:
+      type: object
+      description: >
+        A photo or document on one asset or one task, never both.
+
+        Either stored bytes or a link to somewhere else, never both. A stored
+        file lives on the server's data volume with only its metadata in the
+        database. A link has no bytes, so it uses none of the household's
+        quota, the file columns below are null, and the download route refuses
+        it. `is_link` says which one this is.
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid, nullable: true }
+        task_id: { type: string, format: uuid, nullable: true }
+        is_link: { type: boolean }
+        filename: { type: string, nullable: true }
+        content_type: { type: string, nullable: true }
+        byte_size: { type: integer, format: int64, nullable: true }
+        checksum:
+          type: string
+          nullable: true
+          description: Hex SHA-256 of the stored bytes.
+        link_url: { type: string, nullable: true }
+        title:
+          type: string
+          nullable: true
+          description: >
+            What to call it in a list. Null falls back to the filename, which
+            is whatever the camera named it.
+        note: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    AccountSummary:
+      type: object
+      description: >
+        One row of the instance account list. Carries no household data: the
+        scope it is read under admits accounts and membership, and no domain
+        table.
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        display_name: { type: string }
+        is_admin: { type: boolean }
+        configured_admin:
+          type: boolean
+          description: >
+            The account named by UPKEEPD_ADMIN_EMAIL. Demoting, disabling or
+            deleting it is refused with configured_admin; change the setting
+            to retire it.
+        disabled: { type: boolean }
+        email_verified: { type: boolean }
+        household_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time, nullable: true }
+
+    Invite:
+      type: object
+      properties:
+        id:
+          type: string
+          description: >
+            An opaque handle for revoking the invitation. Not the token that
+            was emailed, which is never readable again.
+        email: { type: string, format: email }
+        role: { $ref: "#/components/schemas/Role" }
+        expires_at: { type: string, format: date-time }
+        created_at: { type: string, format: date-time }
+
+    Meter:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        name: { type: string }
+        unit: { type: string }
+        cumulative: { type: boolean }
+
+    Task:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        notes: { type: string, nullable: true }
+        task_category_id: { type: string, format: uuid, nullable: true }
+        asset_id: { type: string, format: uuid, nullable: true }
+        assigned_to: { type: string, format: uuid, nullable: true }
+        current_revision_id: { type: string, format: uuid, nullable: true }
+        snooze_default_days:
+          type: integer
+          nullable: true
+          minimum: 1
+          maximum: 365
+          description: >
+            How far a snooze with no argument moves this chore. Bin day is a
+            day; a filter is a month. Null falls back to one day.
+        archived_at: { type: string, format: date-time, nullable: true }
+
+    Schedule:
+      type: object
+      required: [kind]
+      description: >
+        How often a task comes round. The kind decides which other fields apply.
+      properties:
+        kind:
+          type: string
+          enum: [one_time, unscheduled, fixed, after_completion, meter]
+          description: |
+            - `one_time`: happens once, then done. Needs `due_on`.
+            - `unscheduled`: a backlog item with no due date.
+            - `fixed`: an RFC 5545 rule. Needs `rrule`. Missing one does not
+              move the next.
+            - `after_completion`: next due N days after the work was actually
+              done. Needs `interval_days`. `due_on` sets the first due date.
+              No RRULE can express this pattern.
+            - `meter`: a threshold on a usage counter, optionally with a time
+              limit. Needs `meter_conditions`.
+        timezone:
+          type: string
+          description: Defaults to the household's zone.
+        all_day:
+          type: boolean
+          description: Defaults to false. Set true when the date has no time.
+        local_time:
+          type: string
+          pattern: "^[0-2][0-9]:[0-5][0-9]$"
+          description: Wall-clock time of day. Required unless all_day.
+        rrule: { type: string, examples: ["FREQ=WEEKLY;BYDAY=TU"] }
+        due_on:
+          type: string
+          format: date
+          description: Required for one_time. Optional first date for after_completion.
+        interval_days: { type: integer, minimum: 1 }
+        window_days:
+          type: integer
+          minimum: 0
+          description: >
+            Widens a due instant into a range, for "sometime in October". Nothing
+            inside the window counts as overdue.
+        shift:
+          type: string
+          enum: [none, next_business_day, previous_business_day]
+        season_start:
+          type: string
+          pattern: "^[0-1][0-9]-[0-3][0-9]$"
+          description: >
+            MM-DD. With season_end, bounds the active part of the year. A range
+            that wraps the new year is read as start to December, then January
+            to end.
+        season_end:
+          type: string
+          pattern: "^[0-1][0-9]-[0-3][0-9]$"
+        meter_conditions:
+          type: array
+          description: Each meter must belong to the task's asset.
+          items:
+            type: object
+            required: [meter_id, threshold]
+            properties:
+              meter_id: { type: string, format: uuid }
+              threshold: { type: number }
+        meter_interval_days:
+          type: integer
+          description: >
+            A time limit beside the thresholds, for "5000 km or 180 days,
+            whichever comes first".
+
+    Occurrence:
+      type: object
+      description: >
+        One scheduled instance of a task. Fixed schedules are projected across a
+        180 day window; completion-based and meter schedules materialize only
+        their next occurrence, because later dates depend on when the current one
+        is actually done.
+      properties:
+        id: { type: string, format: uuid }
+        task_id: { type: string, format: uuid }
+        schedule_revision_id: { type: string, format: uuid }
+        due_at: { type: string, format: date-time }
+        due_local: { type: string }
+        due_timezone: { type: string }
+        all_day: { type: boolean }
+        window_end_at: { type: string, format: date-time, nullable: true }
+        snoozed_until: { type: string, format: date-time, nullable: true }
+        terminal_reason: { type: string, nullable: true }
+        state:
+          type: string
+          enum: [planned, open, snoozed, completed, skipped, cancelled, superseded]
+          description: |
+            There is no `overdue` state. Overdue is derived from the due date and
+            the clock, so a stored flag could never drift out of agreement with
+            the timestamp beside it.
+
+            `cancelled` and `superseded` are final. A task that comes back gets a
+            fresh occurrence, because an old completion token still points at the
+            retired one.
+
+    APIToken:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        prefix: { type: string, readOnly: true }
+        scopes: { type: array, items: { type: string, enum: [read, write, admin] } }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    Feed:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        scope: { type: string, enum: [household, user, category] }
+        visibility: { type: string, enum: [private, shared] }
+        action_links: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_read_at: { type: string, format: date-time }
+
+    ProviderLimits:
+      type: object
+      properties:
+        provider: { type: string }
+        two_way: { type: boolean }
+        completion_via: { type: string }
+        caveats: { type: array, items: { type: string } }
+
+    CalendarSurface:
+      type: string
+      enum: [events, tasks, both]
+      description: >
+        Which of a provider's two surfaces a chore is written to. They are not
+        interchangeable. A task carries a real tick box, which Calendar has
+        none of, and ticking it completes the chore without following a link.
+        An event is the only one that can carry a time of day: the Tasks API
+        discards the time portion of `due` and will not read it back, so a task
+        written through it is date-only and "07:00" becomes "sometime Tuesday".
+        Writing both means every chore appears twice. Tasks is the default.
+
+
+        On Google this is the user's own choice, capped by the scopes granted.
+        CalDAV decides from what the server advertises, because a server that
+        cannot hold a VTODO gives the user nothing to choose between.
+
+    CalendarAccount:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        provider: { type: string, enum: [google, caldav] }
+        display_name: { type: string }
+        connected: { type: boolean }
+        created_at: { type: string, format: date-time }
+        needs_reconnect_because: { type: string }
+        limits: { $ref: "#/components/schemas/ProviderLimits" }
+        surfaces: { $ref: "#/components/schemas/CalendarSurface" }
+        surfaces_permitted:
+          allOf: [{ $ref: "#/components/schemas/CalendarSurface" }]
+          description: >
+            What Google granted, which bounds what `surfaces` may become.
+            Widening past it needs the consent screen rather than the API.
+
+    Template:
+      type: object
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        category: { type: string }
+        why: { type: string }
+        kind: { type: string, enum: [one_time, unscheduled, fixed, after_completion, meter] }
+        interval_days: { type: integer }
+        rrule: { type: string }
+        meter_threshold: { type: number }
+        meter_unit: { type: string }
+        needs_asset: { type: boolean }
+        season_start: { type: string }
+        season_end: { type: string }
+        local_time: { type: string }
+
+security:
+  - session: []
+  - bearerToken: []

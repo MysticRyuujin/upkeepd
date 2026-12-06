@@ -1,0 +1,54 @@
+version: 2
+updates:
+  # Grouped, because a pull request per action is noise nobody reads, and the
+  # action versions here move together anyway.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      go-minor:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: monthly
+    groups:
+      web-minor:
+        update-types: [minor, patch]
+    ignore:
+      # typescript-eslint supports TypeScript below 6.1. Lift this when it
+      # supports 7.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      images:
+        patterns: ["*"]
+    ignore:
+      # A new Postgres major cannot read an existing data directory, and CI
+      # passes anyway because it starts empty. Upgrade by hand with the steps
+      # in docs/OPERATIONS.md, "Upgrading PostgreSQL".
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]

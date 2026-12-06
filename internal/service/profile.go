@@ -1,0 +1,308 @@
+package service
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/MysticRyuujin/upkeepd/internal/notify"
+	"github.com/MysticRyuujin/upkeepd/internal/store"
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
+)
+
+// maxAvatarBytes bounds a profile picture. Generous for a photo, small enough
+// that the data volume cannot be filled one account at a time.
+const maxAvatarBytes = 2 << 20
+
+var avatarTypes = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/webp": ".webp",
+	"image/gif":  ".gif",
+}
+
+// Profiles owns a user's own account: their name, their address, their
+// picture. Distinct from Admin, which is about other people's accounts.
+type Profiles struct {
+	db   *store.Pool
+	root string
+	// client fetches a picture from an identity provider. The SSRF guard is
+	// not optional here: a provider that lets its users edit their own profile
+	// lets them put an internal URL in the picture claim, and a plain client
+	// would follow it, and any redirect from it, from inside the network.
+	client *notify.SafeClient
+}
+
+// NewProfiles builds the service, rooted where avatars are written.
+func NewProfiles(db *store.Pool, dir string) (*Profiles, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("avatar directory %s: %w", dir, err)
+	}
+	return &Profiles{
+		db:     db,
+		root:   dir,
+		client: notify.NewSafeClient(10*time.Second, false),
+	}, nil
+}
+
+var (
+	ErrAvatarTooLarge = errors.New("that image is too large")
+	ErrAvatarType     = errors.New("that image type is not accepted")
+	ErrEmailUnchanged = errors.New("that is already your email address")
+)
+
+// UpdateName renames the account.
+func (p *Profiles) UpdateName(ctx context.Context, userID uuid.UUID, displayName string) (dbgen.User, error) {
+	name, err := requiredText(displayName, "display name", 200)
+	if err != nil {
+		return dbgen.User{}, err
+	}
+
+	var out dbgen.User
+	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		var err error
+		out, err = dbgen.New(tx).UpdateProfile(ctx, dbgen.UpdateProfileParams{
+			ID: userID, DisplayName: name,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	})
+	return out, err
+}
+
+// UpdateEmail changes the address on the account.
+//
+// The new address starts unverified, whatever the old one was: an address
+// nobody has proved reachable is exactly what verification is for, and
+// carrying the old flag across would let a typo silently become "verified".
+func (p *Profiles) UpdateEmail(ctx context.Context, userID uuid.UUID, email string) (dbgen.User, error) {
+	email, err := NormalizeEmail(email)
+	if err != nil {
+		return dbgen.User{}, err
+	}
+
+	var out dbgen.User
+	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		current, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(current.Email), email) {
+			return ErrEmailUnchanged
+		}
+
+		out, err = q.UpdateEmail(ctx, dbgen.UpdateEmailParams{ID: userID, Email: email})
+		if isUniqueViolation(err) {
+			return ErrEmailTaken
+		}
+		if err != nil {
+			return err
+		}
+		// Retire every link already in flight to the old mailbox. A
+		// confirmation link proves nothing about this address, and a password
+		// reset sent to an address the account no longer uses should not still
+		// open it.
+		for _, purpose := range []dbgen.TokenPurpose{
+			dbgen.TokenPurposeEmailVerify, dbgen.TokenPurposePasswordReset,
+		} {
+			if _, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{
+				UserID: &userID, Purpose: purpose,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// SetAvatar stores a profile picture.
+func (p *Profiles) SetAvatar(
+	ctx context.Context, userID uuid.UUID, contentType string, body io.Reader,
+) error {
+	ext, ok := avatarTypes[strings.ToLower(strings.TrimSpace(contentType))]
+	if !ok {
+		return fmt.Errorf("%w: %s. Accepted: JPEG, PNG, WebP, GIF", ErrAvatarType, contentType)
+	}
+
+	// The name carries a content hash, so replacing a picture writes a new
+	// path and a cached copy of the old one is never mistaken for the new.
+	buffered, sum, err := p.readCapped(body)
+	if err != nil {
+		return err
+	}
+	name := userID.String() + "-" + sum[:16] + ext
+	full := filepath.Join(p.root, name)
+
+	if err := os.WriteFile(full, buffered, 0o600); err != nil {
+		return fmt.Errorf("write avatar: %w", err)
+	}
+
+	var previous *string
+	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		current, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		previous = current.AvatarPath
+		return q.SetAvatar(ctx, dbgen.SetAvatarParams{
+			ID: userID, AvatarPath: &name, AvatarContentType: &contentType,
+		})
+	})
+	if err != nil {
+		_ = os.Remove(full)
+		return err
+	}
+
+	// The row is what makes a file real, so the old one is only removed once
+	// the new one is committed.
+	if previous != nil && *previous != name {
+		_ = os.Remove(p.pathFor(*previous))
+	}
+	return nil
+}
+
+func (p *Profiles) readCapped(body io.Reader) ([]byte, string, error) {
+	// One byte past the limit is enough to know the file is over it.
+	buffered, err := io.ReadAll(io.LimitReader(body, maxAvatarBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read avatar: %w", err)
+	}
+	if len(buffered) > maxAvatarBytes {
+		return nil, "", fmt.Errorf("%w: the limit is 2 MB", ErrAvatarTooLarge)
+	}
+	if len(buffered) == 0 {
+		return nil, "", badInput("the image is empty")
+	}
+	sum := sha256.Sum256(buffered)
+	return buffered, hex.EncodeToString(sum[:]), nil
+}
+
+// OpenAvatar returns the stored picture.
+func (p *Profiles) OpenAvatar(ctx context.Context, userID uuid.UUID) (io.ReadSeekCloser, string, error) {
+	var user dbgen.User
+	if err := p.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		var err error
+		user, err = dbgen.New(tx).GetUserByID(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}); err != nil {
+		return nil, "", err
+	}
+	if user.AvatarPath == nil || user.AvatarContentType == nil {
+		return nil, "", ErrNotFound
+	}
+
+	f, err := os.Open(p.pathFor(*user.AvatarPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return f, *user.AvatarContentType, nil
+}
+
+// ClearAvatar removes the picture.
+func (p *Profiles) ClearAvatar(ctx context.Context, userID uuid.UUID) error {
+	var previous *string
+	err := p.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		// Read before writing. The update cannot report the path it cleared,
+		// because RETURNING yields the post-update row and its avatar_path is
+		// the null just written.
+		current, err := q.GetUserByID(ctx, userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		previous = current.AvatarPath
+
+		n, err := q.ClearAvatar(ctx, userID)
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	// The row is gone, so the file is already unreachable. Removing it after
+	// the commit means a failure leaves a stray byte, not a broken reference.
+	if previous != nil {
+		_ = os.Remove(p.pathFor(*previous))
+	}
+	return nil
+}
+
+// ImportAvatarFromURL fetches a picture an identity provider supplied.
+//
+// The URL arrives inside a verified ID token, but "verified" only means the
+// provider signed it: on a provider where users edit their own profile, the
+// picture claim is user-controlled. So the fetch goes through the SSRF guard,
+// which refuses private destinations and re-checks every redirect rather than
+// trusting the first hop.
+//
+// Fetched once here rather than linked from the page: linking would leak every
+// viewer's address to the provider and be blocked by the content security
+// policy anyway. A failure is not worth surfacing, because the sign-in itself
+// succeeded and an avatar is decoration.
+func (p *Profiles) ImportAvatarFromURL(ctx context.Context, userID uuid.UUID, pictureURL string) error {
+	if pictureURL == "" || !strings.HasPrefix(pictureURL, "https://") {
+		return nil
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, pictureURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("provider returned %s for the profile picture", resp.Status)
+	}
+	contentType := resp.Header.Get("Content-Type")
+	if i := strings.IndexByte(contentType, ';'); i >= 0 {
+		contentType = strings.TrimSpace(contentType[:i])
+	}
+	return p.SetAvatar(ctx, userID, contentType, resp.Body)
+}
+
+// pathFor resolves a stored name under the root, refusing anything that
+// escapes it. Names are generated here, never supplied, but a corrupted row
+// must not be able to read an arbitrary file.
+func (p *Profiles) pathFor(name string) string {
+	clean := filepath.Clean(filepath.Join(p.root, filepath.Base(name)))
+	if !strings.HasPrefix(clean, filepath.Clean(p.root)+string(os.PathSeparator)) {
+		return filepath.Join(p.root, "refused")
+	}
+	return clean
+}

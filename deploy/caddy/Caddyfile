@@ -1,0 +1,55 @@
+# Caddy in front of Upkeepd. Caddy obtains and renews TLS automatically.
+#
+# Set UPKEEPD_TRUSTED_PROXIES to the network Caddy reaches Upkeepd from, so
+# the real client address is used for rate limiting and the audit log. With
+# the bundled compose stack that is the Docker bridge network.
+
+upkeep.example.com {
+	reverse_proxy upkeepd:8080
+
+	# Upkeepd sets its own security headers. HSTS belongs here, because only
+	# the TLS terminator knows the certificate is real.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+}
+
+# Serving under a sub-path instead: set UPKEEPD_BASE_URL to the full external
+# URL including the path, for example https://home.example.com/upkeep
+#
+# home.example.com {
+# 	handle /upkeep/* {
+# 		reverse_proxy upkeepd:8080
+# 	}
+# }
+
+# Reachable from inside and outside the same network.
+#
+# Use one hostname with split-horizon DNS: the internal resolver answers with
+# the LAN address, the public one with the WAN address. Both match
+# UPKEEPD_BASE_URL, so one certificate and one set of callback URLs cover both.
+#
+# Adding a second hostname instead does not work as well: with an https base
+# URL the session cookie is Secure, and a browser will not send it over plain
+# http, so signing in on the internal address silently does nothing.
+#
+# upkeepd.example.com {
+# 	reverse_proxy upkeepd:8080
+# 	header {
+# 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+# 	}
+# }
+#
+# With:
+#   UPKEEPD_BASE_URL=https://upkeepd.example.com
+#   UPKEEPD_TRUSTED_PROXIES=172.16.0.0/12   # the network Caddy reaches it from
+#
+# A DNS-01 certificate lets this work with no inbound port open at all, which
+# is what a LAN-only instance wants:
+#
+# upkeepd.example.com {
+# 	tls {
+# 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+# 	}
+# 	reverse_proxy upkeepd:8080
+# }

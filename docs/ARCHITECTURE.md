@@ -1,0 +1,141 @@
+# Architecture
+
+Upkeepd is a Go service with an embedded React frontend and a PostgreSQL database.
+The same binary serves HTTP, runs background workers, initializes the schema, or runs the stdio MCP bridge.
+Schema changes are numbered goose migrations. An applied migration is never edited.
+
+## Code boundaries
+
+| Path | Responsibility |
+| --- | --- |
+| `cmd/upkeepd` | `serve`, `migrate`, `version`, `healthcheck`, and `mcp` commands. |
+| `internal/api` | HTTP routing, authentication, request validation, response views, and documentation routes. |
+| `internal/service` | Asset, task, account, attachment, and integration workflows. |
+| `internal/domain` | Recurrence, occurrence transitions, and clock abstractions. |
+| `internal/store` | Transactions, tenant scope, schema checks, and migrations. |
+| `internal/store/queries` | SQL input for sqlc. |
+| `internal/store/dbgen` | Generated query code. |
+| `internal/jobs` | PostgreSQL queue, reminders, sync, and attachment cleanup. |
+| `internal/calendar` | Google, CalDAV, and ICS clients and formats. |
+| `internal/auth` | Passwords, sessions, API tokens, TOTP, passkeys, and OIDC primitives. |
+| `internal/config` | Environment settings, the instance secret, and the startup administrator. |
+| `internal/mail` | SMTP delivery and templates for account, invitation, and reminder email. |
+| `internal/notify` | Email, web push, ntfy, Gotify, and webhook reminders, behind an SSRF guard. |
+| `internal/mcpbridge` | MCP tools that call the public HTTP API with a user token. |
+| `internal/web` | Embedded frontend files and static serving. |
+| `web` | React application and separate Swagger UI entry point. |
+| `api` | Embedded OpenAPI contract. |
+| `docs` | Maintained guides, including the embedded API and LLM guides. |
+
+## Assets and sharing
+
+A household is a sharing boundary. Every household-owned record carries its household ID.
+Buildings, rooms, vehicles, appliances, and components are assets, not separate households by default.
+Assets form a parent tree within a household.
+
+Every asset has one flat asset type. A type defines typed attribute fields and required values.
+New households receive broad default types. An optional catalog supplies more specific types.
+Installing a catalog entry copies its definition into a household. The installed type remains editable.
+Catalog updates require an explicit action. They update definitions without replacing stored asset values.
+There is no type inheritance or asset subtype field.
+
+An asset's former attribute values remain stored when its type no longer defines those keys.
+`needs_details` is derived from missing or invalid active fields.
+Archiving permits incomplete details. Normal active writes enforce required fields.
+Task categories classify work. They have no role in asset field definitions.
+
+## Tasks and time
+
+A task owns schedule revisions. A revision describes one of five schedule kinds:
+
+| Kind | Rule |
+| --- | --- |
+| `unscheduled` | No dated occurrence. |
+| `one_time` | One due date. |
+| `fixed` | Calendar recurrence expressed as an RRULE. |
+| `after_completion` | An interval from actual completion. |
+| `meter` | Usage thresholds, optionally with a time limit. |
+
+Occurrences are materialized schedule results. Completions record work and its actual time.
+Fixed schedules project into a finite window. Other schedules generally know only their next occurrence.
+Schedule replacement creates a revision and supersedes unresolved occurrences from the old revision.
+Snooze changes reminder timing. It does not change the recurrence rule.
+Overdue state is derived from due time, completion state, snooze, and any due window.
+
+Instants use PostgreSQL `timestamptz`. Local wall time and an IANA zone are stored beside occurrences.
+Recurrence uses the schedule's zone, not the browser or request's location.
+See [known issues](KNOWN_ISSUES.md) for current projection and concurrent-update limits.
+
+## Authentication and isolation
+
+Browser sessions use HTTP-only cookies and origin checks for state changes.
+Users can authenticate with passwords, second factors, passkeys, or configured OIDC.
+Automation uses API tokens. The server stores hashes and checks the current user on each authenticated request.
+Tokens use their owner's household access. Existing optional scopes can further restrict their operations.
+Token-authenticated requests bypass browser origin checks after authentication succeeds.
+
+Household handlers check membership before opening a scoped transaction.
+Composite foreign keys block references between households.
+PostgreSQL row-level security uses transaction-local settings and forced policies.
+User, token lookup, maintenance, and instance admin modes admit specific global lookups.
+Readiness rejects unsafe database roles or missing isolation enforcement.
+
+## Instance administration
+
+Instance administration is a different thing from a household role.
+An owner runs one household. An administrator runs the server.
+
+Administration always sees the household registry: every household, its member
+count, and who is in each one. It reads no domain table, because the scope it
+runs under admits none. The registry exists for a household whose last member is
+gone. Every household-scoped policy keys on membership, so such a household has
+no route of its own left, and nothing else can list it, grant it a member, or
+delete it.
+
+Reading a household's contents is a separate act with three bounds. It expires
+after an hour. It requires a stated reason. It writes an entry into that
+household's own audit log, which the household's members can read.
+
+A grant does not cover what would outlive it. Membership changes, deleting a
+household, exporting one whole, connecting an integration, and creating a
+calendar feed all need somebody who is really in the household. The feed is the
+sharpest: the URL is the credential and a private feed carries completion links,
+so one minted during the window would outlast it entirely.
+
+Those refusals key on real membership, so an administrator who genuinely belongs
+to the household keeps their own role whether or not they also hold a grant.
+
+Both the grant and the routes that issue one refuse API tokens, so a credential
+in a configuration file cannot carry access to every household on the instance.
+
+The audit log records what administration did. Its instance-wide view keys on a
+column that only the administration service sets, not on a prefix of the action
+name, so a household-scoped writer cannot put a row into it.
+
+## Background work and integrations
+
+Workers use PostgreSQL jobs, leases, fencing tokens, retries, and `SKIP LOCKED` claims.
+`LISTEN` wakes workers. Polling provides a fallback when notifications are missed.
+The queue runs in the application process. It requires no Redis service.
+
+ICS feeds publish occurrences. Private feeds can include anonymous completion links.
+Shared feeds cannot include those write capabilities.
+A completion link's GET renders a confirmation page. POST records the action.
+Retiring an occurrence revokes its completion links and marks provider events for removal.
+
+Google Calendar and Tasks use provider credentials configured for the instance.
+CalDAV connections store the user's provider credential encrypted under the instance secret.
+Tests point the Google client at a stub server through `google.Endpoints`. See [known issues](KNOWN_ISSUES.md) for open defects.
+
+## Files and documentation
+
+PostgreSQL stores attachment and avatar metadata. The data directory stores their bytes and the instance encryption key.
+Backups require both database and files. Stop writers during the current backup workflow.
+
+Swagger UI is bundled locally and reads the embedded OpenAPI JSON endpoint.
+The API and LLM guides are embedded directly from their repository sources.
+The MCP bridge uses the same OpenAPI request schemas and public API permissions.
+It exposes selected domain operations and no arbitrary HTTP or shell tool.
+The bridge is a local stdio command, not a remotely hosted MCP endpoint.
+
+See [development](DEVELOPMENT.md), [operations](OPERATIONS.md), and [API usage](API.md) for commands and workflows.

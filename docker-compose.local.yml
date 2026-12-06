@@ -1,0 +1,91 @@
+# A local deployment for kicking the tyres.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+#
+# Differences from the production compose file, all of them deliberate for a
+# throwaway instance:
+#
+#   - Builds from this checkout instead of pulling the published image.
+#   - Prepares the bind-mount directory first, because docker creates a missing
+#     one owned by root and the app then cannot write its instance key.
+#   - Binds the volumes to ./ paths under /data so the database and the
+#     uploaded attachments are visible on the host and survive a teardown.
+#   - Adds Mailpit, so invitations, password resets, and address confirmation
+#     can be exercised without a real relay. It catches every message and
+#     shows them at http://localhost:8025 instead of delivering anything.
+#
+# NOT a production configuration. Mailpit accepts anything with no
+# authentication, and the passwords in .env.local are in the repository.
+
+services:
+  upkeepd:
+    build:
+      context: .
+      args:
+        VERSION: local
+    image: upkeepd:local
+    pull_policy: build
+    depends_on:
+      db:
+        condition: service_healthy
+      mail:
+        condition: service_started
+      data-dir:
+        condition: service_completed_successfully
+    # The image runs as distroless nonroot (65532), but the bind mount below
+    # belongs to the host user, so the container cannot write its instance key
+    # and crash-loops on first start. Running as the host user keeps the files
+    # under /data/upkeepd readable and editable outside the container, which
+    # is the point of binding them. A named volume would avoid this; then the
+    # data is only reachable through docker.
+    user: "${UPKEEPD_UID:-1000}:${UPKEEPD_GID:-1000}"
+    environment:
+      # Mailpit speaks plain SMTP with no credentials, which is why TLS is
+      # off here. On a real instance this would be starttls.
+      UPKEEPD_SMTP_HOST: mail
+      UPKEEPD_SMTP_PORT: "1025"
+      UPKEEPD_SMTP_TLS: none
+      UPKEEPD_SMTP_FROM: upkeepd@localhost
+      UPKEEPD_SMTP_FROM_NAME: Upkeepd
+      UPKEEPD_LOG_FORMAT: text
+      UPKEEPD_LOG_LEVEL: debug
+    volumes:
+      - /data/upkeepd/app:/data
+
+  db:
+    volumes:
+      - /data/upkeepd/postgres:/var/lib/postgresql
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+
+  # Makes the bind mount writable by the user upkeepd runs as, then exits.
+  #
+  # Docker creates a missing bind-mount source itself, owned by root, so the
+  # first `up` after a clean checkout or a wipe crash-loops on
+  # "create /data/instance.key: permission denied". Nothing in the stack can
+  # chown a bind mount from inside the service that uses it, so this runs
+  # first, as root, and the app waits for it to finish.
+  data-dir:
+    image: alpine:3
+    user: "0:0"
+    command:
+      - sh
+      - -c
+      - chown -R ${UPKEEPD_UID:-1000}:${UPKEEPD_GID:-1000} /data && chmod 700 /data
+    volumes:
+      - /data/upkeepd/app:/data
+
+  mail:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "8025:8025"
+    environment:
+      MP_MAX_MESSAGES: "500"
+      MP_SMTP_AUTH_ACCEPT_ANY: "true"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "true"
+
+volumes:
+  # Declared in the base file as named volumes. The bind mounts above replace
+  # them, but compose still wants the names to resolve.
+  upkeepd-data:
+  upkeepd-postgres:

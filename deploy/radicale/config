@@ -1,0 +1,25 @@
+# Radicale for the test harness.
+#
+# A real CalDAV server is the only way to know the client's requests are
+# actually well formed. A stub proves the parsing and nothing more, and CalDAV
+# clients usually go wrong on the requests.
+#
+# The image reads this at /config/config, not /etc/radicale/config, and mounting
+# it anywhere else leaves Radicale running on its defaults with no
+# authentication at all.
+
+[server]
+hosts = 0.0.0.0:5232
+
+[auth]
+type = htpasswd
+htpasswd_filename = /config/users
+htpasswd_encryption = plain
+
+# The storage location is left to the image, whose entrypoint prepares a
+# directory the unprivileged radicale user can actually write to.
+[storage]
+# The image prepares /data for the unprivileged radicale user. Leaving this to
+# Radicale's own default of /var/lib/radicale fails to start, because that path
+# is root-owned in the image.
+filesystem_folder = /data/collections

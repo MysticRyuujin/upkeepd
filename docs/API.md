@@ -1,0 +1,178 @@
+# API guide
+
+Upkeepd exposes a JSON API for assets, maintenance tasks, schedules, and completed work.
+The API uses the same household permissions as the WebUI.
+
+## Documentation
+
+- Open `/docs` on your instance for Swagger UI.
+- Download `/openapi.json` for a schema with the instance's configured path prefix.
+- The repository contract is [api/openapi.yaml](../api/openapi.yaml).
+- Read [the LLM guide](LLM_GUIDE.md) for automation workflows and MCP setup.
+- `/llms.txt` links to machine-readable documentation. `/llms-full.txt` contains the full LLM guide.
+
+All paths above include the instance's path prefix when one is configured.
+For `https://example.com/upkeep`, Swagger is at `https://example.com/upkeep/docs`.
+The API root is `https://example.com/upkeep/api/v1`.
+
+## Authentication
+
+Open Settings, then API tokens. Enter a name and choose an expiry.
+Create the token and save its secret before leaving the page.
+The server stores a hash and cannot show the secret again.
+
+Send `Authorization: Bearer <token>` on each request. Do not put tokens in URLs.
+Use HTTPS outside local development.
+Supply the token through your client's secret configuration rather than an LLM conversation.
+
+```sh
+export UPKEEPD_URL=https://upkeepd.example.com
+# Supply UPKEEPD_TOKEN from your secret store.
+curl --fail-with-body \
+  -H "Authorization: Bearer $UPKEEPD_TOKEN" \
+  "$UPKEEPD_URL/api/v1/me"
+```
+
+`GET /me` returns the caller and their household memberships, roles, timezones, and unit systems.
+Use the returned `household_id` in household paths.
+An API token does not grant access to another user's household.
+Membership changes take effect on later requests. Disabled accounts cannot use tokens.
+Revoke a token in Settings when its automation no longer needs access.
+
+| Method | API path | Purpose |
+| --- | --- | --- |
+| GET | `/tokens` | List your tokens without secrets. |
+| POST | `/tokens` | Create a token. |
+| DELETE | `/tokens/{tokenID}` | Revoke your token. |
+
+Creation accepts `name`, `scopes`, and `expires_in_days`.
+Use `0` or omit expiry for no expiry. Otherwise use an integer from 1 through 3650.
+`scopes` is required and names at least one of `read`, `write`, or `admin`.
+`write` includes reads. `admin` permits security operations but does not grant administrator status.
+A token stored with no scopes predates the requirement and reads as `read` and `write`.
+
+Token requests need no session cookie or second-factor prompt.
+Browser login and second-factor completion use their existing browser flows.
+A malformed Authorization header fails authentication even if a valid cookie is present.
+
+## Swagger UI
+
+Open `/docs`, select Authorize, and paste the token into `bearerToken` without the `Bearer` prefix.
+Expand an operation and select Try it out.
+Swagger sends requests to this instance. Writes change real data.
+The page omits session cookies and keeps the token only in memory.
+Reload the page to clear it. The page does not use an external schema validator.
+
+## Domain model
+
+| Object | Meaning |
+| --- | --- |
+| Household | A sharing boundary with members, timezone, and units. |
+| Asset | A thing or place, such as a house, car, or furnace. It can have a parent asset. |
+| Asset type | A household's field definitions for an asset. Every asset has one type. |
+| Catalog entry | An optional built-in type definition. Install it before using its household type ID. |
+| Task category | A label for work, such as Home maintenance. It does not define asset fields. |
+| Task | Work to track, optionally linked to an asset and assigned to a member. |
+| Schedule | The rule that generates a task's dated occurrences. |
+| Occurrence | One dated instance of a task. Complete, skip, or snooze this ID. |
+| Meter | An asset's measured usage, with a unit and readings. |
+
+## Common operations
+
+All paths below follow `/api/v1`.
+
+| Purpose | Method and path |
+| --- | --- |
+| Discover access | `GET /me` |
+| Read all work | `GET /agenda?days=90` |
+| See what deleting a household destroys | `GET /households/{householdID}/delete-impact` |
+| Delete a household | `DELETE /households/{householdID}?confirm_name=` |
+| Read asset fields | `GET /households/{householdID}/asset-types` |
+| Find assets | `GET /households/{householdID}/assets` |
+| Create an asset | `POST /households/{householdID}/assets` |
+| Read asset details | `GET /households/{householdID}/assets/{assetID}` |
+| Replace an asset | `PUT /households/{householdID}/assets/{assetID}` |
+| Find tasks | `GET /households/{householdID}/tasks` |
+| Create a task | `POST /households/{householdID}/tasks` |
+| Read task details | `GET /households/{householdID}/tasks/{taskID}` |
+| Edit task details | `PATCH /households/{householdID}/tasks/{taskID}` |
+| Preview a schedule | `POST /households/{householdID}/schedule/preview` |
+| Replace a schedule | `PUT /households/{householdID}/tasks/{taskID}/schedule` |
+| Record completed work | `POST /households/{householdID}/occurrences/{occurrenceID}/complete` |
+| Read a household's own record | `GET /households/{householdID}/audit` |
+
+See the OpenAPI contract for exact fields, response shapes, and the remaining endpoints.
+Task detail responses contain a stored schedule revision. They are not valid schedule write bodies without conversion.
+Asset PUT replaces writable fields. Read the asset first and preserve values you are not changing.
+Task PATCH retains omitted fields. Re-read the result to verify the intended values.
+
+## Example: create an unscheduled task
+
+Use household and asset IDs from previous responses. An asset is optional for this example.
+
+```sh
+curl --fail-with-body \
+  -H "Authorization: Bearer $UPKEEPD_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"title":"Inspect the garage door","schedule":{"kind":"unscheduled","all_day":true}}' \
+  "$UPKEEPD_URL/api/v1/households/$HOUSEHOLD_ID/tasks"
+```
+
+For recurring work, read the schedule examples in the LLM guide and preview before saving.
+
+## Errors and retries
+
+Errors use this envelope:
+
+```json
+{"error":{"code":"invalid_input","message":"A useful explanation.","field":"optional_field"}}
+```
+
+Some conflicts include extra fields such as asset deletion impact.
+
+| Status | Client action |
+| --- | --- |
+| 400 | Correct the payload. Read the error message and schema. |
+| 401 | Replace an invalid, expired, or revoked credential. |
+| 403 | Check the token scope or required authentication step. |
+| 404 | Check the ID and membership. Inaccessible household objects also return 404. |
+| 409 | Read the conflict details and current state before trying again. |
+| 429 | Respect `Retry-After` when supplied. |
+| 5xx or network error | Read current state before retrying a write with an unknown outcome. |
+
+Creation requests have no general idempotency key. A blind retry can create duplicates.
+List endpoints can cap results. Do not assume an agenda response contains every historical or future occurrence.
+The global agenda caps dated entries at 1000. A household agenda caps them at 500.
+Use task detail endpoints for focused reads. There is no general pagination cursor.
+
+## Current limits
+
+The project is alpha. Read [known issues](KNOWN_ISSUES.md) before you run unattended writes.
+
+## Instance administration
+
+Administration is a different thing from a household role. An owner runs one
+household. An administrator runs the server.
+
+| Purpose | Method and path |
+| --- | --- |
+| List every household | `GET /admin/households` |
+| Read one household's counts and members | `GET /admin/households/{householdID}` |
+| Add somebody to a household | `POST /admin/households/{householdID}/members` |
+| Delete a household | `DELETE /admin/households/{householdID}?confirm_name=` |
+| Open a household for an hour | `POST /admin/households/{householdID}/open` |
+| Close it early | `DELETE /admin/households/{householdID}/open` |
+| Read what administration did | `GET /admin/audit` |
+
+The registry reads names, counts and membership. It reaches no asset or task.
+It exists for a household whose last member is gone: every household-scoped
+route checks membership first, so such a household has no route of its own left.
+
+Reading a household's contents needs an explicit grant, which expires after an
+hour, requires a stated reason, and writes an entry into that household's own
+audit log. A grant does not cover membership changes, deletion, whole-household
+export, connecting an integration, or creating a calendar feed. Those return
+`grant_insufficient`, and they key on real membership, so an administrator who
+genuinely belongs to the household keeps their own role regardless.
+
+These routes refuse API tokens, including a token owned by an administrator.

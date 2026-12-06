@@ -1,0 +1,29 @@
+.git
+.github
+.claude
+.idea
+.vscode
+# Local settings and secrets never belong in the build context, even in a
+# stage the final image discards: the build cache keeps every layer.
+.env
+.env.*
+data
+upkeepd
+coverage.*
+web/node_modules
+web/dist
+web/coverage
+web/.vite
+web/*.tsbuildinfo
+internal/web/static/dist
+# The documentation is not in the image, with one exception: internal/api
+# imports docs as a Go package and embeds four of these files into the binary,
+# so those have to reach the build.
+docs/*
+!docs/embed.go
+!docs/API.md
+!docs/LLM_GUIDE.md
+!docs/KNOWN_ISSUES.md
+!docs/llms.txt
+deploy
+*.md

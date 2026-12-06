@@ -1,0 +1,72 @@
+/* Page chrome for the API documentation.
+ *
+ * swagger-ui-dist ships its own dark theme, keyed on a `dark-mode` class on
+ * <html>. api-docs.ts sets that class alongside the app's own `dark`, so this
+ * file only has to dress the header around it and match its ground. Overriding
+ * swagger-ui's selectors by hand was the first attempt and is not worth
+ * maintaining against a theme its authors already ship. */
+
+:root {
+  --docs-paper: #fafafa;
+  --docs-surface: #ffffff;
+  --docs-ink: #172033;
+  --docs-ink-muted: #565b62;
+  --docs-line: #e0e2e5;
+  --docs-link: #1756a9;
+}
+
+/* Values taken from swagger-ui's own dark theme, so the header does not sit on
+   a different dark from the page below it. */
+html.dark {
+  --docs-paper: #1c2022;
+  --docs-surface: #262b2e;
+  --docs-ink: #e4e6e6;
+  --docs-ink-muted: #b7bcbf;
+  --docs-line: #434b4f;
+  --docs-link: #51a8ff;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--docs-paper);
+  color: var(--docs-ink);
+  font-family: system-ui, sans-serif;
+}
+.docs-header {
+  max-width: 1400px;
+  margin: auto;
+  padding: 24px 20px 8px;
+}
+.docs-header h1 {
+  margin: 0;
+}
+.docs-header nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+.docs-header a {
+  color: var(--docs-link);
+}
+
+.docs-theme {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+.docs-theme button {
+  cursor: pointer;
+  border: 1px solid var(--docs-line);
+  background: var(--docs-surface);
+  color: var(--docs-ink-muted);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 12px;
+}
+.docs-theme button[aria-pressed="true"] {
+  color: var(--docs-ink);
+  border-color: var(--docs-ink-muted);
+}

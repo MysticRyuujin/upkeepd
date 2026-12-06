@@ -1,0 +1,707 @@
+package domain
+
+import (
+	"errors"
+	"testing"
+	"time"
+)
+
+func mustLoad(t *testing.T, name string) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		t.Fatalf("LoadLocation(%q): %v", name, err)
+	}
+	return loc
+}
+
+func mustTime(t *testing.T, layout, value string, loc *time.Location) time.Time {
+	t.Helper()
+	got, err := time.ParseInLocation(layout, value, loc)
+	if err != nil {
+		t.Fatalf("ParseInLocation(%q): %v", value, err)
+	}
+	return got
+}
+
+const nineAM = 9 * time.Hour
+
+func TestFixedWeeklyKeepsWallClockAcrossDST(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	s := Schedule{
+		Kind:      KindFixed,
+		Location:  chicago,
+		LocalTime: nineAM,
+		RRule:     "FREQ=WEEKLY;BYDAY=TU",
+	}
+
+	// US DST began 2026-03-08. A rule expanded in UTC would drift an hour
+	// across that boundary; expanded in the zone it stays at 09:00 local.
+	before := mustTime(t, "2006-01-02 15:04", "2026-03-03 09:00", chicago)
+	next, err := NextDue(s, History{}, before)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+
+	got := next.In(chicago)
+	if h, m := got.Hour(), got.Minute(); h != 9 || m != 0 {
+		t.Errorf("local time = %02d:%02d, want 09:00", h, m)
+	}
+	if got.Weekday() != time.Tuesday {
+		t.Errorf("weekday = %s, want Tuesday", got.Weekday())
+	}
+	if !got.After(before) {
+		t.Errorf("next %s is not after %s", got, before)
+	}
+	// The UTC offset must actually have changed, or this test proves nothing.
+	_, beforeOff := before.Zone()
+	_, afterOff := got.Zone()
+	if beforeOff == afterOff {
+		t.Skip("no DST transition between the two dates; test needs new anchors")
+	}
+}
+
+func TestFixedScheduleIncludesTodayBeforeLocalTime(t *testing.T) {
+	s := Schedule{
+		Kind:      KindFixed,
+		Location:  time.UTC,
+		LocalTime: nineAM,
+		RRule:     "FREQ=WEEKLY;BYDAY=TU",
+	}
+	after := time.Date(2026, time.September, 1, 8, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	want := time.Date(2026, time.September, 1, 9, 0, 0, 0, time.UTC)
+	if !next.Equal(want) {
+		t.Errorf("next = %s, want %s", next, want)
+	}
+}
+
+func TestFixedScheduleSkipsDatesOutsideSeason(t *testing.T) {
+	s := Schedule{
+		Kind:        KindFixed,
+		Location:    time.UTC,
+		LocalTime:   nineAM,
+		RRule:       "FREQ=WEEKLY;BYDAY=TU",
+		SeasonStart: "04-01",
+		SeasonEnd:   "10-31",
+	}
+	after := time.Date(2026, time.November, 3, 10, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02 15:04"); got != "2027-04-06 09:00" {
+		t.Errorf("next = %s, want the first Tuesday in the next season", got)
+	}
+}
+
+func TestSpringForwardGapShiftsForward(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	// 02:30 does not exist on 2026-03-08 in Chicago.
+	got := resolveLocal(2026, time.March, 8, 2*time.Hour+30*time.Minute, chicago)
+
+	local := got.In(chicago)
+	if local.Hour() == 2 {
+		t.Errorf("resolved to %s, but 02:30 does not exist that day", local)
+	}
+	if local.Day() != 8 {
+		t.Errorf("resolved to day %d, want to stay on the 8th", local.Day())
+	}
+	if got, want := local.Format("15:04"), "03:30"; got != want {
+		t.Errorf("gap time = %s, want %s (shifted by the gap length)", got, want)
+	}
+}
+
+func TestFallBackAmbiguousPicksFirst(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	// 01:30 happens twice on 2026-11-01 in Chicago.
+	got := resolveLocal(2026, time.November, 1, time.Hour+30*time.Minute, chicago)
+
+	local := got.In(chicago)
+	if l := local.Format("15:04"); l != "01:30" {
+		t.Fatalf("local = %s, want 01:30", l)
+	}
+	// The earlier of the two is still on daylight time, offset -0500.
+	_, offset := local.Zone()
+	if offset != -5*3600 {
+		t.Errorf("offset = %d, want -18000 (the first, DST occurrence)", offset)
+	}
+}
+
+func TestAfterCompletionAnchorsOnActualCompletion(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     chicago,
+		LocalTime:    nineAM,
+		IntervalDays: 180,
+	}
+
+	// Due on the 5th, actually done on the 20th. The next one must be 180
+	// days from the 20th, because a late oil change moves the schedule.
+	done := mustTime(t, "2006-01-02 15:04", "2026-01-20 16:45", chicago)
+	next, err := NextDue(s, History{LastCompletedAt: done}, done)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+
+	want := mustTime(t, "2006-01-02 15:04", "2026-07-19 09:00", chicago)
+	if !next.Equal(want) {
+		t.Errorf("next = %s, want %s", next.In(chicago), want)
+	}
+}
+
+func TestAfterCompletionNeverDoneIsDueNow(t *testing.T) {
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     time.UTC,
+		LocalTime:    nineAM,
+		IntervalDays: 90,
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{}, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if !next.Equal(now) {
+		t.Errorf("next = %s, want new task due now at %s", next, now)
+	}
+}
+
+func TestAfterCompletionCrossesDSTAtSameWallClock(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     chicago,
+		LocalTime:    nineAM,
+		IntervalDays: 30,
+	}
+
+	// From standard time into daylight time. 30 calendar days, not 720 hours.
+	done := mustTime(t, "2006-01-02 15:04", "2026-02-20 09:00", chicago)
+	next, err := NextDue(s, History{LastCompletedAt: done}, done)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.In(chicago).Format("15:04"); got != "09:00" {
+		t.Errorf("local time = %s, want 09:00 after crossing DST", got)
+	}
+}
+
+func TestLeapDayInterval(t *testing.T) {
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     time.UTC,
+		LocalTime:    nineAM,
+		IntervalDays: 1,
+	}
+	done := time.Date(2028, time.February, 28, 9, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{LastCompletedAt: done}, done)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02"); got != "2028-02-29" {
+		t.Errorf("next = %s, want 2028-02-29 (2028 is a leap year)", got)
+	}
+}
+
+func TestOneTimeCompletesAndStops(t *testing.T) {
+	s := Schedule{
+		Kind:      KindOneTime,
+		Location:  time.UTC,
+		LocalTime: nineAM,
+		DueOn:     time.Date(2026, time.October, 4, 0, 0, 0, 0, time.UTC),
+	}
+	now := time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{}, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02 15:04"); got != "2026-10-04 09:00" {
+		t.Errorf("next = %s, want 2026-10-04 09:00", got)
+	}
+
+	if _, err := NextDue(s, History{Completed: true}, now); !errors.Is(err, ErrNoNextDue) {
+		t.Errorf("after completion err = %v, want ErrNoNextDue", err)
+	}
+}
+
+func TestUnscheduledHasNoDueDate(t *testing.T) {
+	s := Schedule{Kind: KindUnscheduled, Location: time.UTC}
+	if _, err := NextDue(s, History{}, time.Now()); !errors.Is(err, ErrNoNextDue) {
+		t.Errorf("err = %v, want ErrNoNextDue", err)
+	}
+}
+
+func TestMeterAlreadyPastThresholdIsDueNow(t *testing.T) {
+	s := Schedule{
+		Kind:            KindMeter,
+		Location:        time.UTC,
+		LocalTime:       nineAM,
+		MeterConditions: []MeterCondition{{MeterID: "odo", Threshold: 5000}},
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	h := History{Meters: map[string]MeterState{
+		"odo": {MeterID: "odo", BaseValue: 40000, Current: 45200, RatePerDay: 50},
+	}}
+
+	next, err := NextDue(s, h, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if !next.Equal(now) {
+		t.Errorf("next = %s, want %s (threshold already crossed)", next, now)
+	}
+}
+
+func TestMeterForecastsFromUsageRate(t *testing.T) {
+	s := Schedule{
+		Kind:            KindMeter,
+		Location:        time.UTC,
+		LocalTime:       nineAM,
+		MeterConditions: []MeterCondition{{MeterID: "odo", Threshold: 5000}},
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	// 2000 km used, 3000 to go, 50 per day: 60 days out.
+	h := History{Meters: map[string]MeterState{
+		"odo": {MeterID: "odo", BaseValue: 40000, Current: 42000, RatePerDay: 50},
+	}}
+
+	next, err := NextDue(s, h, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02"); got != "2026-10-31" {
+		t.Errorf("next = %s, want 2026-10-31 (60 days out)", got)
+	}
+}
+
+func TestMeterForecastRoundsUpToThresholdDay(t *testing.T) {
+	s := Schedule{
+		Kind:            KindMeter,
+		Location:        time.UTC,
+		LocalTime:       nineAM,
+		MeterConditions: []MeterCondition{{MeterID: "odo", Threshold: 100}},
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	h := History{Meters: map[string]MeterState{
+		"odo": {MeterID: "odo", Current: 1, RatePerDay: 50},
+	}}
+
+	next, err := NextDue(s, h, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02 15:04"); got != "2026-09-03 09:00" {
+		t.Errorf("next = %s, want 2026-09-03 09:00", got)
+	}
+}
+
+func TestScheduleValidationRejectsInvalidModifiers(t *testing.T) {
+	base := Schedule{Kind: KindOneTime, Location: time.UTC, DueOn: time.Now()}
+	for name, mutate := range map[string]func(*Schedule){
+		"negative window": func(s *Schedule) { s.WindowDays = -1 },
+		// The schedule columns are 32-bit. A day count past them truncates on
+		// the way to the database and stores a schedule nobody asked for.
+		"huge window":    func(s *Schedule) { s.WindowDays = 1 << 32 },
+		"unknown shift":  func(s *Schedule) { s.Shift = "sideways" },
+		"bad local time": func(s *Schedule) { s.LocalTime = 24 * time.Hour },
+		"bad season":     func(s *Schedule) { s.SeasonStart, s.SeasonEnd = "02-30", "10-01" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := base
+			mutate(&s)
+			if err := s.Validate(); !errors.Is(err, ErrInvalidSchedule) {
+				t.Errorf("Validate error = %v, want ErrInvalidSchedule", err)
+			}
+		})
+	}
+}
+
+func TestScheduleValidationRejectsOutsizedIntervals(t *testing.T) {
+	for name, s := range map[string]Schedule{
+		"after completion": {
+			Kind: KindAfterCompletion, Location: time.UTC, IntervalDays: 1 << 32,
+		},
+		"meter": {
+			Kind:              KindMeter,
+			Location:          time.UTC,
+			MeterConditions:   []MeterCondition{{MeterID: "odo", Threshold: 1}},
+			MeterIntervalDays: 1 << 32,
+		},
+		// The revision row stores whichever interval is positive without
+		// consulting the kind, so a kind that never reads one still has to
+		// refuse a value the column cannot hold.
+		"interval on a kind that ignores it": {
+			Kind: KindFixed, Location: time.UTC, RRule: "FREQ=WEEKLY;BYDAY=TU",
+			IntervalDays: 1 << 32,
+		},
+		"meter interval on a kind that ignores it": {
+			Kind: KindOneTime, Location: time.UTC, DueOn: time.Now(),
+			MeterIntervalDays: 1 << 32,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := s.Validate(); !errors.Is(err, ErrInvalidSchedule) {
+				t.Errorf("Validate error = %v, want ErrInvalidSchedule", err)
+			}
+		})
+	}
+}
+
+func TestScheduleValidationRejectsInvalidMeterConditions(t *testing.T) {
+	for name, conditions := range map[string][]MeterCondition{
+		"missing meter":   {{Threshold: 1}},
+		"zero threshold":  {{MeterID: "odo"}},
+		"duplicate meter": {{MeterID: "odo", Threshold: 1}, {MeterID: "odo", Threshold: 2}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Schedule{Kind: KindMeter, Location: time.UTC, MeterConditions: conditions}
+			if err := s.Validate(); !errors.Is(err, ErrInvalidSchedule) {
+				t.Errorf("Validate error = %v, want ErrInvalidSchedule", err)
+			}
+		})
+	}
+}
+
+func TestMeterWithoutUsageRateDeclinesToGuess(t *testing.T) {
+	s := Schedule{
+		Kind:            KindMeter,
+		Location:        time.UTC,
+		LocalTime:       nineAM,
+		MeterConditions: []MeterCondition{{MeterID: "odo", Threshold: 5000}},
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	h := History{Meters: map[string]MeterState{
+		"odo": {MeterID: "odo", BaseValue: 40000, Current: 41000, RatePerDay: 0},
+	}}
+
+	// An invented date is worse than none: it would show a confident forecast
+	// built on no evidence.
+	if _, err := NextDue(s, h, now); !errors.Is(err, ErrNoNextDue) {
+		t.Errorf("err = %v, want ErrNoNextDue with no usage history", err)
+	}
+}
+
+func TestNewMeterScheduleUsesItsTimeLimit(t *testing.T) {
+	s := Schedule{
+		Kind:              KindMeter,
+		Location:          time.UTC,
+		LocalTime:         nineAM,
+		MeterConditions:   []MeterCondition{{MeterID: "odo", Threshold: 5000}},
+		MeterIntervalDays: 180,
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{}, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02"); got != "2027-02-28" {
+		t.Errorf("next = %s, want 2027-02-28", got)
+	}
+}
+
+func TestMeterTakesWhicheverComesFirst(t *testing.T) {
+	s := Schedule{
+		Kind:              KindMeter,
+		Location:          time.UTC,
+		LocalTime:         nineAM,
+		MeterConditions:   []MeterCondition{{MeterID: "odo", Threshold: 5000}},
+		MeterIntervalDays: 180,
+	}
+	now := time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC)
+	// Usage puts the meter 60 days out; the time limit is 180. Take 60.
+	h := History{
+		LastCompletedAt: now,
+		Meters: map[string]MeterState{
+			"odo": {MeterID: "odo", BaseValue: 40000, Current: 42000, RatePerDay: 50},
+		},
+	}
+
+	next, err := NextDue(s, h, now)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02"); got != "2026-10-31" {
+		t.Errorf("next = %s, want the meter date 2026-10-31", got)
+	}
+}
+
+func TestBusinessDayShift(t *testing.T) {
+	s := Schedule{
+		Kind:      KindOneTime,
+		Location:  time.UTC,
+		LocalTime: nineAM,
+		DueOn:     time.Date(2026, time.October, 3, 0, 0, 0, 0, time.UTC), // Saturday
+		Shift:     ShiftNextBusiness,
+	}
+
+	next, err := NextDue(s, History{}, time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Weekday(); got != time.Monday {
+		t.Errorf("weekday = %s, want Monday", got)
+	}
+	if got := next.Format("2006-01-02"); got != "2026-10-05" {
+		t.Errorf("next = %s, want 2026-10-05", got)
+	}
+}
+
+func TestSeasonalPushesToSeasonOpening(t *testing.T) {
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     time.UTC,
+		LocalTime:    nineAM,
+		IntervalDays: 30,
+		SeasonStart:  "04-01",
+		SeasonEnd:    "10-31",
+	}
+	// Mowing done in late October; 30 days later is out of season.
+	done := time.Date(2026, time.October, 20, 9, 0, 0, 0, time.UTC)
+
+	next, err := NextDue(s, History{LastCompletedAt: done}, done)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := next.Format("2006-01-02"); got != "2027-04-01" {
+		t.Errorf("next = %s, want 2027-04-01 (next season opening)", got)
+	}
+}
+
+func TestSeasonWrappingNewYear(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cur  monthDay
+		want bool
+	}{
+		"December in season": {monthDay{time.December, 15}, true},
+		"January in season":  {monthDay{time.January, 15}, true},
+		"June out of season": {monthDay{time.June, 15}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// A heating-system season: November through March.
+			start, end := monthDay{time.November, 1}, monthDay{time.March, 31}
+			if got := inSeason(tc.cur, start, end); got != tc.want {
+				t.Errorf("inSeason(%v) = %v, want %v", tc.cur, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWindowEnd(t *testing.T) {
+	s := Schedule{Location: time.UTC, LocalTime: nineAM, WindowDays: 30}
+	due := time.Date(2026, time.October, 1, 9, 0, 0, 0, time.UTC)
+
+	end := s.WindowEnd(due)
+	if got := end.Format("2006-01-02 15:04"); got != "2026-10-31 09:00" {
+		t.Errorf("window end = %s, want 2026-10-31 09:00", got)
+	}
+
+	noWindow := Schedule{Location: time.UTC}
+	if got := noWindow.WindowEnd(due); !got.IsZero() {
+		t.Errorf("window end = %s, want zero when no window is set", got)
+	}
+}
+
+func TestAllDayWindowEndsAfterTheDueDate(t *testing.T) {
+	due := time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC)
+	s := Schedule{Location: time.UTC, AllDay: true}
+
+	end := s.WindowEnd(due)
+	if got := end.Format("2006-01-02 15:04"); got != "2026-10-02 00:00" {
+		t.Errorf("window end = %s, want 2026-10-02 00:00", got)
+	}
+}
+
+func TestAfterCompletionUsesFirstDueDate(t *testing.T) {
+	dueOn := time.Date(2026, time.October, 12, 0, 0, 0, 0, time.UTC)
+	s := Schedule{
+		Kind: KindAfterCompletion, Location: time.UTC, AllDay: true,
+		DueOn: dueOn, IntervalDays: 90,
+	}
+
+	due, err := NextDue(s, History{}, time.Date(2026, time.September, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if !due.Equal(dueOn) {
+		t.Errorf("next due = %s, want %s", due, dueOn)
+	}
+}
+
+func TestValidateRejectsIncompleteSchedules(t *testing.T) {
+	for name, s := range map[string]Schedule{
+		"fixed without rrule":     {Kind: KindFixed, Location: time.UTC},
+		"fixed with bad rrule":    {Kind: KindFixed, Location: time.UTC, RRule: "FREQ=NONSENSE"},
+		"one-time without date":   {Kind: KindOneTime, Location: time.UTC},
+		"after-completion zero":   {Kind: KindAfterCompletion, Location: time.UTC},
+		"meter without condition": {Kind: KindMeter, Location: time.UTC},
+		"missing timezone":        {Kind: KindFixed, RRule: "FREQ=DAILY"},
+		"unknown kind":            {Kind: "weekly-ish", Location: time.UTC},
+		"half a season":           {Kind: KindUnscheduled, Location: time.UTC, SeasonStart: "04-01"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := s.Validate(); err == nil {
+				t.Error("Validate accepted an invalid schedule")
+			}
+		})
+	}
+}
+
+// The ordinary hours on a transition day, which are neither ambiguous nor in
+// the gap. Nine o'clock has to be nine o'clock on all 365 days: adding the
+// local time to midnight as a duration lands an hour out on the two days a
+// year that are 23 or 25 hours long.
+func TestTransitionDaysKeepTheWallClock(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+
+	for name, day := range map[string]struct {
+		y int
+		m time.Month
+		d int
+	}{
+		"clocks go back":    {2026, time.November, 1},
+		"clocks go forward": {2026, time.March, 8},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := resolveLocal(day.y, day.m, day.d, 9*time.Hour, chicago).In(chicago)
+			if reading := got.Format("15:04"); reading != "09:00" {
+				t.Errorf("time = %s, want 09:00 on %s", got.Format(time.RFC3339), name)
+			}
+			if got.Day() != day.d {
+				t.Errorf("moved to day %d, want to stay on %d", got.Day(), day.d)
+			}
+		})
+	}
+}
+
+// The same day through the whole scheduler, not just the helper: a weekly
+// chore must not drift an hour when its due date lands on a transition.
+func TestFixedScheduleHoldsItsHourAcrossTransitions(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	s := Schedule{
+		Kind:      KindFixed,
+		Location:  chicago,
+		LocalTime: 9 * time.Hour,
+		// Sundays, which is when the US changes its clocks.
+		RRule: "FREQ=WEEKLY;BYDAY=SU",
+	}
+
+	// The Sunday before the autumn change, so the next one is the change.
+	after := time.Date(2026, time.October, 26, 12, 0, 0, 0, chicago)
+	due, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := due.In(chicago).Format("2006-01-02 15:04"); got != "2026-11-01 09:00" {
+		t.Errorf("autumn = %s, want 2026-11-01 09:00", got)
+	}
+
+	after = time.Date(2026, time.March, 2, 12, 0, 0, 0, chicago)
+	due, err = NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if got := due.In(chicago).Format("2006-01-02 15:04"); got != "2026-03-08 09:00" {
+		t.Errorf("spring = %s, want 2026-03-08 09:00", got)
+	}
+}
+
+func TestSeasonOpeningKeepsWallClockAcrossDST(t *testing.T) {
+	newYork := mustLoad(t, "America/New_York")
+
+	// The season opens on 8 March. In 2026 that is the day the clocks go
+	// forward, so adding nine hours to local midnight lands at ten.
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     newYork,
+		LocalTime:    nineAM,
+		IntervalDays: 30,
+		SeasonStart:  "03-08",
+		SeasonEnd:    "10-31",
+	}
+	h := History{LastCompletedAt: mustTime(t, "2006-01-02 15:04", "2025-12-01 12:00", newYork)}
+
+	got, err := NextDue(s, h, mustTime(t, "2006-01-02 15:04", "2025-12-01 12:00", newYork))
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	want := mustTime(t, "2006-01-02 15:04", "2026-03-08 09:00", newYork)
+	if !got.Equal(want) {
+		t.Errorf("season opening = %s, want %s", got.In(newYork), want)
+	}
+}
+
+func TestSkipAfterCompletionMovesTheScheduleOn(t *testing.T) {
+	utc := time.UTC
+	s := Schedule{
+		Kind:         KindAfterCompletion,
+		Location:     utc,
+		LocalTime:    nineAM,
+		IntervalDays: 30,
+	}
+
+	// Completed on 1 January, so 31 January came due and was skipped. The
+	// skip has to advance the schedule; anchoring on the completion alone
+	// would propose 31 January again, for ever.
+	h := History{
+		LastCompletedAt:  mustTime(t, "2006-01-02 15:04", "2026-01-01 09:00", utc),
+		Completed:        true,
+		LastSkippedDueAt: mustTime(t, "2006-01-02 15:04", "2026-01-31 09:00", utc),
+	}
+
+	got, err := NextDue(s, h, mustTime(t, "2006-01-02 15:04", "2026-01-31 10:00", utc))
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	want := mustTime(t, "2006-01-02 15:04", "2026-03-02 09:00", utc)
+	if !got.Equal(want) {
+		t.Errorf("after a skip = %s, want %s", got, want)
+	}
+}
+
+func TestMeterForecastDeclinesWhenTheDateIsCenturiesOut(t *testing.T) {
+	utc := time.UTC
+	s := Schedule{
+		Kind:      KindMeter,
+		Location:  utc,
+		LocalTime: nineAM,
+		MeterConditions: []MeterCondition{
+			{MeterID: "m", Threshold: 1e12},
+		},
+	}
+	h := History{Meters: map[string]MeterState{
+		// A threshold this far off at this rate is millions of years away, and
+		// converting the day count overflows an int.
+		"m": {MeterID: "m", Current: 0, BaseValue: 0, RatePerDay: 0.001},
+	}}
+
+	_, err := NextDue(s, h, mustTime(t, "2006-01-02 15:04", "2026-01-01 09:00", utc))
+	if !errors.Is(err, ErrNoNextDue) {
+		t.Errorf("NextDue error = %v, want ErrNoNextDue", err)
+	}
+}
+
+func TestSkippedOneTimeTaskDoesNotComeBack(t *testing.T) {
+	utc := time.UTC
+	s := Schedule{
+		Kind:      KindOneTime,
+		Location:  utc,
+		LocalTime: nineAM,
+		DueOn:     mustTime(t, "2006-01-02", "2026-02-01", utc),
+	}
+	h := History{LastSkippedDueAt: mustTime(t, "2006-01-02 15:04", "2026-02-01 09:00", utc)}
+
+	if _, err := NextDue(s, h, mustTime(t, "2006-01-02 15:04", "2026-02-01 10:00", utc)); !errors.Is(err, ErrNoNextDue) {
+		t.Errorf("NextDue after a skip = %v, want ErrNoNextDue", err)
+	}
+}

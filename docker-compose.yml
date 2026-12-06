@@ -1,0 +1,102 @@
+# Upkeepd, with a bundled database.
+#
+# Using a managed or existing Postgres instead: delete the `db` service and the
+# `depends_on` block, then point DATABASE_URL at your server. The role you
+# connect as MUST NOT be a superuser and MUST NOT have BYPASSRLS, because
+# Postgres exempts both from row-level security and tenant isolation would
+# silently stop working. Upkeepd fails its readiness probe if you get this
+# wrong. See deploy/postgres/init/10-app-role.sh for the role it expects.
+
+name: upkeepd
+
+services:
+  upkeepd:
+    image: ghcr.io/mysticryuujin/upkeepd:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      # The external URL, including any sub-path. Upkeepd never guesses this:
+      # completion links, feed URLs, and OAuth redirects are all built from it.
+      UPKEEPD_BASE_URL: ${UPKEEPD_BASE_URL:?set this to your external URL}
+      # The password is substituted into a URL, so it must not contain URL
+      # syntax. Generate it with openssl rand -hex, not -base64.
+      DATABASE_URL: postgres://upkeepd:${UPKEEPD_DB_PASSWORD:?set a database password}@db:5432/upkeepd?sslmode=disable
+      # Networks whose X-Forwarded-* headers are believed. Leave unset when
+      # Upkeepd is exposed directly; anything else lets clients forge their
+      # own source address.
+      UPKEEPD_TRUSTED_PROXIES: ${UPKEEPD_TRUSTED_PROXIES:-}
+
+      # The administrator account, created at startup when the instance has
+      # none. An empty password is generated and logged once. See .env.example.
+      UPKEEPD_ADMIN_EMAIL: ${UPKEEPD_ADMIN_EMAIL:-}
+      UPKEEPD_ADMIN_PASSWORD: ${UPKEEPD_ADMIN_PASSWORD:-}
+      UPKEEPD_ADMIN_DISPLAY_NAME: ${UPKEEPD_ADMIN_DISPLAY_NAME:-}
+
+      # Who may join. Empty leaves it to the admin screen, which defaults to
+      # invitation only. Setting either here makes that field read-only there.
+      UPKEEPD_REGISTRATION: ${UPKEEPD_REGISTRATION:-}
+      UPKEEPD_HOUSEHOLD_CREATION: ${UPKEEPD_HOUSEHOLD_CREATION:-}
+
+      # Outbound mail. Optional, but invitations, password resets, and email
+      # confirmation all refuse without it. See .env.example.
+      UPKEEPD_SMTP_HOST: ${UPKEEPD_SMTP_HOST:-}
+      UPKEEPD_SMTP_PORT: ${UPKEEPD_SMTP_PORT:-}
+      UPKEEPD_SMTP_USERNAME: ${UPKEEPD_SMTP_USERNAME:-}
+      UPKEEPD_SMTP_PASSWORD: ${UPKEEPD_SMTP_PASSWORD:-}
+      UPKEEPD_SMTP_FROM: ${UPKEEPD_SMTP_FROM:-}
+      UPKEEPD_SMTP_FROM_NAME: ${UPKEEPD_SMTP_FROM_NAME:-Upkeepd}
+      UPKEEPD_SMTP_TLS: ${UPKEEPD_SMTP_TLS:-starttls}
+      UPKEEPD_SMTP_INSECURE_SKIP_VERIFY: ${UPKEEPD_SMTP_INSECURE_SKIP_VERIFY:-false}
+
+      # Single sign-on. Optional. Any provider with a discovery document.
+      UPKEEPD_OIDC_ISSUER: ${UPKEEPD_OIDC_ISSUER:-}
+      UPKEEPD_OIDC_CLIENT_ID: ${UPKEEPD_OIDC_CLIENT_ID:-}
+      UPKEEPD_OIDC_CLIENT_SECRET: ${UPKEEPD_OIDC_CLIENT_SECRET:-}
+      UPKEEPD_OIDC_LABEL: ${UPKEEPD_OIDC_LABEL:-Sign in with SSO}
+      UPKEEPD_OIDC_ALLOW_SIGNUP: ${UPKEEPD_OIDC_ALLOW_SIGNUP:-true}
+
+      # Uploaded photos and documents, written to the data volume below.
+      UPKEEPD_ATTACHMENT_MAX_MB: ${UPKEEPD_ATTACHMENT_MAX_MB:-10}
+      UPKEEPD_ATTACHMENT_QUOTA_MB: ${UPKEEPD_ATTACHMENT_QUOTA_MB:-512}
+    volumes:
+      # Holds the instance secret and the uploaded attachments. Both are in
+      # the backup path; neither is recreatable.
+      - upkeepd-data:/data
+    ports:
+      - "${UPKEEPD_PORT:-8080}:8080"
+    healthcheck:
+      # Probes the HTTP server, not just the binary. The image has no shell or
+      # curl, so the check is a subcommand of upkeepd itself.
+      test: ["CMD", "/usr/local/bin/upkeepd", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set a Postgres admin password}
+      UPKEEPD_DB_PASSWORD: ${UPKEEPD_DB_PASSWORD:?set a database password}
+    volumes:
+      # Postgres 18 and later keep data in /var/lib/postgresql/<major>/docker,
+      # so the mount is the parent. A volume from an older major is a separate
+      # name, and the image refuses to start on one. See "Upgrading
+      # PostgreSQL" in docs/OPERATIONS.md.
+      - upkeepd-postgres:/var/lib/postgresql
+      # Creates the non-superuser role Upkeepd connects as. Runs only on an
+      # empty data directory, so changing it later has no effect on an
+      # existing deployment.
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d upkeepd"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  upkeepd-data:
+  upkeepd-postgres:

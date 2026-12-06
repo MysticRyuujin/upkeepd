@@ -1,0 +1,106 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+issues:
+  # Report everything. A truncated list hides the finding a reader needs.
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - usetesting
+    - wastedassign
+
+  settings:
+    errcheck:
+      exclude-functions:
+        - (net/http.ResponseWriter).Write
+    gocritic:
+      disabled-checks:
+        # Fires on `s[strings.Index(s, sep):]`, which is deliberate in tests:
+        # a missing separator should panic and fail the test loudly.
+        - offBy1
+    gosec:
+      excludes:
+        - G101 # Judges by name and entropy, so URLs and fixtures read as secrets.
+        - G115 # Flags every narrowing conversion, blind to validation upstream.
+        - G120 # Every ParseMultipartForm here caps the body with MaxBytesReader.
+        - G124 # Secure follows the deployment scheme; plain HTTP is for local runs.
+        - G304 # Paths come from configuration, never from a request.
+        - G704 # Taint analysis treats the operator's base URL as attacker input.
+        - G705 # Reads a calendar body as HTML; the response is text/calendar.
+        - G710 # Same, for redirect targets built from configuration.
+    revive:
+      # The standard rules minus the comment mandates: this codebase names
+      # things well and comments only what a name cannot carry.
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: dot-imports
+        - name: empty-block
+        - name: error-naming
+        - name: error-return
+        - name: errorf
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: range
+        - name: receiver-naming
+        - name: redefines-builtin-id
+        - name: superfluous-else
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: use-any
+        - name: var-declaration
+        - name: var-naming
+        # error-strings is off: several errors here are the sentence the user
+        # reads in the UI, and Go's lowercase, unpunctuated form reads wrong
+        # there.
+    staticcheck:
+      checks:
+        - all
+        - -QF1001 # De Morgan's law rewrites read worse than the explicit form.
+        - -ST1000 # Package comments, for the same reason revive's are off.
+        - -ST1005 # Some errors are the sentence the user reads in the UI.
+
+  exclusions:
+    presets:
+      - common-false-positives
+      - std-error-handling
+    rules:
+      # Test helpers close bodies through t.Cleanup and assert on errors by
+      # failing the test, so these two find nothing a reader would call a bug.
+      - path: _test\.go
+        linters:
+          - bodyclose
+          - errcheck
+      - path: _test\.go
+        text: "G30[0-9]" # Fixture files and temporary directories.
+        linters:
+          - gosec
+      # errcheck already covers this, with the test exclusion above.
+      - text: "G104"
+        linters:
+          - gosec
+      # Client.request reads and closes the body before returning the response,
+      # which it hands back only so callers can read the status and headers.
+      - path: internal/calendar/caldav/caldav\.go
+        linters:
+          - bodyclose
+
+formatters:
+  enable:
+    - gofmt

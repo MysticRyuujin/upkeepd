@@ -1,0 +1,274 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A force-push mid-run leaves the earlier run testing a commit nobody will
+# merge. Pushes are exempt so every merged commit and tag keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: true
+
+      - name: Format
+        run: |
+          unformatted=$(gofmt -l api cmd docs internal)
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt needed on: $unformatted"
+            exit 1
+          fi
+
+      # golangci-lint runs vet as one of its linters, so this covers both.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+
+      # ubuntu-latest ships shellcheck, so this needs no install step.
+      - name: Shell scripts
+        run: shellcheck -x scripts/*.sh deploy/postgres/init/*.sh
+
+      - name: Workflows
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: true
+
+      # Uses the same Postgres role the compose stack creates, so row-level
+      # security is exercised rather than bypassed by a superuser connection.
+      - name: Test
+        run: ./scripts/integration-test.sh -count=1
+
+      # A backup nobody has restored is a guess. This also guards the specific
+      # trap that FORCE row-level security can be lost across a dump and
+      # restore, which would leave a healthy-looking instance serving every
+      # household's data to every user.
+      - name: Backup and restore
+        run: ./scripts/restore-test.sh
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: true
+      # Reports only vulnerabilities in code the binary can reach, so a hit
+      # here is worth acting on rather than triaging.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      # Production dependencies only: the dev toolchain never reaches the
+      # browser, and its advisories would block merges for no user impact.
+      - run: npm audit --omit=dev --audit-level=high
+      - run: npm run check
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  dbgen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27"
+          cache: true
+      # The sqlc output is checked in, so a query change without a regen
+      # silently drifts from what is reviewed. Regenerate with the pinned
+      # version and fail on any difference.
+      - name: Generated code is current
+        run: |
+          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+          git diff --exit-code -- internal/store/dbgen
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Nothing is published from a red build. The image job is the only one that
+    # writes anywhere outside the run.
+    needs: [lint, test, vulncheck, web, dbgen]
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Registry references must be lowercase, and the owner name is not.
+      - name: Image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # latest follows releases, not main, so the compose file's default pulls
+      # a tagged version rather than whatever merged last.
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      # The smoke test parses JSON with Python through uv.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Build the amd64 image locally first and drive it through the public
+      # API. Unit tests cannot catch a packaging fault, such as a data volume
+      # the non-root process is unable to write to.
+      - name: Smoke test the built image
+        run: |
+          docker build -t upkeepd:ci --build-arg VERSION=ci .
+          docker tag upkeepd:ci upkeepd:dev
+          cat > .env <<'ENV'
+          UPKEEPD_BASE_URL=http://localhost:8080
+          POSTGRES_ADMIN_PASSWORD=ci-admin
+          UPKEEPD_DB_PASSWORD=ci-app
+          UPKEEPD_PORT=8080
+          ENV
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+          for _ in $(seq 1 60); do
+            curl -sf http://localhost:8080/healthz >/dev/null && break
+            sleep 2
+          done
+          # Say so here rather than letting the smoke test fail on a connection
+          # refused, which says nothing about why the container never started.
+          if ! curl -sf http://localhost:8080/healthz >/dev/null; then
+            echo "::error::the container never became healthy"
+            docker compose -f docker-compose.yml -f docker-compose.dev.yml logs
+            exit 1
+          fi
+          # The same credentials docker-compose.dev.yml pins, so the smoke
+          # test exercises administration rather than skipping it.
+          BASE=http://localhost:8080 \
+            UPKEEPD_ADMIN_EMAIL=smoke-admin@example.invalid \
+            UPKEEPD_ADMIN_PASSWORD=a-long-enough-dev-password \
+            ./scripts/smoke-test.sh
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml down -v
+
+      # Only fixed findings fail the build: an advisory with no patched
+      # release gives the pull request author nothing to do.
+      - name: Scan the image
+        id: scan
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: upkeepd:ci
+          severity-cutoff: high
+          only-fixed: true
+
+      # Fork pull requests get a read-only token, and a private repository
+      # has no code scanning without a paid plan. The upload fails in both,
+      # even though the scan itself passed.
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && steps.scan.outputs.sarif != '' && !github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif }}
+          category: grype
+
+      # Pull requests build amd64 only. The arm64 leg runs under QEMU and is
+      # most of the job time, and a cross-compile fault shows up on main.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
+        with:
+          context: .
+          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ github.ref_name }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Storage records need an organization-owned repository, so they stay off.
+      # Attestations themselves need a public repository on a personal plan.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: github.event_name == 'push' && !github.event.repository.private
+        with:
+          subject-name: ${{ steps.image.outputs.name }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "${prerelease[@]}"

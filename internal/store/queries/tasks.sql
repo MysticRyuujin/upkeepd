@@ -1,0 +1,328 @@
+-- name: CreateTask :one
+INSERT INTO tasks (household_id, task_category_id, asset_id, assigned_to, title, notes)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING *;
+
+-- name: GetTask :one
+SELECT * FROM tasks WHERE household_id = $1 AND id = $2;
+
+-- name: ListTasks :many
+SELECT * FROM tasks
+WHERE household_id = $1
+  AND (archived_at IS NULL OR sqlc.arg(include_archived)::boolean)
+ORDER BY title;
+
+-- name: UpdateTask :one
+UPDATE tasks
+SET task_category_id = $3, asset_id = $4, assigned_to = $5, title = $6, notes = $7,
+    archived_at = $8, snooze_default_days = $9, updated_at = now()
+WHERE household_id = $1 AND id = $2
+RETURNING *;
+
+-- name: SetCurrentRevision :exec
+UPDATE tasks SET current_revision_id = $3, updated_at = now()
+WHERE household_id = $1 AND id = $2;
+
+-- name: DeleteTask :execrows
+DELETE FROM tasks WHERE household_id = $1 AND id = $2;
+
+-- name: CreateScheduleRevision :one
+INSERT INTO schedule_revisions (
+    household_id, task_id, revision, kind, timezone, tzdb_version,
+    all_day, local_time, rrule, due_on, interval_days,
+    window_days, shift, season_start, season_end
+) VALUES (
+    $1, $2,
+    -- The next revision number, computed in the same statement so two
+    -- concurrent edits cannot both claim the same one.
+    COALESCE((SELECT max(revision) FROM schedule_revisions WHERE task_id = $2), 0) + 1,
+    $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+)
+RETURNING *;
+
+-- name: GetScheduleRevision :one
+SELECT * FROM schedule_revisions WHERE household_id = $1 AND id = $2;
+
+-- name: GetCurrentSchedule :one
+SELECT r.* FROM schedule_revisions r
+JOIN tasks t ON t.current_revision_id = r.id
+WHERE t.household_id = $1 AND t.id = $2;
+
+-- name: SupersedeRevision :exec
+UPDATE schedule_revisions SET superseded_at = now()
+WHERE household_id = $1 AND id = $2 AND superseded_at IS NULL;
+
+-- name: ListMeterConditions :many
+SELECT * FROM meter_conditions
+WHERE household_id = $1 AND schedule_revision_id = $2;
+
+-- name: CreateMeterCondition :one
+INSERT INTO meter_conditions (household_id, schedule_revision_id, meter_id, threshold)
+VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- Idempotent among live occurrences, so re-running the projector cannot create
+-- a second pending occurrence for the same instant. The index is partial, so a
+-- completed row does not block a new occurrence landing on the same date,
+-- which is what happens when a task is finished early.
+-- name: UpsertOccurrence :one
+INSERT INTO task_occurrences (
+    household_id, task_id, schedule_revision_id,
+    due_at, due_local, due_timezone, all_day, window_end_at, state, meter_cycle_at
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+ON CONFLICT (schedule_revision_id, due_at)
+    WHERE state IN ('planned', 'open', 'snoozed')
+DO UPDATE
+SET window_end_at = EXCLUDED.window_end_at,
+    -- Refreshed too, not just the window. These are what the agenda and the
+    -- calendar feeds render from, and a live row kept whatever it was first
+    -- written with: a corrected zone or an all-day toggle reached new
+    -- occurrences and left the ones already projected showing the old reading.
+    due_local = EXCLUDED.due_local,
+    due_timezone = EXCLUDED.due_timezone,
+    all_day = EXCLUDED.all_day,
+    updated_at = now()
+RETURNING *;
+
+-- name: GetOccurrence :one
+SELECT * FROM task_occurrences WHERE household_id = $1 AND id = $2;
+
+-- The same row, locked for the rest of the transaction. Every state change
+-- reads the current state, decides whether the transition is legal, and then
+-- writes; without the lock two concurrent changes both read 'open' and the
+-- second overwrites the first, so a chore can end up snoozed with a
+-- completion row already recorded against it.
+-- name: GetOccurrenceForUpdate :one
+SELECT * FROM task_occurrences
+WHERE household_id = $1 AND id = $2
+FOR UPDATE;
+
+-- name: SetOccurrenceState :one
+UPDATE task_occurrences
+SET state = $3, snoozed_until = $4, terminal_reason = $5, updated_at = now()
+WHERE household_id = $1 AND id = $2
+RETURNING *;
+
+-- name: RescheduleOccurrence :one
+UPDATE task_occurrences
+SET due_at = $3, due_local = $4, window_end_at = $5, updated_at = now()
+WHERE household_id = $1 AND id = $2
+RETURNING *;
+
+-- Supersedes every unresolved occurrence of a task that is not on the current
+-- revision. Run after a schedule edit so stale projections, and the calendar
+-- events and completion tokens that point at them, are retired together.
+-- name: SupersedeFutureOccurrences :many
+UPDATE task_occurrences
+SET state = 'superseded', terminal_reason = 'schedule edited', updated_at = now()
+WHERE household_id = $1 AND task_id = $2
+  AND schedule_revision_id <> $3
+  AND state IN ('planned', 'open', 'snoozed')
+RETURNING *;
+
+-- Tasks whose projection is running out.
+--
+-- Only fixed schedules are materialized ahead; every other kind knows just its
+-- next occurrence and is re-projected the moment one closes. A fixed schedule
+-- is filled to the horizon once and then only when it is completed or edited,
+-- so one nobody touches runs out of dates and quietly disappears from the
+-- agenda. This finds the ones to top up.
+-- name: TasksNeedingProjection :many
+SELECT t.id
+FROM tasks t
+JOIN schedule_revisions r ON r.id = t.current_revision_id
+WHERE t.household_id = $1
+  AND t.archived_at IS NULL
+  AND r.kind = 'fixed'
+  AND COALESCE((
+      SELECT max(o.due_at) FROM task_occurrences o
+      WHERE o.household_id = t.household_id AND o.task_id = t.id
+        AND o.schedule_revision_id = r.id
+        AND o.state IN ('planned', 'open', 'snoozed')
+  ), '-infinity'::timestamptz) < sqlc.arg(before)::timestamptz
+ORDER BY t.id
+LIMIT sqlc.arg(max_rows);
+
+-- Supersedes every unresolved occurrence of a task, whatever revision it is
+-- on. Used when a task's history arrives after its schedule did, which is what
+-- an import does: the projection made before the history was known has to be
+-- retired outright, and it sits on the current revision, so
+-- SupersedeFutureOccurrences would not match it.
+-- name: SupersedeUnresolvedOccurrences :many
+UPDATE task_occurrences
+SET state = 'superseded', terminal_reason = $3, updated_at = now()
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+RETURNING *;
+
+-- name: CancelOccurrencesForTask :many
+UPDATE task_occurrences
+SET state = 'cancelled', terminal_reason = $3, updated_at = now()
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+RETURNING *;
+
+-- name: ListAgenda :many
+SELECT sqlc.embed(task_occurrences), sqlc.embed(tasks)
+FROM task_occurrences
+JOIN tasks ON tasks.id = task_occurrences.task_id
+WHERE task_occurrences.household_id = $1
+  AND task_occurrences.state IN ('planned', 'open', 'snoozed')
+  AND task_occurrences.due_at < sqlc.arg(until)::timestamptz
+ORDER BY task_occurrences.due_at
+LIMIT sqlc.arg(max_rows);
+
+-- The earliest occurrence of a task still awaiting action, which is what
+-- "next due" means. Deliberately its own query rather than a scan of
+-- ListOccurrencesForTask: that one is newest-first and capped, so on a task
+-- with a full projection window its rows are all months away.
+-- name: NextDueOccurrence :one
+SELECT * FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+ORDER BY due_at
+LIMIT 1;
+
+-- Due instants of this revision that have already been closed, so a
+-- projection does not re-propose a date the user has finished or dismissed.
+-- The live-slot index deliberately ignores resolved rows, which is what lets a
+-- task be completed early; without this the next projection would insert a
+-- second row beside the completed one.
+--
+-- Bounded below because the projector only ever proposes dates after `since`,
+-- so a long-lived revision's older history is not worth carrying back.
+-- name: ResolvedDueInstants :many
+SELECT due_at FROM task_occurrences
+WHERE household_id = $1 AND schedule_revision_id = $2
+  -- Completed and skipped only: both are the user closing that date, and it
+  -- must not come back. 'superseded' is Upkeepd retiring its own projection
+  -- and 'cancelled' goes with a deleted task, so neither may block the date
+  -- being projected again; treating them as closed makes a second projection
+  -- pass erase the dates the first one just made.
+  AND state IN ('completed', 'skipped')
+  AND due_at >= sqlc.arg(since)::timestamptz;
+
+-- name: ListOccurrencesForTask :many
+SELECT * FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2
+ORDER BY due_at DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: CountOpenOccurrences :one
+SELECT count(*)::bigint FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed');
+
+-- name: RecordCompletion :one
+INSERT INTO completions
+    (household_id, occurrence_id, task_id, performed_at, actor_user_id, source, note, meter_value)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT (occurrence_id) DO NOTHING
+RETURNING *;
+
+-- name: GetCompletionForOccurrence :one
+SELECT * FROM completions WHERE household_id = $1 AND occurrence_id = $2;
+
+-- Anchors the next due date for an after-completion schedule. Ordered by when
+-- the work was performed, not when it was recorded, so a backdated entry moves
+-- the schedule to where it actually belongs.
+-- name: LatestCompletion :one
+SELECT * FROM completions
+WHERE household_id = $1 AND task_id = $2
+ORDER BY performed_at DESC
+LIMIT 1;
+
+-- The most recent occurrence closed without being done. Anchors the next due
+-- date for a completion-based schedule that has never actually been completed,
+-- so a skip moves the schedule on instead of proposing the same date again.
+-- name: LatestSkippedOccurrence :one
+SELECT * FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2 AND state = 'skipped'
+ORDER BY due_at DESC
+LIMIT 1;
+
+-- name: ListCompletionsForTask :many
+SELECT * FROM completions
+WHERE household_id = $1 AND task_id = $2
+ORDER BY performed_at;
+
+-- name: ListAgendaAcross :many
+-- The agenda for every household the caller belongs to.
+--
+-- A household is a sharing boundary, not a place: locations are assets. So
+-- the useful default is one agenda spanning everything, filtered client-side
+-- by location or category rather than by switching tenant.
+SELECT sqlc.embed(task_occurrences), sqlc.embed(tasks)
+FROM task_occurrences
+JOIN tasks ON tasks.id = task_occurrences.task_id
+WHERE task_occurrences.household_id = ANY (sqlc.arg(household_ids)::uuid[])
+  AND task_occurrences.state IN ('planned', 'open', 'snoozed')
+  AND task_occurrences.due_at < sqlc.arg(until)::timestamptz
+ORDER BY task_occurrences.due_at
+LIMIT sqlc.arg(max_rows);
+
+-- Recently completed chores, for the agenda and calendar views that offer to
+-- show them. Kept out of ListAgendaAcross deliberately: that query orders
+-- ascending under a row limit, so folding completions in would fill the limit
+-- with the oldest ones and push the upcoming chores off the end.
+-- name: ListCompletedAcross :many
+SELECT sqlc.embed(task_occurrences), sqlc.embed(tasks)
+FROM task_occurrences
+JOIN tasks ON tasks.id = task_occurrences.task_id
+WHERE task_occurrences.household_id = ANY (sqlc.arg(household_ids)::uuid[])
+  AND task_occurrences.state = 'completed'
+  AND task_occurrences.due_at >= sqlc.arg(since)::timestamptz
+  AND task_occurrences.due_at < sqlc.arg(until)::timestamptz
+ORDER BY task_occurrences.due_at DESC
+LIMIT sqlc.arg(max_rows);
+
+-- name: ListUnscheduledTasksAcross :many
+SELECT tasks.*
+FROM tasks
+JOIN schedule_revisions ON schedule_revisions.id = tasks.current_revision_id
+WHERE tasks.household_id = ANY (sqlc.arg(household_ids)::uuid[])
+  AND tasks.archived_at IS NULL
+  AND schedule_revisions.kind = 'unscheduled'
+ORDER BY tasks.title;
+
+-- name: ListAssetsAcross :many
+SELECT * FROM assets
+WHERE household_id = ANY (sqlc.arg(household_ids)::uuid[])
+ORDER BY name;
+
+-- name: ListTaskCategoriesAcross :many
+SELECT * FROM task_categories
+WHERE household_id = ANY (sqlc.arg(household_ids)::uuid[])
+ORDER BY sort_order, name;
+
+-- name: ListAssetTypesAcross :many
+SELECT * FROM asset_types
+WHERE household_id = ANY (sqlc.arg(household_ids)::uuid[])
+ORDER BY name;
+
+-- name: ListHouseholdsByID :many
+SELECT * FROM households WHERE id = ANY (sqlc.arg(household_ids)::uuid[]) ORDER BY name;
+
+-- A closed occurrence standing for one historical completion.
+--
+-- The source instance's occurrence ids mean nothing here, and completions
+-- carries UNIQUE (occurrence_id), so hanging a whole history off the one
+-- occurrence the import projected records the first entry and rejects the
+-- rest. Each imported completion gets a row of its own, already resolved, so
+-- it never appears on an agenda and never blocks the live-slot index.
+-- name: ImportOccurrence :one
+INSERT INTO task_occurrences (
+    household_id, task_id, schedule_revision_id,
+    due_at, due_local, due_timezone, all_day, state, terminal_reason
+) VALUES ($1, $2, $3, $4, $5, $6, $7, 'completed', 'imported')
+RETURNING *;
+
+-- name: ImportCompletion :one
+-- Records a historical completion during an import, without going through the
+-- occurrence state machine. The occurrence it names was already created and
+-- completed on the source instance; what matters here is the anchor date that
+-- a completion-anchored schedule counts forward from.
+INSERT INTO completions
+    (household_id, occurrence_id, task_id, performed_at, actor_user_id, source, note, meter_value)
+VALUES ($1, $2, $3, $4, $5, 'import', $6, $7)
+RETURNING *;

@@ -1,0 +1,817 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/MysticRyuujin/upkeepd/internal/domain"
+	"github.com/MysticRyuujin/upkeepd/internal/store"
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
+)
+
+// projectionWindow is how far ahead fixed schedules are materialized.
+//
+// Only fixed schedules use it. An after-completion schedule cannot be
+// projected past its next occurrence, because every later date depends on when
+// the current one is actually done, and a meter schedule additionally depends
+// on usage nobody has recorded yet. Materializing those ahead would fabricate
+// dates that quietly become wrong.
+const projectionWindow = 180 * 24 * time.Hour
+
+// maxProjected bounds one projection pass. A daily rule over the window is
+// about 180 rows; anything far beyond that is a pathological RRULE.
+const maxProjected = 400
+
+var ErrNoSchedule = errors.New("task has no schedule")
+
+// Tasks owns tasks, their schedule revisions, and occurrence projection.
+type Tasks struct {
+	db    *store.Pool
+	clock domain.Clock
+}
+
+func NewTasks(db *store.Pool, clock domain.Clock) *Tasks {
+	if clock == nil {
+		clock = domain.SystemClock()
+	}
+	return &Tasks{db: db, clock: clock}
+}
+
+// ScheduleInput describes a schedule to attach to a task.
+type ScheduleInput struct {
+	Kind         domain.ScheduleKind
+	Timezone     string
+	AllDay       bool
+	LocalTime    time.Duration
+	RRule        string
+	DueOn        time.Time
+	IntervalDays int
+	WindowDays   int
+	Shift        domain.DayShift
+	SeasonStart  string
+	SeasonEnd    string
+
+	MeterConditions   []MeterConditionInput
+	MeterIntervalDays int
+}
+
+type MeterConditionInput struct {
+	MeterID   uuid.UUID
+	Threshold float64
+}
+
+// NewTaskInput describes a task to create.
+type NewTaskInput struct {
+	HouseholdID    uuid.UUID
+	TaskCategoryID *uuid.UUID
+	AssetID        *uuid.UUID
+	AssignedTo     *uuid.UUID
+	Title          string
+	Notes          string
+	Schedule       ScheduleInput
+}
+
+// Create makes a task with its first schedule revision and projects it.
+func (s *Tasks) Create(ctx context.Context, in NewTaskInput) (dbgen.Task, error) {
+	title, err := requiredText(in.Title, "title", 300)
+	if err != nil {
+		return dbgen.Task{}, err
+	}
+	in.Title = title
+	sched, err := buildSchedule(in.Schedule)
+	if err != nil {
+		return dbgen.Task{}, err
+	}
+
+	var task dbgen.Task
+	err = s.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := validateMeterOwnership(ctx, q, in.HouseholdID, in.AssetID, in.Schedule.MeterConditions); err != nil {
+			return err
+		}
+
+		var notes *string
+		if in.Notes != "" {
+			notes = &in.Notes
+		}
+		task, err = q.CreateTask(ctx, dbgen.CreateTaskParams{
+			HouseholdID:    in.HouseholdID,
+			TaskCategoryID: in.TaskCategoryID,
+			AssetID:        in.AssetID,
+			AssignedTo:     in.AssignedTo,
+			Title:          in.Title,
+			Notes:          notes,
+		})
+		if err != nil {
+			return fmt.Errorf("create task: %w", err)
+		}
+
+		rev, err := insertRevision(ctx, q, in.HouseholdID, task.ID, in.Schedule)
+		if err != nil {
+			return err
+		}
+		if err := q.SetCurrentRevision(ctx, dbgen.SetCurrentRevisionParams{
+			HouseholdID:       in.HouseholdID,
+			ID:                task.ID,
+			CurrentRevisionID: &rev.ID,
+		}); err != nil {
+			return fmt.Errorf("set current revision: %w", err)
+		}
+		task.CurrentRevisionID = &rev.ID
+
+		return s.project(ctx, q, in.HouseholdID, task, rev, sched)
+	})
+	if err != nil {
+		return dbgen.Task{}, err
+	}
+	return task, nil
+}
+
+// Reschedule replaces a task's schedule with a new revision.
+//
+// Every unresolved occurrence on the old revision becomes superseded rather
+// than deleted. The history stays intact, the completion tokens printed into
+// calendar events stop resolving, and the calendar events themselves can be
+// retired by the sync layer reading the superseded rows.
+func (s *Tasks) Reschedule(ctx context.Context, householdID, taskID uuid.UUID, in ScheduleInput) error {
+	sched, err := buildSchedule(in)
+	if err != nil {
+		return err
+	}
+
+	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if err := validateMeterOwnership(ctx, q, householdID, task.AssetID, in.MeterConditions); err != nil {
+			return err
+		}
+
+		rev, err := insertRevision(ctx, q, householdID, taskID, in)
+		if err != nil {
+			return err
+		}
+		if err := q.SetCurrentRevision(ctx, dbgen.SetCurrentRevisionParams{
+			HouseholdID:       householdID,
+			ID:                taskID,
+			CurrentRevisionID: &rev.ID,
+		}); err != nil {
+			return err
+		}
+		if task.CurrentRevisionID != nil {
+			if err := q.SupersedeRevision(ctx, dbgen.SupersedeRevisionParams{
+				HouseholdID: householdID, ID: *task.CurrentRevisionID,
+			}); err != nil {
+				return err
+			}
+		}
+
+		superseded, err := q.SupersedeFutureOccurrences(ctx, dbgen.SupersedeFutureOccurrencesParams{
+			HouseholdID:        householdID,
+			TaskID:             taskID,
+			ScheduleRevisionID: rev.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("supersede future occurrences: %w", err)
+		}
+		// A link already printed into a calendar event points at one of these.
+		// Retiring them is what stops an edit leaving live capabilities behind
+		// for occurrences the user has changed their mind about.
+		for _, old := range superseded {
+			if err := retire(ctx, q, householdID, old.ID, task.Title, "schedule edited"); err != nil {
+				return err
+			}
+		}
+
+		task.CurrentRevisionID = &rev.ID
+		return s.project(ctx, q, householdID, task, rev, sched)
+	})
+}
+
+func validateMeterOwnership(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID uuid.UUID,
+	assetID *uuid.UUID,
+	conditions []MeterConditionInput,
+) error {
+	if len(conditions) == 0 {
+		return nil
+	}
+	if assetID == nil {
+		return badInput("a meter schedule must apply to the asset that owns the meter")
+	}
+	for _, condition := range conditions {
+		meter, err := q.GetMeter(ctx, dbgen.GetMeterParams{
+			HouseholdID: householdID,
+			ID:          condition.MeterID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return badInput("meter not found")
+		}
+		if err != nil {
+			return err
+		}
+		if meter.AssetID != *assetID {
+			return badInput("the selected meter does not belong to the task's asset")
+		}
+	}
+	return nil
+}
+
+// project materializes occurrences for a task's current revision.
+func (s *Tasks) project(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID uuid.UUID,
+	task dbgen.Task,
+	rev dbgen.ScheduleRevision,
+	sched domain.Schedule,
+) error {
+	hist, err := s.history(ctx, q, householdID, task.ID, sched)
+	if err != nil {
+		return err
+	}
+
+	now := s.clock.Now()
+	horizon := now.Add(projectionWindow)
+	cursor := now
+
+	// Fixed schedules are a pure function of the calendar, so the whole window
+	// can be filled. Everything else knows only its next occurrence.
+	steps := 1
+	if sched.Kind == domain.KindFixed {
+		steps = maxProjected
+	}
+
+	// Instants this revision has already closed, so a date the user has
+	// finished or dismissed is not proposed again. The live-slot index ignores
+	// resolved rows on purpose, so nothing else would stop it.
+	//
+	// Fixed schedules only. Their next date is a function of the calendar, so
+	// the loop can step over a closed instant and go on to the following one.
+	// Every other kind computes its next date from the last completion and
+	// ignores the cursor entirely, so skipping is all it could do: completing
+	// a weekly task the week before it is due lands the next occurrence on the
+	// instant just closed, and refusing to write it would leave the task with
+	// nothing scheduled at all. That collision is precisely what the partial
+	// index exists to permit.
+	closed := map[int64]struct{}{}
+	if sched.Kind == domain.KindFixed {
+		resolved, err := q.ResolvedDueInstants(ctx, dbgen.ResolvedDueInstantsParams{
+			HouseholdID:        householdID,
+			ScheduleRevisionID: rev.ID,
+			Since:              pgtype.Timestamptz{Time: now, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("resolved due instants: %w", err)
+		}
+		// Keyed on the instant, not on time.Time: == on a time.Time compares
+		// its location pointer too, so two values for the same moment in
+		// different zones would be different keys.
+		closed = make(map[int64]struct{}, len(resolved))
+		for _, at := range resolved {
+			closed[at.Time.UnixNano()] = struct{}{}
+		}
+	}
+
+	for range steps {
+		due, err := domain.NextDue(sched, hist, cursor)
+		if errors.Is(err, domain.ErrNoNextDue) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if sched.Kind == domain.KindFixed && due.After(horizon) {
+			return nil
+		}
+
+		if _, done := closed[due.UnixNano()]; !done {
+			if err := upsertOccurrence(ctx, q, householdID, task, rev, sched, due); err != nil {
+				return err
+			}
+		}
+		if !due.After(cursor) {
+			// A rule that cannot advance would loop forever.
+			return nil
+		}
+		cursor = due
+	}
+	return nil
+}
+
+func upsertOccurrence(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID uuid.UUID,
+	task dbgen.Task,
+	rev dbgen.ScheduleRevision,
+	sched domain.Schedule,
+	due time.Time,
+) error {
+	var windowEnd pgtype.Timestamptz
+	if end := sched.WindowEnd(due); !end.IsZero() {
+		windowEnd = pgtype.Timestamptz{Time: end, Valid: true}
+	}
+
+	_, err := q.UpsertOccurrence(ctx, dbgen.UpsertOccurrenceParams{
+		HouseholdID:        householdID,
+		TaskID:             task.ID,
+		ScheduleRevisionID: rev.ID,
+		DueAt:              pgtype.Timestamptz{Time: due, Valid: true},
+		// The local wall time is stored beside the instant so a later time
+		// zone database update can be detected instead of silently shifting.
+		DueLocal:    localStamp(due, rev.Timezone),
+		DueTimezone: rev.Timezone,
+		AllDay:      sched.AllDay,
+		WindowEndAt: windowEnd,
+		State:       dbgen.OccurrenceStatePlanned,
+	})
+	if err != nil {
+		return fmt.Errorf("upsert occurrence: %w", err)
+	}
+	return nil
+}
+
+// history gathers what the schedule needs to know about the past.
+func (s *Tasks) history(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID, taskID uuid.UUID,
+	sched domain.Schedule,
+) (domain.History, error) {
+	var h domain.History
+
+	last, err := q.LatestCompletion(ctx, dbgen.LatestCompletionParams{
+		HouseholdID: householdID, TaskID: taskID,
+	})
+	switch {
+	case err == nil:
+		h.LastCompletedAt = last.PerformedAt.Time
+		h.Completed = true
+	case !errors.Is(err, pgx.ErrNoRows):
+		return h, fmt.Errorf("latest completion: %w", err)
+	}
+
+	// A skip closes an occurrence without recording work, so it must still
+	// move the schedule on. Read whether or not anything has been completed:
+	// a skip after a completion is the ordinary case, and ignoring it would
+	// re-propose the date that was just dismissed.
+	if skipped, err := q.LatestSkippedOccurrence(ctx, dbgen.LatestSkippedOccurrenceParams{
+		HouseholdID: householdID, TaskID: taskID,
+	}); err == nil {
+		h.LastSkippedDueAt = skipped.DueAt.Time
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return h, fmt.Errorf("latest skipped occurrence: %w", err)
+	}
+
+	if len(sched.MeterConditions) == 0 {
+		return h, nil
+	}
+
+	ids := make([]uuid.UUID, 0, len(sched.MeterConditions))
+	base := make(map[uuid.UUID]float64, len(sched.MeterConditions))
+	for _, c := range sched.MeterConditions {
+		id, err := uuid.Parse(c.MeterID)
+		if err != nil {
+			continue
+		}
+		ids = append(ids, id)
+		if !h.Completed {
+			continue
+		}
+		// The threshold is measured from where the meter stood at the previous
+		// service, so a completion resets the cycle. Asked of each meter in
+		// turn rather than taken from completions.meter_value: that column
+		// holds one number, and a task watching two meters would otherwise
+		// give both the same baseline, which fires one threshold immediately
+		// and the other never.
+		reading, err := q.MeterReadingAt(ctx, dbgen.MeterReadingAtParams{
+			HouseholdID: householdID,
+			MeterID:     id,
+			At:          last.PerformedAt,
+		})
+		switch {
+		case err == nil:
+			base[id] = NumericFloat(reading.Value)
+		case errors.Is(err, pgx.ErrNoRows):
+			// Nothing recorded that far back. The reading entered with the
+			// completion is the only baseline there is, and it is only
+			// unambiguous when the schedule watches a single meter.
+			if len(sched.MeterConditions) == 1 && last.MeterValue.Valid {
+				base[id] = NumericFloat(last.MeterValue)
+			}
+		default:
+			return h, fmt.Errorf("meter reading at completion: %w", err)
+		}
+	}
+
+	h.Meters, err = MeterStates(ctx, q, householdID, ids, base, s.clock.Now())
+	return h, err
+}
+
+func insertRevision(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID, taskID uuid.UUID,
+	in ScheduleInput,
+) (dbgen.ScheduleRevision, error) {
+	var localTime pgtype.Time
+	if !in.AllDay {
+		localTime = pgtype.Time{Microseconds: int64(in.LocalTime / time.Microsecond), Valid: true}
+	}
+	var dueOn pgtype.Date
+	if !in.DueOn.IsZero() {
+		dueOn = pgtype.Date{Time: in.DueOn, Valid: true}
+	}
+	var rrule, seasonStart, seasonEnd *string
+	if in.RRule != "" {
+		rrule = &in.RRule
+	}
+	if in.SeasonStart != "" {
+		seasonStart = &in.SeasonStart
+		seasonEnd = &in.SeasonEnd
+	}
+	var interval *int32
+	if in.IntervalDays > 0 {
+		v := int32(in.IntervalDays)
+		interval = &v
+	} else if in.MeterIntervalDays > 0 {
+		v := int32(in.MeterIntervalDays)
+		interval = &v
+	}
+
+	shift := in.Shift
+	if shift == "" {
+		shift = domain.ShiftNone
+	}
+
+	rev, err := q.CreateScheduleRevision(ctx, dbgen.CreateScheduleRevisionParams{
+		HouseholdID: householdID,
+		TaskID:      taskID,
+		Kind:        dbgen.ScheduleKind(in.Kind),
+		Timezone:    in.Timezone,
+		// Recorded so a later tzdb change is detectable rather than silently
+		// shifting every stored occurrence.
+		TzdbVersion:  tzdbVersion(),
+		AllDay:       in.AllDay,
+		LocalTime:    localTime,
+		Rrule:        rrule,
+		DueOn:        dueOn,
+		IntervalDays: interval,
+		WindowDays:   int32(in.WindowDays),
+		Shift:        dbgen.DayShift(shift),
+		SeasonStart:  seasonStart,
+		SeasonEnd:    seasonEnd,
+	})
+	if err != nil {
+		return dbgen.ScheduleRevision{}, fmt.Errorf("create schedule revision: %w", err)
+	}
+
+	for _, c := range in.MeterConditions {
+		var threshold pgtype.Numeric
+		if err := threshold.Scan(formatNumeric(c.Threshold)); err != nil {
+			return dbgen.ScheduleRevision{}, fmt.Errorf("meter threshold: %w", err)
+		}
+		if _, err := q.CreateMeterCondition(ctx, dbgen.CreateMeterConditionParams{
+			HouseholdID:        householdID,
+			ScheduleRevisionID: rev.ID,
+			MeterID:            c.MeterID,
+			Threshold:          threshold,
+		}); err != nil {
+			return dbgen.ScheduleRevision{}, fmt.Errorf("create meter condition: %w", err)
+		}
+	}
+	return rev, nil
+}
+
+func buildSchedule(in ScheduleInput) (domain.Schedule, error) {
+	loc, err := time.LoadLocation(in.Timezone)
+	if err != nil {
+		return domain.Schedule{}, fmt.Errorf("%w: %q", ErrInvalidZone, in.Timezone)
+	}
+
+	conds := make([]domain.MeterCondition, 0, len(in.MeterConditions))
+	for _, c := range in.MeterConditions {
+		conds = append(conds, domain.MeterCondition{
+			MeterID:   c.MeterID.String(),
+			Threshold: c.Threshold,
+		})
+	}
+
+	shift := in.Shift
+	if shift == "" {
+		shift = domain.ShiftNone
+	}
+
+	sched := domain.Schedule{
+		Kind:              in.Kind,
+		Location:          loc,
+		AllDay:            in.AllDay,
+		LocalTime:         in.LocalTime,
+		RRule:             in.RRule,
+		DueOn:             in.DueOn,
+		IntervalDays:      in.IntervalDays,
+		WindowDays:        in.WindowDays,
+		Shift:             shift,
+		SeasonStart:       in.SeasonStart,
+		SeasonEnd:         in.SeasonEnd,
+		MeterConditions:   conds,
+		MeterIntervalDays: in.MeterIntervalDays,
+	}
+	if err := sched.Validate(); err != nil {
+		return domain.Schedule{}, err
+	}
+	return sched, nil
+}
+
+// PreviewSchedule returns the next few dates a schedule would produce.
+//
+// It runs the same NextDue the scheduler runs, on the same domain.Schedule the
+// task would store, so what a form shows is what the task will actually do. A
+// preview built any other way is a second implementation to keep in step, and
+// the one people would trust is the wrong one.
+//
+// History is deliberately empty: this is what the schedule does for a task
+// nobody has completed yet, which is the question the form is asking. A meter
+// schedule depends on usage nobody has recorded, so its dates are the time
+// bound only, and the caller labels them as a forecast.
+func PreviewSchedule(in ScheduleInput, count int, from time.Time) ([]time.Time, error) {
+	sched, err := buildSchedule(in)
+	if err != nil {
+		return nil, err
+	}
+	if count < 1 {
+		count = 1
+	}
+	if count > 10 {
+		count = 10
+	}
+
+	out := make([]time.Time, 0, count)
+	cursor := from
+	for range count {
+		next, err := domain.NextDue(sched, domain.History{}, cursor)
+		if errors.Is(err, domain.ErrNoNextDue) {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		// A schedule that keeps proposing the same moment has one date, not
+		// count copies of it. A one-time schedule is the ordinary way here:
+		// with nothing completed, its answer never moves.
+		if len(out) > 0 && !next.After(out[len(out)-1]) {
+			break
+		}
+		out = append(out, next)
+		cursor = next
+	}
+	return out, nil
+}
+
+// Delete removes a task and retires everything that pointed at it.
+//
+// Cancelling the occurrences is not enough on its own. Each one may have a
+// completion link printed into a calendar event and a mapping to that event on
+// a provider Upkeepd cannot reach into, so both have to be retired here or the
+// chore stays in somebody's calendar with a live button on it.
+//
+// The attachment files go the same way an asset's do: the rows are taken by
+// the cascade, which cannot reach the filesystem, so their keys are handed to
+// a job enqueued in this transaction. Leaving them to the periodic orphan
+// sweep meant a day of bytes on disk that the quota, counted from the rows,
+// had already given back.
+func (s *Tasks) Delete(
+	ctx context.Context, householdID, taskID uuid.UUID, enqueue EnqueueInTx,
+) error {
+	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+
+		reason := "task deleted"
+		cancelled, err := q.CancelOccurrencesForTask(ctx, dbgen.CancelOccurrencesForTaskParams{
+			HouseholdID: householdID, TaskID: taskID, TerminalReason: &reason,
+		})
+		if err != nil {
+			return err
+		}
+		for _, occ := range cancelled {
+			if err := retire(ctx, q, householdID, occ.ID, task.Title, reason); err != nil {
+				return err
+			}
+		}
+
+		// The same lock an upload takes. Without it a file committed between
+		// the key query and the delete is cascaded with its key unseen, and
+		// its bytes wait for the next daily sweep. Holding it means an upload
+		// racing this either commits first, and is collected, or blocks and
+		// then fails on the foreign key with its own file already cleaned up.
+		if err := q.LockHouseholdQuota(ctx, householdID.String()); err != nil {
+			return err
+		}
+
+		keys, err := q.ListTaskAttachmentKeys(ctx, dbgen.ListTaskAttachmentKeysParams{
+			HouseholdID: householdID, TaskID: &taskID,
+		})
+		if err != nil {
+			return err
+		}
+
+		n, err := q.DeleteTask(ctx, dbgen.DeleteTaskParams{HouseholdID: householdID, ID: taskID})
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if len(keys) > 0 && enqueue != nil {
+			return enqueue(ctx, tx, householdID, keys)
+		}
+		return nil
+	})
+}
+
+// Reproject recomputes a task's occurrences from its current history.
+//
+// Needed after history arrives out of band, which is what an import does: the
+// task is created before its completions are known, so its first occurrence is
+// placed as though it had never been done.
+func (s *Tasks) Reproject(ctx context.Context, householdID, taskID uuid.UUID) error {
+	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if task.CurrentRevisionID == nil {
+			return nil
+		}
+
+		reason := "rescheduled from imported history"
+		superseded, err := q.SupersedeUnresolvedOccurrences(ctx, dbgen.SupersedeUnresolvedOccurrencesParams{
+			HouseholdID:    householdID,
+			TaskID:         taskID,
+			TerminalReason: &reason,
+		})
+		if err != nil {
+			return err
+		}
+		for _, old := range superseded {
+			if err := retire(ctx, q, householdID, old.ID, task.Title, reason); err != nil {
+				return err
+			}
+		}
+
+		rev, err := q.GetScheduleRevision(ctx, dbgen.GetScheduleRevisionParams{
+			HouseholdID: householdID, ID: *task.CurrentRevisionID,
+		})
+		if err != nil {
+			return err
+		}
+		sched, err := scheduleFromRevision(ctx, q, householdID, rev)
+		if err != nil {
+			return err
+		}
+		return s.project(ctx, q, householdID, task, rev, sched)
+	})
+}
+
+// projectionRefreshHorizon is how much future a fixed schedule must still
+// have before it is left alone.
+//
+// Measured from now rather than from the end of the projection window on
+// purpose. maxProjected caps how many rows one pass writes, so a frequent rule
+// fills far fewer than projectionWindow days and could never satisfy a test
+// pitched near that edge: it would be re-projected on every tick for ever.
+// Days of remaining future is the question that has an answer.
+const projectionRefreshHorizon = 14 * 24 * time.Hour
+
+// projectionRefreshBatch bounds one pass, so a household with many tasks is
+// worked through over several ticks rather than in one long transaction.
+const projectionRefreshBatch = 50
+
+// ExtendProjections tops up fixed schedules that are running out of dates.
+//
+// Only fixed schedules materialize ahead, and only creating, editing, or
+// closing an occurrence re-runs the projector. A weekly chore nobody completes
+// therefore reaches the end of its window and vanishes from the agenda, which
+// reads as the task having been deleted. The tick calls this so the window
+// keeps moving whether or not anyone touches the task.
+func (s *Tasks) ExtendProjections(ctx context.Context, householdID uuid.UUID) error {
+	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		ids, err := q.TasksNeedingProjection(ctx, dbgen.TasksNeedingProjectionParams{
+			HouseholdID: householdID,
+			Before: pgtype.Timestamptz{
+				Time:  s.clock.Now().Add(projectionRefreshHorizon),
+				Valid: true,
+			},
+			MaxRows: projectionRefreshBatch,
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, id := range ids {
+			task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: id})
+			if err != nil {
+				return err
+			}
+			if task.CurrentRevisionID == nil {
+				continue
+			}
+			rev, err := q.GetScheduleRevision(ctx, dbgen.GetScheduleRevisionParams{
+				HouseholdID: householdID, ID: *task.CurrentRevisionID,
+			})
+			if err != nil {
+				return err
+			}
+			sched, err := scheduleFromRevision(ctx, q, householdID, rev)
+			if err != nil {
+				// A revision naming a zone this build's tzdb does not have
+				// must not stop every other task being topped up.
+				continue
+			}
+			if err := s.project(ctx, q, householdID, task, rev, sched); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ApplyArchive brings a task's occurrences in line with an archive change,
+// inside the transaction that made it.
+//
+// Archiving only stamped the task, so its next occurrence stayed planned and
+// every calendar kept showing a chore the user had removed. Archiving now
+// retires the unresolved occurrences, which revokes their completion links and
+// queues their provider events for deletion. Restoring projects the task
+// again, because nothing else would.
+func (s *Tasks) ApplyArchive(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID uuid.UUID,
+	task dbgen.Task,
+	wasArchived bool,
+) error {
+	archived := task.ArchivedAt.Valid
+	switch {
+	case archived && !wasArchived:
+		reason := "task archived"
+		superseded, err := q.SupersedeUnresolvedOccurrences(ctx, dbgen.SupersedeUnresolvedOccurrencesParams{
+			HouseholdID:    householdID,
+			TaskID:         task.ID,
+			TerminalReason: &reason,
+		})
+		if err != nil {
+			return err
+		}
+		for _, old := range superseded {
+			if err := retire(ctx, q, householdID, old.ID, task.Title, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	case !archived && wasArchived && task.CurrentRevisionID != nil:
+		rev, err := q.GetScheduleRevision(ctx, dbgen.GetScheduleRevisionParams{
+			HouseholdID: householdID, ID: *task.CurrentRevisionID,
+		})
+		if err != nil {
+			return err
+		}
+		sched, err := scheduleFromRevision(ctx, q, householdID, rev)
+		if err != nil {
+			return err
+		}
+		return s.project(ctx, q, householdID, task, rev, sched)
+	default:
+		return nil
+	}
+}

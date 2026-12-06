@@ -1,0 +1,355 @@
+@import "tailwindcss";
+
+/* IBM Plex Sans, latin only. The CSP allows nothing but 'self', so the font is
+   bundled and served from the same origin rather than fetched from a CDN. Only
+   the weight axis is loaded: the app never sets a width. */
+@font-face {
+  font-family: "IBM Plex Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("../node_modules/@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+    U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212,
+    U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "IBM Plex Sans Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 700;
+  src: url("../node_modules/@fontsource-variable/ibm-plex-sans/files/ibm-plex-sans-latin-ext-wght-normal.woff2")
+    format("woff2-variations");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+    U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB,
+    U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* Dark mode is a class on <html>, not the bare media query, because the
+   preference is a three-way choice: follow the system, force light, force
+   dark. The toggle writes the class; theme.ts decides what it should be. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* One palette, two values each, defined once.
+ *
+ * Every colour in the app is a role rather than a shade: bg-surface, not
+ * bg-white dark:bg-slate-800. Hand-writing a dark: variant beside every light
+ * class is what left four screens unreadable in dark mode, because the variant
+ * is easy to forget and nothing catches it. A role that flips here cannot be
+ * forgotten anywhere else.
+ *
+ * The ground is neutral rather than warm, so chrome disappears behind
+ * tasks and the green accent carries the brand alone.
+ *
+ * Contrast was checked against WCAG AA (4.5:1 for body text, 3:1 for large
+ * text and control edges) on the surface each token actually sits on. */
+:root {
+  --paper: #f8f9fa;
+  --surface: #ffffff;
+  --surface-sunken: #e9ebed;
+  --surface-hover: #eff1f2;
+
+  --ink: #16181a;
+  --ink-muted: #565b62;
+  --ink-faint: #616970;
+
+  /* line separates, line-strong bounds a control. Only the second carries
+     meaning on its own, so only the second has to clear 3:1. */
+  --line: #e0e2e5;
+  --line-soft: #e9eaec;
+  --line-strong: #868c96;
+
+  --accent: #1f5f4e;
+  --accent-hover: #164a3c;
+  --accent-ink: #ffffff;
+  --accent-wash: #e2efe9;
+
+  --danger: #a32b1e;
+  --danger-ink: #ffffff;
+  --danger-wash: #fbe9e5;
+
+  --success: #2e6b36;
+  --success-wash: #e4efe2;
+
+  --warn: #8a5a11;
+  --warn-wash: #f8eedc;
+
+  /* Shadows carry an offset and a soft blur, tinted with the ink rather than
+     pure black, so a raised surface still belongs to the neutral ground. */
+  --shadow-e1: 0 1px 2px rgb(22 24 26 / 0.05), 0 1px 3px rgb(22 24 26 / 0.04);
+  --shadow-e2:
+    0 2px 4px -2px rgb(22 24 26 / 0.08), 0 8px 20px -6px rgb(22 24 26 / 0.12);
+  --shadow-e3:
+    0 4px 8px -4px rgb(22 24 26 / 0.1), 0 20px 48px -12px rgb(22 24 26 / 0.22);
+
+  --selection: #cfe4db;
+  --selection-ink: #12362c;
+}
+
+.dark {
+  --paper: #101214;
+  --surface: #1a1e20;
+  --surface-sunken: #14171a;
+  --surface-hover: #23282d;
+
+  --ink: #e9ebec;
+  --ink-muted: #a7adb4;
+  --ink-faint: #8e949b;
+
+  --line: #30353a;
+  --line-soft: #22262a;
+  --line-strong: #757c85;
+
+  --accent: #6fcfae;
+  --accent-hover: #8edcc1;
+  --accent-ink: #0b1f19;
+  --accent-wash: #16302a;
+
+  --danger: #f0938a;
+  --danger-ink: #2a0b09;
+  --danger-wash: #381915;
+
+  --success: #7ed694;
+  --success-wash: #16301c;
+
+  --warn: #e5b35f;
+  --warn-wash: #332512;
+
+  /* Shadow alone does not read on a dark ground, so elevation is carried
+     mostly by the surface step and a black shadow doing the settling. */
+  --shadow-e1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-e2:
+    0 2px 4px -2px rgb(0 0 0 / 0.5), 0 8px 20px -6px rgb(0 0 0 / 0.6);
+  --shadow-e3:
+    0 4px 8px -4px rgb(0 0 0 / 0.5), 0 20px 48px -12px rgb(0 0 0 / 0.7);
+
+  --selection: #1e4a3d;
+  --selection-ink: #d8f2e8;
+}
+
+/* `inline` resolves these to the custom properties rather than copying their
+   value, which is what makes one class work in both themes. */
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-surface-hover: var(--surface-hover);
+
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-ink-faint: var(--ink-faint);
+
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-line-strong: var(--line-strong);
+
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-wash: var(--accent-wash);
+
+  --color-danger: var(--danger);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-wash: var(--danger-wash);
+
+  --color-success: var(--success);
+  --color-success-wash: var(--success-wash);
+
+  --color-warn: var(--warn);
+  --color-warn-wash: var(--warn-wash);
+}
+
+@theme {
+  --font-sans:
+    "IBM Plex Sans Variable", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono:
+    ui-monospace, "SFMono-Regular", "IBM Plex Mono", Menlo, Consolas, monospace;
+
+  /* A short scale with obvious steps. Anything between two of these is a
+     decision nobody made. */
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.4375rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.3125rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.625rem;
+  --text-2xl--line-height: 2rem;
+
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+
+  --shadow-e1: var(--shadow-e1);
+  --shadow-e2: var(--shadow-e2);
+  --shadow-e3: var(--shadow-e3);
+
+  /* One easing for everything that moves. Exponential ease-out: fast to start,
+     long to settle, which is what makes a panel feel placed rather than flown. */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* The browser paints its own ground behind the page before React mounts, so
+   without this a dark theme flashes white on every load. */
+html {
+  background: var(--paper);
+  color-scheme: light;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  /* Plex reads a touch loose at UI sizes; a hair of negative tracking closes
+     it without touching the counters. */
+  letter-spacing: -0.006em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Headings tighten as they grow, which is what keeps a large line from
+   drifting apart. */
+h1,
+h2,
+h3 {
+  letter-spacing: -0.018em;
+  text-wrap: balance;
+}
+
+/* A number that changes in place must not move the text beside it. Dates,
+   counts, meter readings and durations all sit in aligned columns. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* The surfaces the browser draws are still part of the design. */
+::selection {
+  background: var(--selection);
+  color: var(--selection-ink);
+}
+
+:root {
+  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-width: thin;
+  accent-color: var(--accent);
+  caret-color: var(--accent);
+}
+
+::-webkit-scrollbar {
+  width: 0.625rem;
+  height: 0.625rem;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--line-strong);
+  background-clip: content-box;
+}
+
+/* One focus ring for the whole app, on the element the keyboard is actually
+   on. The offset ring stays visible on both the accent fill and the paper. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+a {
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: from-font;
+}
+
+/* Native controls follow color-scheme for their own chrome, but a date or
+   time input still needs its picker icon to be visible on a dark ground. */
+.dark input[type="date"]::-webkit-calendar-picker-indicator,
+.dark input[type="time"]::-webkit-calendar-picker-indicator {
+  filter: invert(1) opacity(0.7);
+}
+
+/* The arrow a native select draws is the operating system's, in a colour no
+   theme chose. It is turned off in selectClass and redrawn here, so it flips
+   with the palette like everything else. */
+:root {
+  --select-caret: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23616970' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 9 12 15.5 18.5 9'/%3E%3C/svg%3E");
+}
+
+.dark {
+  --select-caret: url("data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238e949b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 9 12 15.5 18.5 9'/%3E%3C/svg%3E");
+}
+
+/* A finger needs about 44px to hit a control reliably, a cursor does not. The
+   floor is applied where it is needed rather than to every button on every
+   device, which is what forced small toggles to override it. */
+@media (pointer: coarse) {
+  .ui-btn {
+    min-height: 2.75rem;
+  }
+
+  .ui-btn.size-8,
+  .ui-btn.h-8 {
+    min-height: 2.25rem;
+  }
+}
+
+/* The one authored moment: a dialog settles into place rather than appearing.
+   Everything else in the app is a state change on hover or focus. */
+@keyframes ui-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ui-rise {
+  from {
+    opacity: 0;
+    transform: translateY(1.25rem) scale(0.985);
+  }
+}
+
+/* The bottom bar and the sticky header sit against the notch and the home
+   indicator on an installed PWA. */
+@supports (padding: env(safe-area-inset-bottom)) {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Upkeepd">
+  <!-- The tab icon follows the theme, because the header wordmark does: it is
+       bg-accent, and the accent is a dark green on paper and a mint on dark.
+       Keep these four values in step with the accent and accent-ink tokens in
+       web/src/index.css. A double hyphen inside an XML comment makes the file
+       malformed, and browsers then show no icon. -->
+  <style>
+    :root { --brand: #1f5f4e; --brand-ink: #f8f9fa; }
+    @media (prefers-color-scheme: dark) {
+      :root { --brand: #6fcfae; --brand-ink: #0b1f19; }
+    }
+  </style>
+  <rect width="64" height="64" rx="14" fill="var(--brand)"/>
+  <g fill="none" stroke="var(--brand-ink)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M45.4 18.6A19 19 0 1 1 28.7 13.3"/>
+    <path d="M24 32.5 30 38.5 41 27"/>
+  </g>
+  <path d="M34.6 12.3 29.6 18.2 27.8 8.4Z" fill="var(--brand-ink)" stroke="var(--brand-ink)"
+        stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

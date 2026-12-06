@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Upkeepd API documentation</title>
+  </head>
+  <body>
+    <header class="docs-header">
+      <h1>Upkeepd API</h1>
+      <p>
+        Use Authorize to enter an API token from Settings. Requests change the
+        connected instance.
+      </p>
+      <p>
+        The token stays in memory for this page. Reload the page to clear it.
+      </p>
+      <nav aria-label="Documentation">
+        <a href="./">Back to Upkeepd</a>
+        <a href="./api-guide.md">API guide</a>
+        <a href="./llms-full.txt">LLM guide and MCP setup</a>
+        <a href="./openapi.json">OpenAPI JSON</a>
+        <span
+          class="docs-theme"
+          id="docs-theme"
+          role="group"
+          aria-label="Theme"
+        >
+          <button type="button" data-theme="light">Light</button>
+          <button type="button" data-theme="dark">Dark</button>
+          <button type="button" data-theme="system">System</button>
+        </span>
+      </nav>
+    </header>
+    <div id="swagger-ui"></div>
+    <script type="module" src="/src/api-docs.ts"></script>
+  </body>
+</html>
