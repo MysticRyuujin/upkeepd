@@ -43,15 +43,20 @@ or `eslint-disable` comment only for a single deliberate case, with the reason.
 
 ## Schema changes
 
-A deployment holds real data. Put each schema change in the next numbered file
-under `internal/store/migrations/`, with `-- +goose Up` and `-- +goose Down`
-sections. sqlc reads the same directory as its schema, so run `make dbgen`
-after a migration or a query change. Do not edit `internal/store/dbgen` by hand.
+Until the first public release, the schema is one file:
+`internal/store/migrations/00001_schema.sql`. Change the schema in that file.
+sqlc reads the same directory as its schema, so run `make dbgen` after a schema
+or a query change. Do not edit `internal/store/dbgen` by hand.
 
-Never edit an applied migration. Nothing warns you: goose sees the version
-applied and does nothing, and `/readyz` reports `"schema":"ok"` because the
-version it checks has not moved. The instance then runs new code against the
-old tables and fails only where the new ones are touched.
+An existing database does not pick the change up. Nothing warns you: goose sees
+version 1 applied and does nothing, and `/readyz` reports `"schema":"ok"`
+because the version it checks has not moved. The instance then runs new code
+against the old tables and fails only where the new ones are touched. Start
+from an empty database, or apply the same change to the existing one by hand.
+
+After the first release, each schema change goes in the next numbered file,
+with `-- +goose Up` and `-- +goose Down` sections, and an applied file is never
+edited.
 
 To start the local stack from an empty database, remove its data:
 

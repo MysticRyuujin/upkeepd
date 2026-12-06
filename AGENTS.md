@@ -2,7 +2,7 @@
 
 ## Project structure
 
-`cmd/upkeepd` contains the Go executable. `internal/api` handles HTTP requests; `internal/service` owns application operations. `internal/domain` defines scheduling rules. `internal/store` contains SQL queries, numbered migrations, and generated `dbgen` code. Calendar clients, workers, and the MCP bridge have separate internal packages.
+`cmd/upkeepd` contains the Go executable. `internal/api` handles HTTP requests; `internal/service` owns application operations. `internal/domain` defines scheduling rules. `internal/store` contains SQL queries, the schema migration, and generated `dbgen` code. Calendar clients, workers, and the MCP bridge have separate internal packages.
 
 `web/src` contains React and TypeScript source and colocated tests. Vite builds frontend assets into `internal/web/static/dist` for Go embedding. That directory is not tracked. `api/openapi.yaml` defines the API contract. Start with `docs/README.md` for maintained documentation.
 
@@ -45,4 +45,4 @@ PR descriptions should explain the change, link relevant issues, and list test r
 
 Keep tokens and local configuration out of commits. Never decrypt SOPS files in place; use `sops -d <file>`.
 
-A deployment holds real data, so never edit an applied migration: goose will not run it again. Add the next numbered file under `internal/store/migrations/`. Use fresh, isolated test databases. Preserve existing working-tree changes and local data. Update OpenAPI and LLM documentation when API behavior changes.
+Until the first public release, the schema is one file, `internal/store/migrations/00001_schema.sql`. Change the schema in that file and do not add numbered files. Goose does not run an applied file again, so a database that exists is not changed: say so when a change needs an existing deployment to be migrated by hand. After the first release, add the next numbered file and never edit an applied one. Use fresh, isolated test databases. Preserve existing working-tree changes and local data. Update OpenAPI and LLM documentation when API behavior changes.

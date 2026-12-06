@@ -197,7 +197,17 @@ CREATE TABLE households (
     week_start  smallint NOT NULL DEFAULT 1 CHECK (week_start BETWEEN 0 AND 6),
 
     created_at  timestamptz NOT NULL DEFAULT now(),
-    updated_at  timestamptz NOT NULL DEFAULT now()
+    updated_at  timestamptz NOT NULL DEFAULT now(),
+
+    -- A calendar event for a missed chore stays on the day it was due, in the
+    -- past where nobody looks. With this on, an open overdue chore is shown on
+    -- today instead, until somebody completes, skips, or snoozes it.
+    roll_overdue_events boolean NOT NULL DEFAULT false,
+
+    -- Completion links carry the epoch they were derived at. Raising it
+    -- withdraws every link issued before, which is the only way to take back a
+    -- URL that has already been copied out of a feed or a calendar.
+    link_epoch  integer NOT NULL DEFAULT 0
 );
 
 CREATE TABLE users (
@@ -240,6 +250,15 @@ CREATE TABLE users (
 
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now(),
+
+    -- An address the account has asked to move to. It becomes email only when
+    -- the link mailed to it is followed. Not unique on purpose: an unconfirmed
+    -- claim must not block the account that really holds the address.
+    pending_email text,
+    -- Incremented when every credential on the account is revoked. A sign-in
+    -- records the value it verified against, and the session insert matches
+    -- nothing when the value has moved.
+    credential_epoch integer NOT NULL DEFAULT 0,
 
     CONSTRAINT users_avatar_complete CHECK (
         (avatar_path IS NULL AND avatar_content_type IS NULL) OR
@@ -908,7 +927,11 @@ CREATE TABLE totp_secrets (
     -- Rejects a replayed code inside its validity window, which is the
     -- difference between TOTP and a static password over a tapped connection.
     last_used_step bigint,
-    created_at   timestamptz NOT NULL DEFAULT now()
+    created_at   timestamptz NOT NULL DEFAULT now(),
+
+    -- A six-digit code has a million values, so wrong ones are counted.
+    failed_attempts integer NOT NULL DEFAULT 0 CHECK (failed_attempts >= 0),
+    last_failed_at  timestamptz
 );
 
 CREATE TABLE recovery_codes (
@@ -1092,7 +1115,10 @@ CREATE TABLE auth_challenges (
     -- session for a WebAuthn one.
     payload   jsonb NOT NULL DEFAULT '{}'::jsonb,
     expires_at timestamptz NOT NULL,
-    created_at timestamptz NOT NULL DEFAULT now()
+    created_at timestamptz NOT NULL DEFAULT now(),
+    -- Hash of a cookie set when an SSO sign-in starts, so the callback
+    -- completes only in the browser that started it.
+    browser_hash bytea
 );
 
 CREATE INDEX auth_challenges_expiry_idx ON auth_challenges (expires_at);
@@ -1175,6 +1201,9 @@ CREATE TABLE completion_tokens (
     expires_at  timestamptz NOT NULL,
     revoked_at  timestamptz,
     used_at     timestamptz,
+    -- The household's link_epoch when the link was issued. The link acts only
+    -- while the household is still at that epoch.
+    link_epoch  integer NOT NULL DEFAULT 0,
 
     UNIQUE (household_id, token_hash),
     FOREIGN KEY (household_id, occurrence_id)
@@ -1291,7 +1320,10 @@ CREATE TABLE provider_credentials (
 CREATE TABLE calendar_accounts (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     household_id uuid NOT NULL REFERENCES households (id) ON DELETE CASCADE,
-    user_id      uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    -- Set null, not cascaded: the row and its credentials outlive a deleted
+    -- user, revoked, until the cleanup job has taken that user's events back
+    -- out of the provider.
+    user_id      uuid REFERENCES users (id) ON DELETE SET NULL,
     provider     calendar_provider NOT NULL,
 
     -- The provider's own identifier for the account, so reconnecting the same
@@ -1334,6 +1366,15 @@ CREATE TABLE calendar_accounts (
 
     created_at   timestamptz NOT NULL DEFAULT now(),
     updated_at   timestamptz NOT NULL DEFAULT now(),
+
+    -- Set when the member who connected the account leaves the household.
+    -- Sync writes nothing more to it; a cleanup job removes what was written
+    -- and then the row itself.
+    revoked_at   timestamptz,
+    -- The origin of a CalDAV calendar home that is not on the server the user
+    -- typed. It is the only other origin the account's password may be sent
+    -- to.
+    home_origin  text,
 
     UNIQUE (household_id, id),
     UNIQUE (household_id, provider, external_id)

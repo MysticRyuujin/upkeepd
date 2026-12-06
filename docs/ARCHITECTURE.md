@@ -2,7 +2,7 @@
 
 Upkeepd is a Go service with an embedded React frontend and a PostgreSQL database.
 The same binary serves HTTP, runs background workers, initializes the schema, or runs the stdio MCP bridge.
-Schema changes are numbered goose migrations. An applied migration is never edited.
+The schema is a goose migration. Until the first release it is one file, edited in place.
 
 ## Code boundaries
 
