@@ -31,6 +31,10 @@ export UPKEEPD_DATA_DIR=/var/lib/upkeepd
 The archive is written with mode 600. It contains the key to every provider
 credential, so store it as you would a password database.
 
+The script takes the password out of `UPKEEPD_ADMIN_DATABASE_URL` and gives it
+to `pg_dump` and `psql` as `PGPASSWORD`, so it does not show in the process
+list. Set `UPKEEPD_DB_USER` when the application role is not `upkeepd`.
+
 ### Stop the app first
 
 `backup.sh` refuses to run while anything is connected as the application role.
@@ -492,6 +496,9 @@ content security policy, so an uploaded file cannot run script on this origin.
 | ---------- | ------------------------------------------------------------------------------------------------ |
 | `/healthz` | The process is alive. Touches no dependency, so a database outage does not cause a restart loop. |
 | `/readyz`  | Safe to send traffic: the database answers, the schema matches, and tenant isolation is active.  |
+
+`/readyz` reports each check as `ok` or `failed`. The reason for a failure is
+in the server log, not in the response: the endpoint needs no sign-in.
 
 ### The isolation check
 

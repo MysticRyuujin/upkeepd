@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -729,7 +730,7 @@ func TestProjectionIsToppedUpAsTheHorizonApproaches(t *testing.T) {
 	// Far enough on that the task is inside the refresh horizon, without
 	// anyone having touched it.
 	f.clock.Advance(175 * 24 * time.Hour)
-	if err := f.tasks.ExtendProjections(ctx, f.household); err != nil {
+	if err := f.tasks.ExtendProjections(ctx, slog.New(slog.DiscardHandler), f.household); err != nil {
 		t.Fatalf("extend projections: %v", err)
 	}
 
@@ -897,5 +898,49 @@ func TestSkipAfterACompletionStillAdvancesTheSchedule(t *testing.T) {
 	want := skipped.DueAt.Time.AddDate(0, 0, 90).UTC().Format("2006-01-02")
 	if got := after[0].DueAt.Time.UTC().Format("2006-01-02"); got != want {
 		t.Errorf("next due %s, want %s (90 days after the skipped date)", got, want)
+	}
+}
+
+// A rule saved before the time parts were refused is still in the table.
+// Completing its occurrence reprojects the task, and a refusal there would
+// roll the completion back.
+func TestCompletingATaskWithAStoredTimePartRule(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	task, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household,
+		Title:       "Feed the cat",
+		Schedule: ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "America/Chicago",
+			LocalTime: 7 * time.Hour, RRule: "FREQ=DAILY",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`UPDATE schedule_revisions SET rrule = 'FREQ=DAILY;BYHOUR=7' WHERE task_id = $1`, task.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("store the old rule: %v", err)
+	}
+
+	open := f.unresolved(t, task.ID)
+	if len(open) == 0 {
+		t.Fatal("the task projected nothing")
+	}
+	res, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID:  f.household,
+		OccurrenceID: open[0].ID,
+		Source:       dbgen.CompletionSourceWeb,
+		ActorUserID:  &f.user,
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if res.NextDue == nil {
+		t.Error("completion produced no next occurrence")
 	}
 }

@@ -2211,6 +2211,10 @@ paths:
         routes. An invitation is the third way into a household, and without
         the same rule an admin invites themselves at a second address as an
         owner and outranks the person who invited them.
+
+
+        A household can have 20 invitations waiting at once. An expired or
+        accepted invitation does not count.
       requestBody:
         required: true
         content:
@@ -2227,6 +2231,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Invite" }
+        "400":
+          description: >
+            The address or role is not valid, or the household already has 20
+            invitations waiting.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "409":
           description: That person is already a member.
           content:
@@ -2401,8 +2412,13 @@ paths:
       tags: [auth]
       summary: Ask for a password reset link
       description: >
-        Answers the same way whether or not the address has an account.
-        Reporting the difference would turn this into an account enumerator.
+        Answers the same way whether or not the address has an account, and
+        before the address is looked up. Reporting the difference, in the body
+        or in the response time, would turn this into an account enumerator.
+
+        The link is issued and sent after the response. A second request for
+        the same account inside 2 minutes sends nothing. The server runs a
+        bounded number of resets at once and drops a request past that bound.
       requestBody:
         required: true
         content:
@@ -2490,9 +2506,15 @@ paths:
       summary: Send a confirmation link to your address
       description: >
         Goes to `pending_email` when an address change is waiting, and to the
-        current address otherwise.
+        current address otherwise. A second request inside 2 minutes returns
+        429 `link_just_sent`.
       responses:
         "202": { description: Sent }
+        "429":
+          description: A link was sent in the last 2 minutes. See `Retry-After`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "503":
           description: No SMTP relay is configured on this instance.
           content:
@@ -3072,8 +3094,15 @@ paths:
         configuration is the kind nobody can debug: the overview reports
         `from_env` so the screen can show it read-only instead.
 
-        An empty password leaves the stored one alone, so the host can be
-        edited without retyping a secret the screen never shows back.
+        An empty password leaves the stored one alone, so a field can be
+        edited without retyping a secret the screen never shows back. The
+        stored password does not follow the settings to another destination:
+        a change of `host`, `port`, or `tls`, or setting `insecure_skip_verify`,
+        needs the password again. A relay saved with no `username` keeps no
+        password.
+
+        Needs a browser session. An API token is refused, including an
+        `admin` token of an administrator.
       requestBody:
         required: true
         content:
@@ -3094,16 +3123,24 @@ paths:
         "200":
           description: Saved, returning the refreshed overview.
         "400":
-          description: Rejected, or pinned by the environment.
+          description: >
+            Rejected, pinned by the environment, or the destination changed
+            and no password was given.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Not an instance administrator, or an API token.
     delete:
       tags: [admin]
       summary: Remove the mail relay
-      description: Disables invitations, password resets, and confirmation.
+      description: >
+        Disables invitations, password resets, and confirmation. Needs a
+        browser session.
       responses:
         "204": { description: Removed }
+        "403":
+          description: Not an instance administrator, or an API token.
 
   /admin/settings/access:
     put:
@@ -3148,8 +3185,12 @@ paths:
       summary: Set the single sign-on provider
       description: >
         Any provider publishing a discovery document. The client secret is
-        stored encrypted; an empty one leaves the stored value alone. Refused
-        when `UPKEEPD_OIDC_ISSUER` is set.
+        stored encrypted; an empty one leaves the stored value alone. A change
+        of `issuer` needs the client secret again, because the stored one is
+        not sent to another issuer. Refused when `UPKEEPD_OIDC_ISSUER` is set.
+
+        Needs a browser session. An API token is refused, including an
+        `admin` token of an administrator.
 
         Saving drops the cached discovery document, so a changed provider
         applies at the next sign-in rather than the next restart.
@@ -3174,15 +3215,22 @@ paths:
         "200":
           description: Saved, returning the refreshed overview.
         "400":
-          description: Rejected, or pinned by the environment.
+          description: >
+            Rejected, pinned by the environment, or the issuer changed and no
+            client secret was given.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Not an instance administrator, or an API token.
     delete:
       tags: [admin]
       summary: Remove the sign-on provider
+      description: Needs a browser session.
       responses:
         "204": { description: Removed }
+        "403":
+          description: Not an instance administrator, or an API token.
 
   /admin/mail/test:
     post:
@@ -4210,7 +4258,14 @@ components:
           type: string
           pattern: "^[0-2][0-9]:[0-5][0-9]$"
           description: Wall-clock time of day. Required unless all_day.
-        rrule: { type: string, examples: ["FREQ=WEEKLY;BYDAY=TU"] }
+        rrule:
+          type: string
+          maxLength: 512
+          examples: ["FREQ=WEEKLY;BYDAY=TU"]
+          description: >
+            `FREQ` is `DAILY`, `WEEKLY`, `MONTHLY`, or `YEARLY`. `BYHOUR`,
+            `BYMINUTE`, and `BYSECOND` are refused: `local_time` carries the
+            time of day. `BYSETPOS` takes at most 4 positions.
         due_on:
           type: string
           format: date

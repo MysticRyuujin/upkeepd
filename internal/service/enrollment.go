@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -35,6 +37,20 @@ const (
 	// somebody's inbox, and stops a fresh code being issued so often that the
 	// window it lives in never closes.
 	SecondFactorResendInterval = 60 * time.Second
+
+	// LinkResendInterval is how long a password reset or a confirmation link
+	// stands before the same account can be sent another.
+	LinkResendInterval = 2 * time.Minute
+
+	// MaxLiveInvites bounds the invitations one household can have
+	// outstanding, and so the mail one household admin can cause.
+	MaxLiveInvites = 20
+
+	// maxPendingResets bounds the password resets in flight. A request past
+	// it is dropped, whatever address it names.
+	maxPendingResets = 8
+
+	passwordResetTimeout = 30 * time.Second
 )
 
 var (
@@ -50,6 +66,9 @@ var (
 
 	// ErrCodeJustSent asks the caller to wait rather than sending again.
 	ErrCodeJustSent = errors.New("a code was just sent")
+
+	// ErrLinkJustSent is the same answer for a confirmation link.
+	ErrLinkJustSent = errors.New("a link was just sent")
 )
 
 // Enrollment owns the flows that arrive by email: household invites, password
@@ -61,6 +80,15 @@ type Enrollment struct {
 	baseURL string
 	// configuredEmail is the normalized UPKEEPD_ADMIN_EMAIL, or empty.
 	configuredEmail string
+
+	// Password resets run after their request has been answered. background
+	// is their parent context, and Close cancels it and waits for them.
+	background context.Context
+	cancel     context.CancelFunc
+	resets     chan struct{}
+	mu         sync.Mutex
+	closed     bool
+	inFlight   sync.WaitGroup
 }
 
 // WithConfiguredAdmin reserves the address the deployment names as its
@@ -79,7 +107,21 @@ func NewEnrollment(db *store.Pool, mailer *mail.Sender, clock domain.Clock, base
 	if clock == nil {
 		clock = domain.SystemClock()
 	}
-	return &Enrollment{db: db, mailer: mailer, clock: clock, baseURL: strings.TrimSuffix(baseURL, "/")}
+	background, cancel := context.WithCancel(context.Background())
+	return &Enrollment{
+		db: db, mailer: mailer, clock: clock, baseURL: strings.TrimSuffix(baseURL, "/"),
+		background: background, cancel: cancel,
+		resets: make(chan struct{}, maxPendingResets),
+	}
+}
+
+// Close stops the password resets still in flight and waits for them.
+func (e *Enrollment) Close() {
+	e.mu.Lock()
+	e.closed = true
+	e.mu.Unlock()
+	e.cancel()
+	e.inFlight.Wait()
 }
 
 // MailConfigured reports whether these flows are available at all.
@@ -155,6 +197,21 @@ func (e *Enrollment) Invite(
 			return err
 		}
 		hhName = hh.Name
+
+		// Locked so two invitations sent at once cannot both count one below
+		// the limit.
+		if err := q.LockHouseholdInvites(ctx, householdID.String()); err != nil {
+			return err
+		}
+		live, err := q.CountLiveHouseholdInvites(ctx, &householdID)
+		if err != nil {
+			return err
+		}
+		if live >= MaxLiveInvites {
+			return badInput(fmt.Sprintf(
+				"this household already has %d invitations waiting. Revoke one, or wait for one to be accepted or to expire",
+				MaxLiveInvites))
+		}
 
 		out, err = q.CreateAuthToken(ctx, dbgen.CreateAuthTokenParams{
 			TokenHash:   hash,
@@ -339,6 +396,40 @@ func (e *Enrollment) RevokeInvite(ctx context.Context, householdID uuid.UUID, to
 	})
 }
 
+// StartPasswordReset begins a password reset and returns before it has looked
+// the address up.
+//
+// The lookup, the token, and the send take measurably longer for an address
+// that has an account. Run inside the request, that difference tells a caller
+// which addresses are registered, whatever the response says.
+func (e *Enrollment) StartPasswordReset(log *slog.Logger, email string) error {
+	if err := e.requireMail(); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return nil
+	}
+	select {
+	case e.resets <- struct{}{}:
+	default:
+		log.Warn("password reset dropped: too many are in flight")
+		return nil
+	}
+	e.inFlight.Add(1)
+	go func() {
+		defer e.inFlight.Done()
+		defer func() { <-e.resets }()
+		ctx, cancel := context.WithTimeout(e.background, passwordResetTimeout)
+		defer cancel()
+		if err := e.RequestPasswordReset(ctx, email); err != nil {
+			log.Error("password reset failed", "error", err)
+		}
+	}()
+	return nil
+}
+
 // RequestPasswordReset emails a reset link.
 //
 // It reports success whether or not the address exists. Saying "no such
@@ -352,6 +443,7 @@ func (e *Enrollment) RequestPasswordReset(ctx context.Context, email string) err
 	var (
 		user   dbgen.User
 		secret string
+		hash   []byte
 		found  bool
 	)
 	err := e.db.Unscoped(ctx, func(tx pgx.Tx) error {
@@ -364,8 +456,33 @@ func (e *Enrollment) RequestPasswordReset(ctx context.Context, email string) err
 		if err != nil {
 			return err
 		}
+		// User row before tokens, the order every other writer of this
+		// account's tokens takes.
+		if err := q.LockUser(ctx, u.ID); err != nil {
+			return err
+		}
+		u, err = q.GetUserByID(ctx, u.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		if u.DisabledAt.Valid {
 			return nil
+		}
+
+		// Anyone can ask for a reset in somebody else's name, so a repeat
+		// sends nothing rather than filling that person's inbox.
+		existing, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
+			UserID: &u.ID, Purpose: dbgen.TokenPurposePasswordReset,
+		})
+		if err == nil {
+			if e.clock.Now().Sub(existing.CreatedAt.Time) < LinkResendInterval {
+				return nil
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
 		user, found = u, true
 
@@ -377,7 +494,6 @@ func (e *Enrollment) RequestPasswordReset(ctx context.Context, email string) err
 			return err
 		}
 
-		var hash []byte
 		secret, hash, err = auth.NewToken()
 		if err != nil {
 			return err
@@ -403,7 +519,30 @@ func (e *Enrollment) RequestPasswordReset(ctx context.Context, email string) err
 
 	msg := mail.PasswordReset(user.DisplayName, e.link("reset", secret), int(PasswordResetLifetime/time.Hour))
 	msg.To = user.Email
-	return e.mailer.Send(ctx, msg)
+	if err := e.mailer.Send(ctx, msg); err != nil {
+		e.discardUnsent(ctx, user.ID, hash)
+		return err
+	}
+	return nil
+}
+
+// discardUnsent withdraws a link whose message the relay did not take, so the
+// resend interval does not hold back the next attempt for a link nobody got.
+//
+// A send that ended with its context is left alone: the relay may still have
+// accepted the message.
+func (e *Enrollment) discardUnsent(ctx context.Context, userID uuid.UUID, hash []byte) {
+	if ctx.Err() != nil {
+		return
+	}
+	_ = e.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := q.LockUser(ctx, userID); err != nil {
+			return err
+		}
+		_, err := q.DeleteAuthToken(ctx, hash)
+		return err
+	})
 }
 
 // ResetPassword consumes a reset token and sets a new password.
@@ -506,6 +645,16 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 		if err := q.LockUser(ctx, user.ID); err != nil {
 			return err
 		}
+		existing, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
+			UserID: &user.ID, Purpose: dbgen.TokenPurposeEmailVerify,
+		})
+		if err == nil {
+			if e.clock.Now().Sub(existing.CreatedAt.Time) < LinkResendInterval {
+				return ErrLinkJustSent
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		if _, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{
 			UserID: &user.ID, Purpose: dbgen.TokenPurposeEmailVerify,
 		}); err != nil {
@@ -516,7 +665,7 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 		// is proof that somebody reads one mailbox; without the binding, following an old link after the
 		// address changed would mark the new one confirmed on the strength of
 		// reading the old one.
-		_, err := q.CreateAuthToken(ctx, dbgen.CreateAuthTokenParams{
+		_, err = q.CreateAuthToken(ctx, dbgen.CreateAuthTokenParams{
 			TokenHash: hash,
 			Purpose:   dbgen.TokenPurposeEmailVerify,
 			UserID:    &user.ID,
@@ -530,7 +679,11 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 
 	msg := mail.VerifyEmail(user.DisplayName, e.link("verify", secret), int(VerifyEmailLifetime/time.Hour))
 	msg.To = to
-	return e.mailer.Send(ctx, msg)
+	if err := e.mailer.Send(ctx, msg); err != nil {
+		e.discardUnsent(ctx, user.ID, hash)
+		return err
+	}
+	return nil
 }
 
 // VerifyEmail consumes a verification token for the signed-in account.

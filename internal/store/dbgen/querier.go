@@ -58,6 +58,9 @@ type Querier interface {
 	CountAssetsOfType(ctx context.Context, arg CountAssetsOfTypeParams) (int64, error)
 	CountChildAssets(ctx context.Context, arg CountChildAssetsParams) (int64, error)
 	CountJobsByState(ctx context.Context) ([]CountJobsByStateRow, error)
+	// Invitations that could still be accepted. ListHouseholdInvites also returns
+	// expired rows, which must not count against the limit.
+	CountLiveHouseholdInvites(ctx context.Context, householdID *uuid.UUID) (int64, error)
 	CountOIDCIdentities(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountOpenOccurrences(ctx context.Context, arg CountOpenOccurrencesParams) (int64, error)
 	CountOwners(ctx context.Context, householdID uuid.UUID) (int64, error)
@@ -406,6 +409,8 @@ type Querier interface {
 	// empty database can both see no administrator under READ COMMITTED, so both
 	// would create one; the same lock protects demoting or disabling the last one.
 	LockBootstrap(ctx context.Context) error
+	// Serializes the invitation limit check for one household.
+	LockHouseholdInvites(ctx context.Context, dollar_1 string) error
 	// Serializes the "a household must keep an owner" check.
 	//
 	// Counting owners and then writing are two statements, and under READ
@@ -417,6 +422,10 @@ type Querier interface {
 	// Serializes the attachment quota check for one household. Transaction-scoped,
 	// so it releases on commit or rollback without any unlock path to forget.
 	LockHouseholdQuota(ctx context.Context, dollar_1 string) error
+	// Serializes the writers of one setting. A row lock cannot do it: the row may
+	// not exist yet, and the save decides from what it read whether the stored
+	// secret may stay.
+	LockInstanceSetting(ctx context.Context, name string) error
 	// Locked, so a completion by link and a withdrawal of the links run one after
 	// the other: BumpLinkEpoch updates this row and waits for the completion.
 	LockLinkEpoch(ctx context.Context, id uuid.UUID) (int32, error)
@@ -611,6 +620,8 @@ type Querier interface {
 	// expiry out so a long-lived event does not lose its link mid-life.
 	UpsertCompletionToken(ctx context.Context, arg UpsertCompletionTokenParams) (CompletionToken, error)
 	UpsertExternalEvent(ctx context.Context, arg UpsertExternalEventParams) (ExternalEvent, error)
+	// Returns no row when keep_secret is asked for and nothing is stored: there is
+	// no secret to keep, and inserting would save the setting without one.
 	UpsertInstanceSetting(ctx context.Context, arg UpsertInstanceSettingParams) (InstanceSetting, error)
 	UpsertNotificationSettings(ctx context.Context, arg UpsertNotificationSettingsParams) (NotificationSetting, error)
 	// Idempotent among live occurrences, so re-running the projector cannot create

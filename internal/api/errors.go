@@ -79,6 +79,11 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		message = "A code was just sent. Check your inbox, then try again in a minute."
 		w.Header().Set("Retry-After", "60")
 
+	case errors.Is(err, service.ErrLinkJustSent):
+		status, code = http.StatusTooManyRequests, "link_just_sent"
+		message = "A link was just sent. Check your inbox, then try again in two minutes."
+		w.Header().Set("Retry-After", "120")
+
 	case errors.Is(err, service.ErrTOTPNotEnrolled):
 		status, code = http.StatusConflict, "totp_not_enrolled"
 		message = "Two-factor authentication is not set up on this account."
@@ -294,9 +299,3 @@ func writeJSONError(
 
 // errBadRequest marks a client input problem whose message is safe to show.
 var errBadRequest = errors.New("bad request")
-
-// isInvalidInput reports whether an error is one the caller can correct, and
-// so is safe to surface verbatim rather than swallow.
-func isInvalidInput(err error) bool {
-	return errors.Is(err, service.ErrInvalidInput) || errors.Is(err, errBadRequest)
-}

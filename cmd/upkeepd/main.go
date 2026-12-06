@@ -369,7 +369,11 @@ func serve() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	err = httpSrv.Shutdown(shutdownCtx)
+	// After the listener, so no request can start a reset behind this, and
+	// before the pool closes under one.
+	enrollment.Close()
+	return err
 }
 
 // sourceOf names where a setting came from, so a surprising value is traceable

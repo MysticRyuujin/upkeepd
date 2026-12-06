@@ -2,10 +2,8 @@ package api
 
 import (
 	"encoding/base64"
-	"errors"
 	"net/http"
 
-	"github.com/MysticRyuujin/upkeepd/internal/mail"
 	"github.com/MysticRyuujin/upkeepd/internal/service"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
@@ -132,8 +130,10 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"household_id": householdID})
 }
 
-// handleRequestPasswordReset always answers the same way. Reporting whether an
-// address is known would turn this form into an account enumerator.
+// handleRequestPasswordReset always answers the same way, and before the
+// address has been looked up. Reporting whether an address is known, in the
+// body or in how long the answer takes, would turn this form into an account
+// enumerator.
 func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email string `json:"email"`
@@ -143,16 +143,11 @@ func (s *Server) handleRequestPasswordReset(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := s.enrollment.RequestPasswordReset(r.Context(), body.Email); err != nil {
-		// A relay that is not configured is worth telling the user about:
-		// they would otherwise wait for a message nobody can send. Anything
-		// else is logged and swallowed, so a delivery failure cannot be used
-		// to tell a known address from an unknown one.
-		if isInvalidInput(err) || errors.Is(err, mail.ErrNotConfigured) {
-			writeError(w, r, s.log, err)
-			return
-		}
-		s.log.ErrorContext(r.Context(), "password reset failed", "error", err)
+	// A relay that is not configured is worth telling the user about: they
+	// would otherwise wait for a message nobody can send.
+	if err := s.enrollment.StartPasswordReset(s.log, body.Email); err != nil {
+		writeError(w, r, s.log, err)
+		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"message": "If that address has an account, a reset link is on its way.",

@@ -339,14 +339,14 @@ func TestInstanceSettingsAreEditableAndSecretsStayServerSide(t *testing.T) {
 
 	// An empty password keeps the stored one rather than clearing it.
 	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/smtp", map[string]any{
-		"host": "smtp2.example.com", "from": "upkeepd@example.com", "tls": "starttls",
+		"host": "smtp.example.com", "port": 587, "from": "chores@example.com", "tls": "starttls",
 		"username": "upkeepd",
 	}); resp.StatusCode != http.StatusOK {
-		t.Fatalf("editing the host without the password was refused")
+		t.Fatalf("editing the from address without the password was refused")
 	}
 	_, after := c.do(http.MethodGet, "/api/v1/admin", nil)
 	if after["mail"].(map[string]any)["settings"].(map[string]any)["has_password"] != true {
-		t.Error("the stored password was lost when the host was edited")
+		t.Error("the stored password was lost when the from address was edited")
 	}
 
 	// Now that a relay exists, the flows that need one stop refusing.
@@ -431,6 +431,115 @@ func TestAdminSettingsRefuseNonAdmins(t *testing.T) {
 		"host": "smtp.example.com", "from": "x@example.com",
 	}); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("saving SMTP as a plain user = %d, want 403", resp.StatusCode)
+	}
+}
+
+// A stored password or client secret was given for one destination. Whoever
+// can edit the settings must not be able to have it sent somewhere else by
+// changing the destination and leaving the secret blank.
+func TestStoredSecretsDoNotFollowSettingsToANewDestination(t *testing.T) {
+	c := newTestServer(t)
+	c.grantAdmin(c.register())
+	t.Cleanup(func() {
+		c.do(http.MethodDelete, "/api/v1/admin/settings/smtp", nil)
+		c.do(http.MethodDelete, "/api/v1/admin/settings/sso", nil)
+	})
+
+	relay := func(change map[string]any) map[string]any {
+		body := map[string]any{
+			"host": "smtp.example.com", "port": 587, "from": "chores@example.com",
+			"tls": "starttls", "username": "upkeepd",
+		}
+		for k, v := range change {
+			body[k] = v
+		}
+		return body
+	}
+	hasPassword := func() any {
+		_, overview := c.do(http.MethodGet, "/api/v1/admin", nil)
+		return overview["mail"].(map[string]any)["settings"].(map[string]any)["has_password"]
+	}
+
+	if resp, body := c.do(http.MethodPut, "/api/v1/admin/settings/smtp",
+		relay(map[string]any{"password": "hunter2"})); resp.StatusCode != http.StatusOK {
+		t.Fatalf("save smtp = %d %v", resp.StatusCode, body)
+	}
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/smtp",
+		relay(map[string]any{"from": "upkeepd@example.com"})); resp.StatusCode != http.StatusOK {
+		t.Errorf("editing the from address without the password = %d, want 200", resp.StatusCode)
+	}
+	for name, change := range map[string]map[string]any{
+		"host":       {"host": "smtp2.example.com"},
+		"port":       {"port": 2525},
+		"encryption": {"tls": "implicit"},
+		"unverified": {"insecure_skip_verify": true},
+	} {
+		if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/smtp", relay(change)); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("changing the %s without the password = %d, want 400", name, resp.StatusCode)
+		}
+	}
+	if hasPassword() != true {
+		t.Error("a refused change lost the stored password")
+	}
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/smtp",
+		relay(map[string]any{"host": "smtp2.example.com", "password": "hunter3"})); resp.StatusCode != http.StatusOK {
+		t.Errorf("changing the host with its password = %d, want 200", resp.StatusCode)
+	}
+
+	// A relay with no username is sent no password, so the stored one goes
+	// rather than waiting for a username to be added on the new host.
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/smtp", map[string]any{
+		"host": "relay.internal", "port": 25, "from": "chores@example.com", "tls": "none",
+	}); resp.StatusCode != http.StatusOK {
+		t.Errorf("switching to an unauthenticated relay = %d, want 200", resp.StatusCode)
+	}
+	if hasPassword() != false {
+		t.Error("the password outlived the username it was for")
+	}
+
+	provider := map[string]any{
+		"issuer": "https://accounts.example.com", "client_id": "abc", "client_secret": "s3cr3t",
+	}
+	if resp, body := c.do(http.MethodPut, "/api/v1/admin/settings/sso", provider); resp.StatusCode != http.StatusOK {
+		t.Fatalf("save sso = %d %v", resp.StatusCode, body)
+	}
+	delete(provider, "client_secret")
+	provider["label"] = "Example"
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/sso", provider); resp.StatusCode != http.StatusOK {
+		t.Errorf("editing the label without the secret = %d, want 200", resp.StatusCode)
+	}
+	provider["issuer"] = "https://elsewhere.example.com"
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/sso", provider); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("changing the issuer without the secret = %d, want 400", resp.StatusCode)
+	}
+	provider["client_secret"] = "another"
+	if resp, _ := c.do(http.MethodPut, "/api/v1/admin/settings/sso", provider); resp.StatusCode != http.StatusOK {
+		t.Errorf("changing the issuer with its secret = %d, want 200", resp.StatusCode)
+	}
+}
+
+// An admin-scoped token reaches the account routes. It must not reach the
+// relay or the provider: either write repoints where credentials are sent.
+func TestRelayAndProviderSettingsRefuseAnAPIToken(t *testing.T) {
+	c := newTestServer(t)
+	c.grantAdmin(c.register())
+
+	_, body := c.do(http.MethodPost, "/api/v1/tokens",
+		map[string]any{"name": "ops", "scopes": []string{"admin"}})
+	token := body["token"].(string)
+
+	if resp, _ := c.bearer(http.MethodGet, "/api/v1/admin", token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin overview from an admin token = %d, want 200", resp.StatusCode)
+	}
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPut, "/api/v1/admin/settings/smtp"},
+		{http.MethodDelete, "/api/v1/admin/settings/smtp"},
+		{http.MethodPut, "/api/v1/admin/settings/sso"},
+		{http.MethodDelete, "/api/v1/admin/settings/sso"},
+	} {
+		if resp, _ := c.bearer(route.method, route.path, token); resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s %s from an admin token = %d, want 403", route.method, route.path, resp.StatusCode)
+		}
 	}
 }
 

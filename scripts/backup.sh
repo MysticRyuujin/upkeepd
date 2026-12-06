@@ -15,6 +15,11 @@
 # UPKEEPD_ADMIN_DATABASE_URL to a superuser or BYPASSRLS connection.
 set -euo pipefail
 
+# The archive holds the instance secret and every household's data, and so do
+# the intermediate files. Nothing here may be readable by another user even for
+# the moment before a chmod.
+umask 077
+
 # --live accepts an archive that may be internally inconsistent, for the case
 # where taking the instance down is worse than the risk. Without it, a backup
 # taken while somebody is uploading can capture a row whose file it missed, and
@@ -49,12 +54,21 @@ MSG
     exit 1
 fi
 
+# A command line is readable by every user on the host through ps, so the
+# password leaves the URL and reaches libpq through the environment.
+if [[ "$ADMIN_URL" =~ ^([a-zA-Z]+://[^:/@]*):([^@]*)@(.*)$ ]]; then
+    encoded=${BASH_REMATCH[2]//\\/\\\\}
+    PGPASSWORD=$(printf '%b' "${encoded//%/\\x}")
+    export PGPASSWORD
+    ADMIN_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
+fi
+
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
 
 # Refuse a live instance unless --live accepts what that costs. The app role is
 # the one Upkeepd serves with, so a connection under it is a writer that can
 # land between the two halves of this backup.
-APP_ROLE=${UPKEEPD_DB_ROLE:-upkeepd}
+APP_ROLE=${UPKEEPD_DB_USER:-upkeepd}
 if [ "$LIVE" -eq 0 ]; then
     writers=$(psql "$ADMIN_URL" -tAX -c \
         "SELECT count(*) FROM pg_stat_activity

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -725,7 +726,11 @@ const projectionRefreshBatch = 50
 // therefore reaches the end of its window and vanishes from the agenda, which
 // reads as the task having been deleted. The tick calls this so the window
 // keeps moving whether or not anyone touches the task.
-func (s *Tasks) ExtendProjections(ctx context.Context, householdID uuid.UUID) error {
+//
+// Each task is projected in a savepoint. One stored schedule that fails must
+// not roll back the rest of the batch, and the tick must still go on to
+// promote what is due.
+func (s *Tasks) ExtendProjections(ctx context.Context, log *slog.Logger, householdID uuid.UUID) error {
 	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
@@ -761,8 +766,13 @@ func (s *Tasks) ExtendProjections(ctx context.Context, householdID uuid.UUID) er
 				// must not stop every other task being topped up.
 				continue
 			}
-			if err := s.project(ctx, q, householdID, task, rev, sched); err != nil {
-				return err
+			if err := attempt(ctx, tx, func(q *dbgen.Queries) error {
+				return s.project(ctx, q, householdID, task, rev, sched)
+			}); err != nil {
+				if ctx.Err() != nil {
+					return err
+				}
+				log.Error("extend projection", "household", householdID, "task", id, "error", err)
 			}
 		}
 		return nil

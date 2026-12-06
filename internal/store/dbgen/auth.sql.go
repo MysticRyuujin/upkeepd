@@ -203,6 +203,21 @@ func (q *Queries) CountAdmins(ctx context.Context) (int64, error) {
 	return count, err
 }
 
+const countLiveHouseholdInvites = `-- name: CountLiveHouseholdInvites :one
+SELECT count(*) FROM auth_tokens
+WHERE household_id = $1 AND purpose = 'invite'
+  AND consumed_at IS NULL AND expires_at > now()
+`
+
+// Invitations that could still be accepted. ListHouseholdInvites also returns
+// expired rows, which must not count against the limit.
+func (q *Queries) CountLiveHouseholdInvites(ctx context.Context, householdID *uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countLiveHouseholdInvites, householdID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countOIDCIdentities = `-- name: CountOIDCIdentities :one
 SELECT count(*) FROM oidc_identities WHERE user_id = $1
 `
@@ -1360,6 +1375,28 @@ func (q *Queries) LockBootstrap(ctx context.Context) error {
 	return err
 }
 
+const lockHouseholdInvites = `-- name: LockHouseholdInvites :exec
+SELECT pg_advisory_xact_lock(hashtext('upkeepd.household_invites'), hashtext($1::text))
+`
+
+// Serializes the invitation limit check for one household.
+func (q *Queries) LockHouseholdInvites(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, lockHouseholdInvites, dollar_1)
+	return err
+}
+
+const lockInstanceSetting = `-- name: LockInstanceSetting :exec
+SELECT pg_advisory_xact_lock(hashtext('upkeepd.instance_setting'), hashtext($1::text))
+`
+
+// Serializes the writers of one setting. A row lock cannot do it: the row may
+// not exist yet, and the save decides from what it read whether the stored
+// secret may stay.
+func (q *Queries) LockInstanceSetting(ctx context.Context, name string) error {
+	_, err := q.db.Exec(ctx, lockInstanceSetting, name)
+	return err
+}
+
 const lockUser = `-- name: LockUser :exec
 SELECT 1 FROM users WHERE id = $1 FOR UPDATE
 `
@@ -1828,30 +1865,37 @@ func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (U
 
 const upsertInstanceSetting = `-- name: UpsertInstanceSetting :one
 INSERT INTO instance_settings (name, config, secret, updated_by)
-VALUES ($1, $2, $3, $4)
+SELECT $1, $2, $3, $4
+WHERE NOT $5::boolean
+   OR EXISTS (SELECT 1 FROM instance_settings s WHERE s.name = $1)
 ON CONFLICT (name) DO UPDATE
 SET config = EXCLUDED.config,
-    -- A null secret means "leave the stored one alone", so an admin can edit
-    -- the host without retyping the password.
-    secret = coalesce(EXCLUDED.secret, instance_settings.secret),
+    -- keep_secret leaves the stored one alone, so an admin can edit a field
+    -- without retyping the password.
+    secret = CASE WHEN $5::boolean
+                  THEN instance_settings.secret ELSE EXCLUDED.secret END,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
 RETURNING name, config, secret, updated_by, created_at, updated_at
 `
 
 type UpsertInstanceSettingParams struct {
-	Name      string     `json:"name"`
-	Config    []byte     `json:"config"`
-	Secret    []byte     `json:"secret"`
-	UpdatedBy *uuid.UUID `json:"updated_by"`
+	Name       string     `json:"name"`
+	Config     []byte     `json:"config"`
+	Secret     []byte     `json:"secret"`
+	UpdatedBy  *uuid.UUID `json:"updated_by"`
+	KeepSecret bool       `json:"keep_secret"`
 }
 
+// Returns no row when keep_secret is asked for and nothing is stored: there is
+// no secret to keep, and inserting would save the setting without one.
 func (q *Queries) UpsertInstanceSetting(ctx context.Context, arg UpsertInstanceSettingParams) (InstanceSetting, error) {
 	row := q.db.QueryRow(ctx, upsertInstanceSetting,
 		arg.Name,
 		arg.Config,
 		arg.Secret,
 		arg.UpdatedBy,
+		arg.KeepSecret,
 	)
 	var i InstanceSetting
 	err := row.Scan(

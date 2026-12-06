@@ -383,6 +383,17 @@ function MailPanel({
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // The server does not send the saved password to a different relay, so the
+  // form asks for it again instead of failing on save.
+  const effectivePort = port ? Number(port) : tls === "implicit" ? 465 : 587;
+  const relayChanged =
+    host.trim().toLowerCase() !== stored.host.toLowerCase() ||
+    effectivePort !== stored.port ||
+    tls !== stored.tls ||
+    (skipVerify && !stored.insecure_skip_verify);
+  const keepsPassword = stored.has_password && !relayChanged;
+  const needsPassword = username.trim() !== "" && !keepsPassword;
+
   return (
     <section className="space-y-2">
       <SectionTitle>Email</SectionTitle>
@@ -481,16 +492,19 @@ function MailPanel({
               <Field
                 label="Password"
                 hint={
-                  stored.has_password
+                  keepsPassword
                     ? "Leave empty to keep the saved one."
-                    : undefined
+                    : stored.has_password && needsPassword
+                      ? "The relay changed, so enter its password again."
+                      : undefined
                 }
               >
                 <input
                   className={inputClass}
                   type="password"
                   autoComplete="new-password"
-                  placeholder={stored.has_password ? "••••••••" : ""}
+                  required={needsPassword}
+                  placeholder={keepsPassword ? "••••••••" : ""}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                 />
@@ -760,6 +774,10 @@ function SSOPanel({
   const [allowSignup, setAllowSignup] = useState(stored.allow_signup);
   const [busy, setBusy] = useState(false);
 
+  // The server does not send the saved secret to a different issuer.
+  const keepsSecret =
+    stored.has_secret && issuer.trim().replace(/\/$/, "") === stored.issuer;
+
   return (
     <section className="space-y-2">
       <SectionTitle>Single sign-on</SectionTitle>
@@ -830,16 +848,19 @@ function SSOPanel({
               <Field
                 label="Client secret"
                 hint={
-                  stored.has_secret
+                  keepsSecret
                     ? "Leave empty to keep the saved one."
-                    : undefined
+                    : stored.has_secret
+                      ? "The issuer changed, so enter its client secret again."
+                      : undefined
                 }
               >
                 <input
                   className={inputClass}
                   type="password"
                   autoComplete="new-password"
-                  placeholder={stored.has_secret ? "••••••••" : ""}
+                  required={!keepsSecret}
+                  placeholder={keepsSecret ? "••••••••" : ""}
                   value={clientSecret}
                   onChange={(e) => setClientSecret(e.target.value)}
                 />

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -283,6 +284,24 @@ func TestHealthEndpoints(t *testing.T) {
 	checks, _ := body["checks"].(map[string]any)
 	if checks["isolation"] != "ok" {
 		t.Errorf("readyz isolation check = %v, want ok", checks["isolation"])
+	}
+}
+
+// The probe is open to anyone who can reach the port, and a driver error names
+// the database host, the role, and the table that failed.
+func TestReadinessDoesNotReportErrorText(t *testing.T) {
+	c := newTestServer(t)
+	c.srv.checkSchema = func(context.Context) error {
+		return errors.New("relation \"secret_table\" does not exist on db.internal:5432")
+	}
+
+	resp, body := c.do(http.MethodGet, "/readyz", nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("readyz = %d %v, want 503", resp.StatusCode, body)
+	}
+	checks, _ := body["checks"].(map[string]any)
+	if checks["schema"] != "failed" {
+		t.Errorf("schema check = %v, want failed", checks["schema"])
 	}
 }
 

@@ -343,6 +343,17 @@ SELECT * FROM auth_tokens
 WHERE household_id = $1 AND purpose = 'invite' AND consumed_at IS NULL
 ORDER BY created_at DESC;
 
+-- Invitations that could still be accepted. ListHouseholdInvites also returns
+-- expired rows, which must not count against the limit.
+-- name: CountLiveHouseholdInvites :one
+SELECT count(*) FROM auth_tokens
+WHERE household_id = $1 AND purpose = 'invite'
+  AND consumed_at IS NULL AND expires_at > now();
+
+-- Serializes the invitation limit check for one household.
+-- name: LockHouseholdInvites :exec
+SELECT pg_advisory_xact_lock(hashtext('upkeepd.household_invites'), hashtext($1::text));
+
 -- name: DeleteAuthToken :execrows
 DELETE FROM auth_tokens WHERE token_hash = $1;
 
@@ -416,14 +427,25 @@ WHERE id = $1;
 -- name: GetInstanceSetting :one
 SELECT * FROM instance_settings WHERE name = $1;
 
+-- Serializes the writers of one setting. A row lock cannot do it: the row may
+-- not exist yet, and the save decides from what it read whether the stored
+-- secret may stay.
+-- name: LockInstanceSetting :exec
+SELECT pg_advisory_xact_lock(hashtext('upkeepd.instance_setting'), hashtext(sqlc.arg(name)::text));
+
 -- name: UpsertInstanceSetting :one
+-- Returns no row when keep_secret is asked for and nothing is stored: there is
+-- no secret to keep, and inserting would save the setting without one.
 INSERT INTO instance_settings (name, config, secret, updated_by)
-VALUES ($1, $2, $3, $4)
+SELECT sqlc.arg(name), sqlc.arg(config), sqlc.arg(secret), sqlc.arg(updated_by)
+WHERE NOT sqlc.arg(keep_secret)::boolean
+   OR EXISTS (SELECT 1 FROM instance_settings s WHERE s.name = sqlc.arg(name))
 ON CONFLICT (name) DO UPDATE
 SET config = EXCLUDED.config,
-    -- A null secret means "leave the stored one alone", so an admin can edit
-    -- the host without retyping the password.
-    secret = coalesce(EXCLUDED.secret, instance_settings.secret),
+    -- keep_secret leaves the stored one alone, so an admin can edit a field
+    -- without retyping the password.
+    secret = CASE WHEN sqlc.arg(keep_secret)::boolean
+                  THEN instance_settings.secret ELSE EXCLUDED.secret END,
     updated_by = EXCLUDED.updated_by,
     updated_at = now()
 RETURNING *;

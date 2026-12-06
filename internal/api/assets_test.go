@@ -350,6 +350,25 @@ func TestAttachmentRoundTrip(t *testing.T) {
 	if got := fetched.Header.Get("X-Content-Type-Options"); got != "nosniff" {
 		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
 	}
+	// The browser must ask again each time, or a removed member keeps reading
+	// the file from its cache for a year.
+	if got := fetched.Header.Get("Cache-Control"); got != "private, no-cache" {
+		t.Errorf("Cache-Control = %q, want private, no-cache", got)
+	}
+	revalidate, err := http.NewRequest(http.MethodGet,
+		c.server.URL+"/api/v1/households/"+hh+"/attachments/"+id, nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	revalidate.Header.Set("If-None-Match", fetched.Header.Get("ETag"))
+	unchanged, err := c.http.Do(revalidate)
+	if err != nil {
+		t.Fatalf("revalidate: %v", err)
+	}
+	_ = unchanged.Body.Close()
+	if unchanged.StatusCode != http.StatusNotModified {
+		t.Errorf("revalidation = %d, want 304", unchanged.StatusCode)
+	}
 
 	if resp, _ := c.do(http.MethodDelete, "/api/v1/households/"+hh+"/attachments/"+id, nil); resp.StatusCode != http.StatusNoContent {
 		t.Errorf("delete = %d, want 204", resp.StatusCode)

@@ -128,6 +128,8 @@ Every Tuesday at 07:00:
 {"kind":"fixed","rrule":"FREQ=WEEKLY;BYDAY=TU","timezone":"America/Chicago","local_time":"07:00"}
 ```
 
+Put the time of day in `local_time`. An `rrule` with `BYHOUR`, `BYMINUTE`, or `BYSECOND` returns 400.
+
 Thirty days after completion, starting on a specified date:
 
 ```json

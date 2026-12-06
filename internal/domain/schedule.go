@@ -46,6 +46,51 @@ var (
 	ErrInvalidSchedule = errors.New("invalid schedule")
 )
 
+// maxRRuleLength bounds the rule text. The expansion scans every BY list once
+// per candidate day, so its cost grows with the length of the rule.
+const maxRRuleLength = 512
+
+// maxRRuleSetPositions bounds BYSETPOS. The library walks to the year 9999
+// when a rule never matches, and each position adds a full pass over every
+// period on the way.
+const maxRRuleSetPositions = 4
+
+var errSubDaily = fmt.Errorf(
+	"%w: a repeat more often than daily needs a time of its own, which a schedule cannot carry",
+	ErrInvalidSchedule)
+
+func hasTimeParts(opt rrule.ROption) bool {
+	return len(opt.Byhour) > 0 || len(opt.Byminute) > 0 || len(opt.Bysecond) > 0
+}
+
+// parseFixedRule parses a fixed schedule's RRULE and refuses the shapes a
+// schedule cannot carry or cannot expand at a bounded cost.
+func parseFixedRule(raw string) (*rrule.RRule, error) {
+	if len(raw) > maxRRuleLength {
+		return nil, fmt.Errorf("%w: RRULE must not exceed %d characters", ErrInvalidSchedule, maxRRuleLength)
+	}
+	rule, err := rrule.StrToRRule(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%w: bad RRULE: %w", ErrInvalidSchedule, err)
+	}
+	opt := rule.OrigOptions
+	// A rule finer than a day cannot be expressed here. LocalTime is the
+	// time of day and the rule supplies the dates, so every instant an
+	// hourly rule produces within one day collapses onto the same due
+	// moment: the projector then cannot advance, materializes almost
+	// nothing, and the tick tries to top it up on every pass for ever.
+	// Refusing it says so, rather than accepting a schedule that quietly
+	// does not work.
+	if opt.Freq > rrule.DAILY {
+		return nil, errSubDaily
+	}
+	if len(opt.Bysetpos) > maxRRuleSetPositions {
+		return nil, fmt.Errorf("%w: RRULE BYSETPOS must not list more than %d positions",
+			ErrInvalidSchedule, maxRRuleSetPositions)
+	}
+	return rule, nil
+}
+
 // MeterCondition triggers a task when a meter advances past Threshold beyond
 // its value at the previous completion.
 type MeterCondition struct {
@@ -118,8 +163,28 @@ type Schedule struct {
 	MeterIntervalDays int
 }
 
-// Validate reports whether the schedule is internally consistent.
+// Validate reports whether a new or edited schedule is acceptable.
 func (s Schedule) Validate() error {
+	if err := s.validateStored(); err != nil {
+		return err
+	}
+	if s.Kind == KindFixed {
+		rule, err := parseFixedRule(s.RRule)
+		if err != nil {
+			return err
+		}
+		// BYHOUR, BYMINUTE, and BYSECOND are a sub-daily repeat spelled on a
+		// daily frequency. Refused only here: a rule stored before this check
+		// must keep projecting, so nextFixed drops the parts.
+		if hasTimeParts(rule.OrigOptions) {
+			return errSubDaily
+		}
+	}
+	return nil
+}
+
+// validateStored reports whether the schedule is internally consistent.
+func (s Schedule) validateStored() error {
 	if s.Location == nil {
 		return fmt.Errorf("%w: missing timezone", ErrInvalidSchedule)
 	}
@@ -151,21 +216,8 @@ func (s Schedule) Validate() error {
 		if s.RRule == "" {
 			return fmt.Errorf("%w: fixed schedule needs an RRULE", ErrInvalidSchedule)
 		}
-		rule, err := rrule.StrToRRule(s.RRule)
-		if err != nil {
-			return fmt.Errorf("%w: bad RRULE: %w", ErrInvalidSchedule, err)
-		}
-		// A rule finer than a day cannot be expressed here. LocalTime is the
-		// time of day and the rule supplies the dates, so every instant an
-		// hourly rule produces within one day collapses onto the same due
-		// moment: the projector then cannot advance, materializes almost
-		// nothing, and the tick tries to top it up on every pass for ever.
-		// Refusing it says so, rather than accepting a schedule that quietly
-		// does not work.
-		if rule.OrigOptions.Freq > rrule.DAILY {
-			return fmt.Errorf(
-				"%w: a repeat more often than daily needs a time of its own, which a schedule cannot carry",
-				ErrInvalidSchedule)
+		if _, err := parseFixedRule(s.RRule); err != nil {
+			return err
 		}
 	case KindOneTime:
 		if s.DueOn.IsZero() {
@@ -221,7 +273,7 @@ func (s Schedule) Validate() error {
 // schedule additionally depends on usage nobody has recorded yet, so its
 // result is a forecast and callers must label it as such.
 func NextDue(s Schedule, h History, after time.Time) (time.Time, error) {
-	if err := s.Validate(); err != nil {
+	if err := s.validateStored(); err != nil {
 		return time.Time{}, err
 	}
 
@@ -263,15 +315,23 @@ func nextOneTime(s Schedule, h History) (time.Time, error) {
 }
 
 func nextFixed(s Schedule, after time.Time) (time.Time, error) {
-	rule, err := rrule.StrToRRule(s.RRule)
+	rule, err := parseFixedRule(s.RRule)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("%w: %w", ErrInvalidSchedule, err)
+		return time.Time{}, err
 	}
 	// Expand in the schedule's zone: "every Tuesday at 09:00" is wall-clock,
 	// so expanding in UTC would drift by an hour across a DST boundary.
-	if rule.OrigOptions.Dtstart.IsZero() {
-		rule.DTStart(time.Date(1970, time.January, 1, 0, 0, 0, 0, s.Location))
+	dtstart := rule.OrigOptions.Dtstart
+	if dtstart.IsZero() {
+		dtstart = time.Date(1970, time.January, 1, 0, 0, 0, 0, s.Location)
 	}
+	// LocalTime is the time of day and the rule supplies only dates, so the
+	// time parts of a stored rule change no due date. Left in, the expansion
+	// walks every instant they name from DTSTART.
+	rule.OrigOptions.Byhour = nil
+	rule.OrigOptions.Byminute = nil
+	rule.OrigOptions.Bysecond = nil
+	rule.DTStart(dtstart)
 
 	localAfter := after.In(s.Location)
 	y, m, d := localAfter.Date()

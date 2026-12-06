@@ -162,9 +162,10 @@ func (s *Server) handleDownloadAttachment(w http.ResponseWriter, r *http.Request
 	// Open refuses a link, so every column the download path reads is set.
 	w.Header().Set("Content-Type", *row.ContentType)
 	w.Header().Set("Content-Length", strconv.FormatInt(*row.ByteSize, 10))
-	// A stored file is immutable: its id names those exact bytes, and an edit
-	// produces a new row. So it can be cached hard and privately.
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+	// Revalidated on every use, so a member who has been removed, or a file
+	// that has been deleted, stops being served from the browser cache. The
+	// bytes never change under one id, so the ETag keeps that check cheap.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", `"`+*row.Checksum+`"`)
 	// Nothing here is trusted markup, and an uploaded SVG or HTML rendered
 	// inline would run script on this origin.

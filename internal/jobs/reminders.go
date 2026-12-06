@@ -45,7 +45,7 @@ type PrunePayload struct{}
 // Projector tops up schedules that are running out of materialized dates. The
 // tick calls it so a task nobody completes keeps a future to show.
 type Projector interface {
-	ExtendProjections(ctx context.Context, householdID uuid.UUID) error
+	ExtendProjections(ctx context.Context, log *slog.Logger, householdID uuid.UUID) error
 }
 
 // Reminders turns due occurrences into notifications.
@@ -127,7 +127,7 @@ func (r *Reminders) tickHousehold(ctx context.Context, householdID uuid.UUID) er
 	// Top up first, so a schedule that has run out of dates is filled before
 	// the promotion below looks for what has come due.
 	if r.Projector != nil {
-		if err := r.Projector.ExtendProjections(ctx, householdID); err != nil {
+		if err := r.Projector.ExtendProjections(ctx, r.log, householdID); err != nil {
 			return fmt.Errorf("extend projections: %w", err)
 		}
 	}

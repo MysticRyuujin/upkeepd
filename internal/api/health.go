@@ -34,8 +34,11 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	checks := map[string]string{}
 	status := http.StatusOK
 
+	// The endpoint is unauthenticated, and the error text names hosts, roles,
+	// and tables. The detail goes to the log.
 	fail := func(name string, err error) {
-		checks[name] = err.Error()
+		s.log.ErrorContext(r.Context(), "readiness check failed", "check", name, "error", err)
+		checks[name] = "failed"
 		status = http.StatusServiceUnavailable
 	}
 

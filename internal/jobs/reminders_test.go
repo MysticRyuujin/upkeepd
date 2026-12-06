@@ -14,6 +14,7 @@ import (
 
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
 	"github.com/MysticRyuujin/upkeepd/internal/notify"
+	"github.com/MysticRyuujin/upkeepd/internal/service"
 	"github.com/MysticRyuujin/upkeepd/internal/store"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
@@ -104,6 +105,80 @@ func TestTickPromotesDueOccurrences(t *testing.T) {
 	}
 	if got := stateOf(t, db, householdID, occurrenceID); got != dbgen.OccurrenceStateOpen {
 		t.Errorf("state after tick = %s, want open", got)
+	}
+}
+
+// A schedule stored before a rule was refused still sits in the table. The
+// tick must step over it: the household's other tasks are still topped up and
+// what is due is still promoted.
+func TestTickSurvivesAStoredRuleThatCannotProject(t *testing.T) {
+	db := store.OpenTestPool(t)
+	ctx := context.Background()
+	r := NewReminders(db, NewQueue(db), domain.SystemClock(), discard(), "https://upkeepd.test")
+	r.Projector = service.NewTasks(db, domain.SystemClock())
+
+	householdID, occurrenceID := seedOccurrence(t, db, time.Now().Add(-time.Hour))
+
+	var goodTask uuid.UUID
+	err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		occ, err := q.GetOccurrence(ctx, dbgen.GetOccurrenceParams{HouseholdID: householdID, ID: occurrenceID})
+		if err != nil {
+			return err
+		}
+		goodTask = occ.TaskID
+		if err := q.SetCurrentRevision(ctx, dbgen.SetCurrentRevisionParams{
+			HouseholdID: householdID, ID: occ.TaskID, CurrentRevisionID: &occ.ScheduleRevisionID,
+		}); err != nil {
+			return err
+		}
+
+		bad, err := q.CreateTask(ctx, dbgen.CreateTaskParams{HouseholdID: householdID, Title: "Too many positions"})
+		if err != nil {
+			return err
+		}
+		rev, err := q.CreateScheduleRevision(ctx, dbgen.CreateScheduleRevisionParams{
+			HouseholdID: householdID, TaskID: bad.ID,
+			Kind: dbgen.ScheduleKindFixed, Timezone: "UTC", TzdbVersion: "test",
+			LocalTime: pgtypeTime(7 * time.Hour),
+			Rrule:     strp("FREQ=DAILY;BYSETPOS=1,2,3,4,5"),
+			Shift:     dbgen.DayShiftNone,
+		})
+		if err != nil {
+			return err
+		}
+		return q.SetCurrentRevision(ctx, dbgen.SetCurrentRevisionParams{
+			HouseholdID: householdID, ID: bad.ID, CurrentRevisionID: &rev.ID,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed tasks: %v", err)
+	}
+
+	if err := r.handleTick(ctx, Job{}); err != nil {
+		t.Fatalf("handleTick: %v", err)
+	}
+
+	if got := stateOf(t, db, householdID, occurrenceID); got != dbgen.OccurrenceStateOpen {
+		t.Errorf("due occurrence is %s after the tick, want open", got)
+	}
+	var future int
+	err = db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		rows, err := dbgen.New(tx).ListOccurrencesForTask(ctx, dbgen.ListOccurrencesForTaskParams{
+			HouseholdID: householdID, TaskID: goodTask, MaxRows: 500,
+		})
+		for _, row := range rows {
+			if row.DueAt.Time.After(time.Now()) {
+				future++
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("list occurrences: %v", err)
+	}
+	if future == 0 {
+		t.Error("the good task was not topped up")
 	}
 }
 

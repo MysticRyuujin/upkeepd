@@ -286,11 +286,17 @@ func New(d Deps) (*Server, error) {
 					// only in a file. The environment still wins where it is
 					// set, and the screen shows that rather than pretending
 					// an edit would apply.
-					r.Put("/settings/smtp", s.handleAdminSaveSMTP)
-					r.Delete("/settings/smtp", s.handleAdminClearSMTP)
 					r.Put("/settings/access", s.handleAdminSaveAccess)
-					r.Put("/settings/sso", s.handleAdminSaveSSO)
-					r.Delete("/settings/sso", s.handleAdminClearSSO)
+					// The relay and the provider decide where mail and
+					// sign-ins go, so a token that leaks must not be able to
+					// repoint them. A browser session only.
+					r.Group(func(r chi.Router) {
+						r.Use(s.requireBrowserAdmin)
+						r.Put("/settings/smtp", s.handleAdminSaveSMTP)
+						r.Delete("/settings/smtp", s.handleAdminClearSMTP)
+						r.Put("/settings/sso", s.handleAdminSaveSSO)
+						r.Delete("/settings/sso", s.handleAdminClearSSO)
+					})
 
 					// The household registry, and the record of what
 					// administration did with it. Behind a stricter gate than

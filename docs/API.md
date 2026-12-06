@@ -147,6 +147,13 @@ Account routes add these cases:
 - 409 `email_reserved` means the address is the one `UPKEEPD_ADMIN_EMAIL` names. No account can take it.
 - `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.
 - A password reset revokes every API token of the account. Create a new token after one.
+- `POST /auth/password/forgot` returns 202 before it looks the address up. It sends at most one link per account in 2 minutes.
+- `POST /auth/email/send-verification` returns 429 `link_just_sent` when a link was sent in the last 2 minutes.
+- `POST /households/{householdID}/invites` returns 400 when the household has 20 invitations waiting. Revoke one, or wait for one to be accepted or to expire.
+
+Task routes add this case:
+
+- A `fixed` schedule refuses an `rrule` longer than 512 characters, one with `BYHOUR`, `BYMINUTE`, or `BYSECOND`, and one with more than 4 `BYSETPOS` positions. `local_time` carries the time of day.
 
 Membership and calendar routes add these cases:
 
@@ -195,3 +202,11 @@ export, connecting an integration, or creating a calendar feed. Those return
 genuinely belongs to the household keeps their own role regardless.
 
 These routes refuse API tokens, including a token owned by an administrator.
+So do the writes to the mail relay and the sign-on provider:
+`PUT` and `DELETE` on `/admin/settings/smtp` and `/admin/settings/sso`.
+
+A save with an empty `password` or `client_secret` keeps the stored one. The
+stored secret does not follow the settings to another destination. Send the
+password again when the relay `host`, `port`, or `tls` changes, or when
+`insecure_skip_verify` is set. Send the client secret again when the `issuer`
+changes.

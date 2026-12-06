@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -703,5 +704,140 @@ func TestSkippedOneTimeTaskDoesNotComeBack(t *testing.T) {
 
 	if _, err := NextDue(s, h, mustTime(t, "2006-01-02 15:04", "2026-02-01 10:00", utc)); !errors.Is(err, ErrNoNextDue) {
 		t.Errorf("NextDue after a skip = %v, want ErrNoNextDue", err)
+	}
+}
+
+func TestValidateRefusesRulesItCannotCarry(t *testing.T) {
+	for name, rule := range map[string]string{
+		"BYHOUR":   "FREQ=DAILY;BYHOUR=0,6,12,18",
+		"BYMINUTE": "FREQ=DAILY;BYMINUTE=0,30",
+		"BYSECOND": "FREQ=WEEKLY;BYSECOND=0",
+		"too long": "FREQ=DAILY;BYMONTHDAY=" + strings.TrimSuffix(strings.Repeat("31,", 200), ","),
+		"BYSETPOS": "FREQ=DAILY;BYSETPOS=2,3,4,5,6",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Schedule{Kind: KindFixed, Location: time.UTC, RRule: rule}
+			if err := s.Validate(); !errors.Is(err, ErrInvalidSchedule) {
+				t.Errorf("Validate = %v, want ErrInvalidSchedule", err)
+			}
+		})
+	}
+}
+
+// A rule saved before Validate refused the time parts must keep its dates:
+// completing an occurrence reprojects the task, and a refusal there rolls the
+// completion back.
+func TestStoredRuleWithTimePartsKeepsItsDates(t *testing.T) {
+	chicago := mustLoad(t, "America/Chicago")
+	after := mustTime(t, "2006-01-02 15:04", "2026-10-28 12:00", chicago)
+
+	dues := func(rule string) []string {
+		t.Helper()
+		s := Schedule{Kind: KindFixed, Location: chicago, LocalTime: nineAM, RRule: rule}
+		var out []string
+		cursor := after
+		for range 12 {
+			start := time.Now()
+			due, err := NextDue(s, History{}, cursor)
+			if err != nil {
+				t.Fatalf("NextDue(%q) = %v", rule, err)
+			}
+			if took := time.Since(start); took > 5*time.Second {
+				t.Fatalf("NextDue(%q) took %s", rule, took)
+			}
+			out = append(out, due.Format(time.RFC3339))
+			cursor = due
+		}
+		return out
+	}
+
+	for name, c := range map[string]struct{ stored, plain string }{
+		"daily":           {"FREQ=DAILY;BYHOUR=7", "FREQ=DAILY"},
+		"daily, late":     {"FREQ=DAILY;BYHOUR=23;BYMINUTE=59;BYSECOND=59", "FREQ=DAILY"},
+		"weekly":          {"FREQ=WEEKLY;BYDAY=TU;BYHOUR=7;BYMINUTE=30", "FREQ=WEEKLY;BYDAY=TU"},
+		"every other day": {"FREQ=DAILY;INTERVAL=2;BYHOUR=6", "FREQ=DAILY;INTERVAL=2"},
+		"dense": {
+			"FREQ=DAILY;BYHOUR=0,1,2,3,4,5,6,7,8,9,10,11;BYMINUTE=0,1,2,3,4,5,6,7,8,9;BYSECOND=0,1,2,3,4,5,6,7,8,9",
+			"FREQ=DAILY",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, want := dues(c.stored), dues(c.plain)
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("occurrence %d = %s, want %s", i, got[i], want[i])
+				}
+			}
+		})
+	}
+
+	// Across the clock change on November 1, at nine each day.
+	daily := dues("FREQ=DAILY;BYHOUR=7")
+	if daily[0] != "2026-10-29T09:00:00-05:00" || daily[4] != "2026-11-02T09:00:00-06:00" {
+		t.Errorf("daily dues = %v", daily[:5])
+	}
+	weekly := dues("FREQ=WEEKLY;BYDAY=TU;BYHOUR=7;BYMINUTE=30")
+	if weekly[0] != "2026-11-03T09:00:00-06:00" || weekly[1] != "2026-11-10T09:00:00-06:00" {
+		t.Errorf("weekly dues = %v", weekly[:2])
+	}
+}
+
+func TestNextFixedRefusesUnboundedRules(t *testing.T) {
+	for name, rule := range map[string]string{
+		"too long": "FREQ=DAILY;BYMONTHDAY=" + strings.TrimSuffix(strings.Repeat("31,", 200), ","),
+		"BYSETPOS": "FREQ=DAILY;BYSETPOS=2,3,4,5,6",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Schedule{Kind: KindFixed, Location: time.UTC, RRule: rule}
+			if _, err := nextFixed(s, time.Now()); !errors.Is(err, ErrInvalidSchedule) {
+				t.Errorf("nextFixed = %v, want ErrInvalidSchedule", err)
+			}
+		})
+	}
+}
+
+// Every rule here passes Validate. Some can never match, and the library then
+// walks to the year 9999 before it gives up.
+func TestFixedRuleExpansionIsBounded(t *testing.T) {
+	after := mustTime(t, "2006-01-02 15:04", "2026-12-06 12:00", time.UTC)
+	repeat := func(value string) string {
+		n := (maxRRuleLength - 40) / (len(value) + 1)
+		return strings.TrimSuffix(strings.Repeat(value+",", n), ",")
+	}
+	for name, rule := range map[string]string{
+		"daily":                  "FREQ=DAILY",
+		"huge daily interval":    "FREQ=DAILY;INTERVAL=1000000000",
+		"huge weekly interval":   "FREQ=WEEKLY;INTERVAL=300000000",
+		"huge monthly interval":  "FREQ=MONTHLY;INTERVAL=2000000000",
+		"huge yearly interval":   "FREQ=YEARLY;INTERVAL=2000000000",
+		"large count":            "FREQ=DAILY;COUNT=1000000",
+		"far DTSTART":            "DTSTART:99990101T000000Z\nRRULE:FREQ=DAILY",
+		"February 31 yearly":     "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=31",
+		"February 30 daily":      "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30",
+		"February 30 weekly":     "FREQ=WEEKLY;BYMONTH=2;BYMONTHDAY=30",
+		"week 53 in June":        "FREQ=YEARLY;BYWEEKNO=53;BYMONTH=6",
+		"fifth Monday of Feb 31": "FREQ=MONTHLY;BYDAY=5MO;BYMONTH=2;BYMONTHDAY=31",
+		"repeated BYMONTHDAY":    "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=" + repeat("31"),
+		"BYSETPOS, never":        "FREQ=DAILY;BYSETPOS=2,3,4,5",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := Schedule{Kind: KindFixed, Location: time.UTC, RRule: rule}
+			if err := s.Validate(); err != nil {
+				t.Fatalf("Validate = %v", err)
+			}
+			start := time.Now()
+			due, err := NextDue(s, History{}, after)
+			took := time.Since(start)
+			if err != nil && !errors.Is(err, ErrNoNextDue) {
+				t.Errorf("NextDue = %v", err)
+			}
+			t.Logf("%s: due %s, err %v", took, due.Format(time.DateOnly), err)
+			// The race detector makes the walk about ten times slower. The
+			// same rules with no bound on BYSETPOS or on the rule length take
+			// minutes under it.
+			if took > 10*time.Second {
+				t.Errorf("NextDue took %s", took)
+			}
+		})
 	}
 }

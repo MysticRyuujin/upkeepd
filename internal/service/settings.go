@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-
+	"errors"
 	"fmt"
 	"net/mail"
 	"strings"
@@ -174,21 +174,40 @@ func (s *Settings) SaveSMTP(ctx context.Context, actor uuid.UUID, in SMTPInput) 
 	if in.Username != "" && in.TLS == config.TLSNone {
 		return badInput("a username cannot be used without encryption")
 	}
-	if in.Username != "" && in.Password == "" {
-		if existing := s.SMTP(ctx); existing.Password == "" {
-			return badInput("enter the relay password")
-		}
+	in.Username = strings.TrimSpace(in.Username)
+	// A relay with no username is sent no password, so none is stored.
+	if in.Username == "" {
+		in.Password = ""
 	}
 
 	return s.save(ctx, actor, "smtp", smtpConfig{
 		Host:               in.Host,
 		Port:               in.Port,
-		Username:           strings.TrimSpace(in.Username),
+		Username:           in.Username,
 		From:               strings.TrimSpace(in.From),
 		FromName:           strings.TrimSpace(in.FromName),
 		TLS:                in.TLS,
 		InsecureSkipVerify: in.InsecureSkipVerify,
-	}, in.Password)
+	}, in.Password, func(stored []byte, hasSecret bool) (bool, error) {
+		if in.Username == "" {
+			return false, nil
+		}
+		if !hasSecret {
+			return false, badInput("enter the relay password")
+		}
+		var old smtpConfig
+		if err := json.Unmarshal(stored, &old); err != nil {
+			return false, err
+		}
+		// The stored password was given for one relay. Sent anywhere else,
+		// or with less protection, it is disclosed to whoever is there.
+		if !strings.EqualFold(old.Host, in.Host) || old.Port != in.Port || old.TLS != in.TLS ||
+			(in.InsecureSkipVerify && !old.InsecureSkipVerify) {
+			return false, badInput(
+				"enter the relay password again: the stored one is not sent to a different host, port, or encryption setting")
+		}
+		return true, nil
+	})
 }
 
 // ClearSMTP removes the stored relay, disabling every flow that needs mail.
@@ -254,11 +273,6 @@ func (s *Settings) SaveOIDC(ctx context.Context, actor uuid.UUID, in OIDCInput) 
 	if in.ClientID == "" {
 		return badInput("enter the client ID")
 	}
-	if in.ClientSecret == "" {
-		if existing := s.OIDC(ctx); existing.ClientSecret == "" {
-			return badInput("enter the client secret")
-		}
-	}
 	if in.Label == "" {
 		in.Label = "Sign in with SSO"
 	}
@@ -269,7 +283,22 @@ func (s *Settings) SaveOIDC(ctx context.Context, actor uuid.UUID, in OIDCInput) 
 		Label:       strings.TrimSpace(in.Label),
 		Scopes:      []string{"openid", "email", "profile"},
 		AllowSignup: in.AllowSignup,
-	}, in.ClientSecret)
+	}, in.ClientSecret, func(stored []byte, hasSecret bool) (bool, error) {
+		if !hasSecret {
+			return false, badInput("enter the client secret")
+		}
+		var old oidcConfig
+		if err := json.Unmarshal(stored, &old); err != nil {
+			return false, err
+		}
+		// The token request sends the secret to whatever the issuer's
+		// discovery document names.
+		if old.Issuer != in.Issuer {
+			return false, badInput(
+				"enter the client secret again: the stored one is not sent to a different issuer")
+		}
+		return true, nil
+	})
 }
 
 // ClearOIDC removes the stored provider, hiding the sign-in button.
@@ -338,7 +367,7 @@ func (s *Settings) SaveAccess(ctx context.Context, actor uuid.UUID, in config.Ac
 	return s.save(ctx, actor, "access", accessConfig{
 		Registration:      in.Registration,
 		HouseholdCreation: in.HouseholdCreation,
-	}, "")
+	}, "", nil)
 }
 
 func (s *Settings) load(ctx context.Context, name string, into any) (string, bool) {
@@ -363,14 +392,22 @@ func (s *Settings) load(ctx context.Context, name string, into any) (string, boo
 	return string(plain), true
 }
 
-func (s *Settings) save(ctx context.Context, actor uuid.UUID, name string, cfg any, secret string) error {
+// save writes one setting.
+//
+// An empty secret asks to keep the stored one, which is how a field can be
+// edited without the UI ever having to show a password back. keepSecret
+// decides whether that is allowed, from the stored configuration and inside
+// the transaction that writes, so the secret it approves is the one that
+// stays. It is not called when a new secret is given.
+func (s *Settings) save(
+	ctx context.Context, actor uuid.UUID, name string, cfg any, secret string,
+	keepSecret func(stored []byte, hasSecret bool) (bool, error),
+) error {
 	encoded, err := json.Marshal(cfg)
 	if err != nil {
 		return fmt.Errorf("encode %s settings: %w", name, err)
 	}
 
-	// A nil secret means "keep the stored one", which is how the host can be
-	// edited without the UI ever having to show a password back.
 	var sealed []byte
 	if secret != "" {
 		sealed, err = s.cipher.Encrypt([]byte(secret), []byte(name))
@@ -380,9 +417,26 @@ func (s *Settings) save(ctx context.Context, actor uuid.UUID, name string, cfg a
 	}
 
 	if err := s.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		_, err := dbgen.New(tx).UpsertInstanceSetting(ctx, dbgen.UpsertInstanceSettingParams{
-			Name: name, Config: encoded, Secret: sealed, UpdatedBy: &actor,
+		q := dbgen.New(tx)
+		if err := q.LockInstanceSetting(ctx, name); err != nil {
+			return err
+		}
+		keep := false
+		if secret == "" && keepSecret != nil {
+			row, err := q.GetInstanceSetting(ctx, name)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if keep, err = keepSecret(row.Config, len(row.Secret) > 0); err != nil {
+				return err
+			}
+		}
+		_, err := q.UpsertInstanceSetting(ctx, dbgen.UpsertInstanceSettingParams{
+			Name: name, Config: encoded, Secret: sealed, UpdatedBy: &actor, KeepSecret: keep,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("save %s settings: the stored secret is gone", name)
+		}
 		return err
 	}); err != nil {
 		return err
@@ -393,7 +447,14 @@ func (s *Settings) save(ctx context.Context, actor uuid.UUID, name string, cfg a
 
 func (s *Settings) clear(ctx context.Context, name string) error {
 	if err := s.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		_, err := dbgen.New(tx).DeleteInstanceSetting(ctx, name)
+		q := dbgen.New(tx)
+		// The lock a save holds from its secret check to its write. Without
+		// it this delete lands between the two, and the save then stores the
+		// setting with no secret.
+		if err := q.LockInstanceSetting(ctx, name); err != nil {
+			return err
+		}
+		_, err := q.DeleteInstanceSetting(ctx, name)
 		return err
 	}); err != nil {
 		return err
