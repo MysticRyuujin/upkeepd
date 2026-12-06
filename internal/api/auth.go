@@ -438,6 +438,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// Only here. Every other userView describes somebody else, and whether
 	// their password is due for a change is not the caller's business.
 	user["must_change_password"] = s.accounts.PasswordMustChange(r.Context(), sess.User.ID)
+	user["pending_email"] = sess.User.PendingEmail
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":       user,

@@ -19,6 +19,13 @@ VALUES ($1, $2, $3)
 ON CONFLICT (household_id, user_id) DO UPDATE SET role = EXCLUDED.role
 RETURNING *;
 
+-- name: AddMemberIfAbsent :one
+-- Returns no row for somebody already in the household, so their role stays.
+INSERT INTO household_members (household_id, user_id, role)
+VALUES ($1, $2, $3)
+ON CONFLICT (household_id, user_id) DO NOTHING
+RETURNING *;
+
 -- name: RemoveMember :execrows
 DELETE FROM household_members WHERE household_id = $1 AND user_id = $2;
 

@@ -282,6 +282,9 @@ func (p *Passkeys) FinishRegistration(
 		if owner == nil || *owner != user.ID {
 			return ErrPasskeyRejected
 		}
+		if _, err := requireEpoch(ctx, q, user); err != nil {
+			return err
+		}
 
 		pu, err := loadPasskeyUser(ctx, q, user.ID)
 		if err != nil {
@@ -419,7 +422,12 @@ func (p *Passkeys) FinishLogin(
 	// User verification was required of the ceremony, so this credential is
 	// already both factors: something held and something known or measured.
 	// A TOTP prompt on top of it would add nothing.
-	return p.accounts.StartSession(ctx, user, ip, userAgent)
+	res, err := p.accounts.StartSession(ctx, user, ip, userAgent)
+	if errors.Is(err, ErrSessionInvalid) {
+		// The credential was revoked between the ceremony and here.
+		return LoginResult{}, ErrPasskeyRejected
+	}
+	return res, err
 }
 
 // BeginSecondFactor starts a security-key check for a half-authenticated

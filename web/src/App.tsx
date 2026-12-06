@@ -28,6 +28,7 @@ import {
   tokenFromLocation,
   type TokenKind,
 } from "./TokenFlow";
+import { dropHeldVerifyToken, heldVerifyToken } from "./verifyToken";
 import { noFilter, type AgendaFilter } from "./AgendaFilters";
 import {
   applyTheme,
@@ -131,7 +132,18 @@ export function App() {
   const [tokenFlow, setTokenFlow] = useState<{
     kind: TokenKind;
     token: string;
-  } | null>(tokenFromLocation);
+  } | null>(() => {
+    const fromLink = tokenFromLocation();
+    if (fromLink) return fromLink;
+    // A confirmation link that was set aside for a single sign-on round trip.
+    const held = heldVerifyToken();
+    return held ? { kind: "verify", token: held } : null;
+  });
+
+  // The held copy is in state now, whether the round trip worked or failed.
+  useEffect(() => {
+    dropHeldVerifyToken();
+  }, []);
 
   useEffect(() => {
     applyTheme(theme);
@@ -176,12 +188,12 @@ export function App() {
     void refresh();
   }, [refresh]);
 
-  // A password reset or an email confirmation is answered before anything
-  // else: whoever followed the link cannot necessarily sign in yet.
-  if (tokenFlow && tokenFlow.kind !== "invite") {
+  // A password reset is answered before anything else: whoever followed the
+  // link cannot necessarily sign in yet.
+  if (tokenFlow?.kind === "reset") {
     return (
       <TokenFlow
-        kind={tokenFlow.kind}
+        kind="reset"
         token={tokenFlow.token}
         signedIn={auth.state === "signed-in"}
         onDone={() => {
@@ -212,7 +224,8 @@ export function App() {
           }
           void refresh();
         }}
-        inviteToken={tokenFlow?.token}
+        inviteToken={tokenFlow?.kind === "invite" ? tokenFlow.token : undefined}
+        verifyToken={tokenFlow?.kind === "verify" ? tokenFlow.token : undefined}
       />
     );
   }
@@ -224,6 +237,22 @@ export function App() {
   // that was printed to the log has to replace it before it does anything else.
   if (auth.user.must_change_password) {
     return <ChangePassword onChanged={() => void refresh()} />;
+  }
+
+  // The server confirms an address only for the account that is signed in, so
+  // this waits behind the sign-in screen.
+  if (tokenFlow?.kind === "verify") {
+    return (
+      <TokenFlow
+        kind="verify"
+        token={tokenFlow.token}
+        signedIn
+        onDone={() => {
+          setTokenFlow(null);
+          void refresh();
+        }}
+      />
+    );
   }
 
   if (tokenFlow?.kind === "invite") {

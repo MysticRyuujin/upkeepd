@@ -37,9 +37,27 @@ SET password_hash = EXCLUDED.password_hash,
 -- name: GetCredentials :one
 SELECT * FROM credentials WHERE user_id = $1;
 
+-- name: DeleteCredentials :exec
+DELETE FROM credentials WHERE user_id = $1;
+
+-- name: BumpCredentialEpoch :exec
+UPDATE users SET credential_epoch = credential_epoch + 1, updated_at = now() WHERE id = $1;
+
 -- name: CreateSession :one
+-- Inserts only while the account's credential epoch is the one the sign-in
+-- verified against. A sign-in that was in flight when every credential was
+-- revoked matches no row and opens nothing.
+--
+-- FOR SHARE, because a plain read would not wait for a revocation that holds
+-- the row: it would see the old epoch and insert after the revocation commits.
+-- With the lock it waits, and the condition is checked again on the new row.
 INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip, mfa_satisfied)
-VALUES ($1, $2, $3, $4, $5, $6)
+SELECT sqlc.arg(token_hash)::bytea, users.id, sqlc.arg(expires_at)::timestamptz,
+       sqlc.narg(user_agent)::text, sqlc.narg(ip)::inet, sqlc.arg(mfa_satisfied)::boolean
+FROM users
+WHERE users.id = sqlc.arg(user_id)
+  AND users.credential_epoch = sqlc.arg(credential_epoch)
+FOR SHARE OF users
 RETURNING *;
 
 -- name: GetSession :one
@@ -115,7 +133,8 @@ SELECT * FROM totp_secrets WHERE user_id = $1;
 INSERT INTO totp_secrets (user_id, secret)
 VALUES ($1, $2)
 ON CONFLICT (user_id) DO UPDATE
-SET secret = EXCLUDED.secret, confirmed_at = NULL, last_used_step = NULL
+SET secret = EXCLUDED.secret, confirmed_at = NULL, last_used_step = NULL,
+    failed_attempts = 0, last_failed_at = NULL
 RETURNING *;
 
 -- name: ConfirmTOTP :exec
@@ -124,6 +143,20 @@ UPDATE totp_secrets SET confirmed_at = now(), last_used_step = $2 WHERE user_id 
 -- Records the step a code belonged to, which is what makes a code single use.
 -- name: RecordTOTPStep :exec
 UPDATE totp_secrets SET last_used_step = $2 WHERE user_id = $1;
+
+-- name: RecordTOTPFailure :exec
+-- The count restarts when the previous failure is older than the window.
+UPDATE totp_secrets
+SET failed_attempts = CASE
+        WHEN last_failed_at > sqlc.arg(window_start)::timestamptz THEN failed_attempts + 1
+        ELSE 1
+    END,
+    last_failed_at = sqlc.arg(now)::timestamptz
+WHERE user_id = sqlc.arg(user_id);
+
+-- name: ResetTOTPFailures :exec
+UPDATE totp_secrets SET failed_attempts = 0, last_failed_at = NULL
+WHERE user_id = $1 AND failed_attempts > 0;
 
 -- name: DeleteTOTPSecret :exec
 DELETE FROM totp_secrets WHERE user_id = $1;
@@ -176,6 +209,9 @@ ORDER BY created_at DESC;
 UPDATE api_tokens SET revoked_at = now()
 WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL;
 
+-- name: RevokeUserAPITokens :exec
+UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL;
+
 -- name: AddWebAuthnCredential :one
 INSERT INTO webauthn_credentials
     (user_id, credential_id, public_key, sign_count, name, transports,
@@ -207,12 +243,22 @@ WHERE user_id = $1 AND credential_id = $2;
 -- name: DeleteWebAuthnCredential :execrows
 DELETE FROM webauthn_credentials WHERE user_id = $1 AND id = $2;
 
+-- name: DeleteUserWebAuthnCredentials :exec
+DELETE FROM webauthn_credentials WHERE user_id = $1;
+
 -- name: LinkOIDCIdentity :one
 INSERT INTO oidc_identities (user_id, issuer, subject, email)
 VALUES ($1, $2, $3, $4)
 ON CONFLICT (issuer, subject) DO UPDATE
 SET email = EXCLUDED.email, last_login_at = now()
 RETURNING *;
+
+-- name: TouchOIDCIdentity :execrows
+-- Never inserts: an identity that was revoked must stay revoked.
+UPDATE oidc_identities
+SET email = sqlc.arg(email), last_login_at = now()
+WHERE issuer = sqlc.arg(issuer) AND subject = sqlc.arg(subject)
+  AND user_id = sqlc.arg(user_id);
 
 -- name: GetOIDCIdentity :one
 SELECT sqlc.embed(oidc_identities), sqlc.embed(users)
@@ -310,8 +356,8 @@ DELETE FROM auth_tokens WHERE expires_at < now() OR consumed_at IS NOT NULL;
 -- nonce live in payload; neither may be replayed, so consuming deletes.
 
 -- name: CreateAuthChallenge :exec
-INSERT INTO auth_challenges (challenge_hash, kind, user_id, payload, expires_at)
-VALUES ($1, $2, $3, $4, $5);
+INSERT INTO auth_challenges (challenge_hash, kind, user_id, payload, expires_at, browser_hash)
+VALUES ($1, $2, $3, $4, $5, $6);
 
 -- name: ConsumeAuthChallenge :one
 DELETE FROM auth_challenges
@@ -330,15 +376,26 @@ SELECT count(*) FROM oidc_identities WHERE user_id = $1;
 -- name: DeleteOIDCIdentity :execrows
 DELETE FROM oidc_identities WHERE user_id = $1 AND id = $2;
 
+-- name: DeleteUserOIDCIdentities :exec
+DELETE FROM oidc_identities WHERE user_id = $1;
+
 -- name: UpdateProfile :one
 UPDATE users SET display_name = $2, updated_at = now() WHERE id = $1 RETURNING *;
 
 -- name: UpdateEmail :one
 -- Changing an address un-verifies it: the new one has proved nothing yet.
 UPDATE users
-SET email = $2, email_verified_at = NULL, updated_at = now()
+SET email = $2, email_verified_at = NULL, pending_email = NULL, updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: SetPendingEmail :one
+UPDATE users SET pending_email = $2, updated_at = now() WHERE id = $1 RETURNING *;
+
+-- name: ConfirmPendingEmail :exec
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND pending_email IS NOT NULL;
 
 -- name: SetEmailSecondFactor :exec
 UPDATE users SET email_second_factor = $2, updated_at = now() WHERE id = $1;

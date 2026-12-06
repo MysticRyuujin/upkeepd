@@ -193,7 +193,14 @@ func (g *Google) BeginAuth(
 }
 
 // CompleteAuth finishes an authorization from the callback.
-func (g *Google) CompleteAuth(ctx context.Context, state, code string) (dbgen.CalendarAccount, error) {
+//
+// userID is whoever is signed in to the browser the callback arrived in. It
+// must be the user who started the flow: the state parameter travels in a URL,
+// and a URL can be handed to somebody else, whose Google account would then be
+// connected to a household they never chose.
+func (g *Google) CompleteAuth(
+	ctx context.Context, userID uuid.UUID, state, code string,
+) (dbgen.CalendarAccount, error) {
 	clientID, clientSecret, err := g.credentials(ctx)
 	if err != nil {
 		return dbgen.CalendarAccount{}, err
@@ -209,8 +216,14 @@ func (g *Google) CompleteAuth(ctx context.Context, state, code string) (dbgen.Ca
 		if errors.Is(err, pgx.ErrNoRows) {
 			return google.ErrStateInvalid
 		}
+		if err != nil {
+			return err
+		}
+		if row.UserID != userID {
+			return google.ErrStateInvalid
+		}
 		flow = row
-		return err
+		return nil
 	}); err != nil {
 		return dbgen.CalendarAccount{}, err
 	}
@@ -267,8 +280,22 @@ func (g *Google) CompleteAuth(ctx context.Context, state, code string) (dbgen.Ca
 
 	var account dbgen.CalendarAccount
 	err = g.db.InHousehold(ctx, []string{flow.HouseholdID.String()}, func(tx pgx.Tx) error {
-		var err error
-		account, err = dbgen.New(tx).UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
+		q := dbgen.New(tx)
+
+		// Checked again here, beside the write. The role was checked when the
+		// flow started, and the user may have been demoted or removed while
+		// they sat on the consent screen.
+		member, err := q.GetMembership(ctx, dbgen.GetMembershipParams{
+			HouseholdID: flow.HouseholdID, UserID: flow.UserID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !RoleAtLeast(member.Role, dbgen.MemberRoleAdmin)) {
+			return ErrForbidden
+		}
+		if err != nil {
+			return err
+		}
+
+		account, err = q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
 			ID:               accountID,
 			HouseholdID:      flow.HouseholdID,
 			UserID:           flow.UserID,

@@ -397,3 +397,49 @@ func TestDisplayNameFallsBack(t *testing.T) {
 		})
 	}
 }
+
+// The signature is checked with SHA-256 whatever the header says, so a header
+// naming another digest is refused rather than verified against the wrong one.
+func TestOnlyRS256IsAccepted(t *testing.T) {
+	s, keys, issuer := setup(t)
+
+	for _, alg := range []string{"RS384", "RS512", "PS256", "HS256"} {
+		_, err := VerifyIDToken(context.Background(), VerifyIDTokenInput{
+			Token:  s.token(t, validClaims(issuer, "upkeepd", "n1"), alg),
+			Issuer: issuer, ClientID: "upkeepd", Nonce: "n1", Keys: keys,
+		})
+		if !errors.Is(err, ErrTokenInvalid) {
+			t.Errorf("alg %s = %v, want ErrTokenInvalid", alg, err)
+		}
+	}
+}
+
+// A provider controls its own key document, so an exponent wider than the four
+// bytes it is copied into is an error, not a panic.
+func TestOversizedRSAExponentIsRefused(t *testing.T) {
+	key := jwk{
+		Kty: "RSA",
+		N:   base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3}),
+		E:   base64.RawURLEncoding.EncodeToString([]byte{1, 0, 0, 0, 1}),
+	}
+	if _, err := key.publicKey(); err == nil {
+		t.Fatal("a five-byte exponent was accepted")
+	}
+}
+
+func TestOIDCAuthURLAlwaysAsksForOpenID(t *testing.T) {
+	p := OIDCProvider{AuthURL: "https://idp.test/authorize"}
+
+	for _, tc := range []struct {
+		configured []string
+		want       string
+	}{
+		{[]string{"email", "profile"}, "openid email profile"},
+		{[]string{"email", "openid"}, "email openid"},
+	} {
+		raw := OIDCAuthURL(p, "upkeepd", "https://upkeep.test/cb", "st", "n", "c", tc.configured)
+		if want := "scope=" + strings.ReplaceAll(tc.want, " ", "+"); !strings.Contains(raw, want) {
+			t.Errorf("scopes %v: URL %s does not carry %s", tc.configured, raw, want)
+		}
+	}
+}

@@ -63,7 +63,10 @@ paths:
     get:
       tags: [integrations]
       summary: Finish Google OAuth
-      security: []
+      description: >
+        Needs the session of the user who started the connection, in the
+        browser the redirect arrives in. That user must still be an admin of
+        the household.
       parameters:
         - { name: state, in: query, schema: { type: string } }
         - { name: code, in: query, schema: { type: string } }
@@ -74,7 +77,17 @@ paths:
           content:
             text/html: { schema: { type: string } }
         "400":
-          description: The OAuth state or response is invalid
+          description: >
+            The OAuth state or response is invalid, or the state belongs to a
+            different user.
+          content:
+            text/html: { schema: { type: string } }
+        "401":
+          description: Nobody is signed in.
+          content:
+            text/html: { schema: { type: string } }
+        "403":
+          description: The user is no longer an admin of the household.
           content:
             text/html: { schema: { type: string } }
 
@@ -249,6 +262,15 @@ paths:
       responses:
         "204": { description: Session fully authenticated }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "429":
+          description: >
+            Five wrong codes inside 15 minutes. Code `throttled`: app codes are
+            refused until 15 minutes after the last wrong one. A recovery code
+            or an emailed code is still accepted. Code `email_code_exhausted`:
+            the emailed code has had its five attempts, so send a new one.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /auth/2fa/options:
     get:
@@ -601,9 +623,14 @@ paths:
         which are about other people's accounts: renaming yourself needs no
         privilege beyond being signed in.
 
-        Changing the address clears its verified flag, whatever it was, and
-        sends a fresh confirmation where mail is configured. Carrying the old
-        flag across would let a typo silently become "verified".
+        Where mail is configured, a new address is stored as `pending_email`
+        and a confirmation link is sent to it. `email` changes only when that
+        link is followed through POST /auth/email/verify. Sending the current
+        address withdraws a pending change.
+
+        Where mail is not configured, the address changes at once and its
+        verified flag is cleared, whatever it was. Carrying the old flag across
+        would let a typo silently become "verified".
       requestBody:
         required: true
         content:
@@ -620,7 +647,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/User" }
         "409":
-          description: Another account already uses that address.
+          description: >
+            Code `email_taken`: another account already uses that address.
+            Code `email_reserved`: the address is the one `UPKEEPD_ADMIN_EMAIL`
+            names, which no account may take.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2257,6 +2287,13 @@ paths:
                 type: object
                 properties:
                   household_id: { type: string, format: uuid }
+        "409":
+          description: >
+            The account is already in the household. Its role is not changed,
+            and the invitation stays unused.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "403":
           description: The invitation was sent to a different address.
           content:
@@ -2304,7 +2341,9 @@ paths:
       summary: Begin single sign-on
       description: >
         Redirects to the identity provider. An invitation token may ride along
-        so an invited person joins and signs in through SSO in one pass.
+        so an invited person joins and signs in through SSO in one pass. Sets a
+        short-lived cookie that the callback requires, so a sign-in finishes
+        only in the browser that started it.
       parameters:
         - name: invite
           in: query
@@ -2325,6 +2364,14 @@ paths:
         Where the provider sends the browser back. Sets the session cookie and
         redirects into the app; a failure redirects with `?sso_error=`, because
         whoever hit it is sitting in a browser expecting to arrive somewhere.
+        The value is one of a fixed set of codes: `failed`, `denied`,
+        `expired`, `wrong_browser`, `no_account`, `email_unverified`,
+        `disabled`, `invite_failed`. Text from the provider is never passed on.
+
+        When the provider vouches for an address that a local account holds
+        unconfirmed, the sign-in takes that account: its sessions, API tokens,
+        passkeys, two-factor enrolment, password, and other linked identities
+        are all revoked first.
       responses:
         "303": { description: Redirect into the app }
 
@@ -2357,8 +2404,13 @@ paths:
       tags: [auth]
       summary: Set a new password from a reset link
       description: >
-        Single use. Succeeding revokes every other session, since whoever asked
-        may be locking someone else out.
+        Single use. Succeeding revokes every session and every API token,
+        since whoever asked may be locking someone else out.
+
+        On an account whose address was never confirmed, the link is the first
+        proof of who holds it. Passkeys, the two-factor enrolment, and linked
+        SSO identities are revoked as well, and the address is marked
+        confirmed.
       requestBody:
         required: true
         content:
@@ -2415,6 +2467,9 @@ paths:
     post:
       tags: [auth]
       summary: Send a confirmation link to your address
+      description: >
+        Goes to `pending_email` when an address change is waiting, and to the
+        current address otherwise.
       responses:
         "202": { description: Sent }
         "503":
@@ -2427,6 +2482,11 @@ paths:
     post:
       tags: [auth]
       summary: Confirm an address from its link
+      description: >
+        Needs a session of the account that asked for the link. The link shows
+        that somebody reads the mailbox; the session shows that the reader owns
+        the account. A link for a pending address makes it the account's
+        address.
       requestBody:
         required: true
         content:
@@ -2438,6 +2498,20 @@ paths:
                 token: { type: string }
       responses:
         "204": { description: Confirmed }
+        "403":
+          description: >
+            Code `wrong_account`: the link belongs to a different account. It
+            stays usable.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: >
+            Code `email_taken`: another account took the pending address
+            before it was confirmed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "410":
           description: Expired or already used.
           content:
@@ -3648,6 +3722,13 @@ components:
             household owner. It grants the household registry, and no access to
             a household's contents without an expiring, audited grant.
         email_verified: { type: boolean }
+        pending_email:
+          type: string
+          nullable: true
+          description: >
+            An address change that waits for the link mailed to it. `email`
+            stays the current address until then. Present on GET /me and
+            PATCH /me only: every other User describes somebody else.
         must_change_password:
           type: boolean
           description: >

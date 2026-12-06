@@ -91,6 +91,10 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		status, code, field = http.StatusConflict, "email_taken", "email"
 		message = "An account with this email already exists."
 
+	case errors.Is(err, service.ErrEmailReserved):
+		status, code, field = http.StatusConflict, "email_reserved", "email"
+		message = "That email address is reserved for this instance's administrator."
+
 	case errors.Is(err, service.ErrWeakPassword):
 		status, code, field = http.StatusBadRequest, "weak_password", "password"
 		message = err.Error()
@@ -164,6 +168,10 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 	case errors.Is(err, service.ErrWrongRecipient):
 		status, code = http.StatusForbidden, "invite_wrong_recipient"
 		message = "That invitation was sent to a different email address."
+
+	case errors.Is(err, service.ErrWrongAccount):
+		status, code = http.StatusForbidden, "wrong_account"
+		message = "That link belongs to a different account. Sign in to that account, then open the link again."
 
 	case errors.Is(err, service.ErrAlreadyMember):
 		status, code = http.StatusConflict, "already_member"

@@ -9,16 +9,45 @@ import {
   Notice,
   inputClass,
 } from "./ui";
+import { holdVerifyToken } from "./verifyToken";
 import { authenticate, describe, passkeysSupported } from "./webauthn";
 
 type Mode = "sign-in" | "register" | "forgot";
 
+// The callback sends a code and this page owns the wording, so text from the
+// address bar is never shown.
+// A Map, because the code comes from the address bar: a plain object would
+// answer "__proto__" with its prototype.
+const ssoFailed = "Single sign-on did not complete. Try again.";
+const ssoErrors = new Map([
+  ["failed", ssoFailed],
+  ["denied", "The sign-in was cancelled at your identity provider."],
+  ["expired", "That sign-in link has expired. Try again."],
+  [
+    "wrong_browser",
+    "That sign-in was started in a different browser. Start it again here.",
+  ],
+  ["no_account", "That account is not registered on this instance."],
+  [
+    "email_unverified",
+    "Your identity provider did not confirm your email address.",
+  ],
+  ["disabled", "That account is disabled."],
+  [
+    "invite_failed",
+    "Your account was created, but that invitation could not be used. Ask for a new one.",
+  ],
+]);
+
 export function SignIn({
   onSignedIn,
   inviteToken,
+  verifyToken,
 }: {
   onSignedIn: (inviteConsumed?: boolean) => void;
   inviteToken?: string;
+  /** An address-confirmation link that is waiting for a session. */
+  verifyToken?: string;
 }) {
   const [mode, setMode] = useState<Mode>("sign-in");
   const [email, setEmail] = useState("");
@@ -31,9 +60,17 @@ export function SignIn({
 
   // A failed SSO round trip comes back as a query parameter, because the
   // browser left this page entirely and there is no state left to carry it.
-  const [ssoError] = useState(() =>
-    new URLSearchParams(window.location.search).get("sso_error"),
-  );
+  const [ssoError] = useState(() => {
+    const code = new URLSearchParams(window.location.search).get("sso_error");
+    return code === null ? null : (ssoErrors.get(code) ?? ssoFailed);
+  });
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("sso_error")) return;
+    url.searchParams.delete("sso_error");
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }, []);
 
   useEffect(() => {
     api
@@ -122,6 +159,12 @@ export function SignIn({
           </div>
         )}
 
+        {verifyToken && (
+          <div className="mb-4">
+            <Notice>Sign in to confirm your email address.</Notice>
+          </div>
+        )}
+
         {inviteToken && (
           <div className="mb-4">
             <Notice>
@@ -140,6 +183,7 @@ export function SignIn({
                   size="lg"
                   className="w-full"
                   onClick={() => {
+                    if (verifyToken) holdVerifyToken(verifyToken);
                     window.location.href = api.ssoStartURL(inviteToken);
                   }}
                 >

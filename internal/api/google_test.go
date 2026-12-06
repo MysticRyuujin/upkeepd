@@ -1,8 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/url"
 	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
 
 // TestGoogleCredentialsNeedAnAdministrator pins who may set the instance-wide
@@ -47,5 +54,53 @@ func TestGoogleCredentialsNeedAnAdministrator(t *testing.T) {
 	second.grantAdmin(second.register())
 	if got := configure(second, "rotated-secret"); got != http.StatusNoContent {
 		t.Errorf("a second administrator could not rotate the client: %d, want 204", got)
+	}
+}
+
+// The state parameter travels in a URL, and a URL can be given to somebody
+// else. The callback connects nothing unless the browser it arrives in is
+// signed in as the user who started the flow.
+func TestGoogleCallbackNeedsTheUserWhoStarted(t *testing.T) {
+	c := newTestServer(t)
+	admin := c.secondClient()
+	admin.grantAdmin(admin.register())
+	if resp, _ := admin.do(http.MethodPut, "/api/v1/integrations/google", map[string]string{
+		"client_id": "client-id", "client_secret": "client-secret",
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("configure = %d", resp.StatusCode)
+	}
+
+	userID := uuid.MustParse(c.register())
+	hh := c.createHousehold()
+	target, err := c.srv.google.BeginAuth(
+		context.Background(), uuid.MustParse(hh), userID, dbgen.CalendarSurfaceTasks)
+	if err != nil {
+		t.Fatalf("BeginAuth: %v", err)
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	callback := "/api/v1/oauth/google/callback?code=a-code&state=" + url.QueryEscape(parsed.Query().Get("state"))
+
+	if resp, _ := c.secondClient().fetch(http.MethodGet, callback); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("callback with no session = %d, want 401", resp.StatusCode)
+	}
+	victim := c.secondClient()
+	victim.register()
+	if resp, _ := victim.fetch(http.MethodGet, callback); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("callback in another user's session = %d, want 400", resp.StatusCode)
+	}
+
+	// Neither refusal spent the state, so the user who started can finish.
+	var states int
+	if err := c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(),
+			`SELECT count(*) FROM oauth_states WHERE user_id = $1`, userID).Scan(&states)
+	}); err != nil {
+		t.Fatalf("count states: %v", err)
+	}
+	if states != 1 {
+		t.Errorf("the flow has %d live states after two refused callbacks, want 1", states)
 	}
 }

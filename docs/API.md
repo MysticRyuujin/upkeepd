@@ -140,6 +140,14 @@ Some conflicts include extra fields such as asset deletion impact.
 | 429 | Respect `Retry-After` when supplied. |
 | 5xx or network error | Read current state before retrying a write with an unknown outcome. |
 
+Account routes add these cases:
+
+- `PATCH /me` with a new `email` stores it as `pending_email` when the instance can send mail. `email` changes when the confirmation link is followed.
+- `POST /auth/email/verify` needs a session of the account that asked for the link. Another account gets 403 `wrong_account`.
+- 409 `email_reserved` means the address is the one `UPKEEPD_ADMIN_EMAIL` names. No account can take it.
+- `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.
+- A password reset revokes every API token of the account. Create a new token after one.
+
 Creation requests have no general idempotency key. A blind retry can create duplicates.
 List endpoints can cap results. Do not assume an agenda response contains every historical or future occurrence.
 The global agenda caps dated entries at 1000. A household agenda caps them at 500.

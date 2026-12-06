@@ -2,13 +2,17 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MysticRyuujin/upkeepd/internal/auth"
 	"github.com/MysticRyuujin/upkeepd/internal/config"
+	"github.com/MysticRyuujin/upkeepd/internal/service"
 )
 
 // withoutAdministrators runs fn against an instance that has none.
@@ -461,5 +465,60 @@ func loadDefaultAdmin(t *testing.T, into *config.Admin) {
 	*into = config.Admin{
 		Email:       config.DefaultAdminEmail,
 		DisplayName: "Administrator",
+	}
+}
+
+// Startup promotes whichever account holds UPKEEPD_ADMIN_EMAIL, so no account
+// may take that address in the app.
+func TestTheConfiguredAdminAddressIsReserved(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+
+	// An administrator already exists, so startup creates nothing and the
+	// configured address is free for the taking.
+	operator := c.secondClient()
+	operator.grantAdmin(operator.register())
+
+	configured := "admin-" + uuid.NewString() + "@upkeepd.local"
+	if _, err := c.srv.accounts.WithConfiguredAdmin(configured); err != nil {
+		t.Fatalf("WithConfiguredAdmin: %v", err)
+	}
+	if _, err := c.srv.profiles.WithConfiguredAdmin(configured); err != nil {
+		t.Fatalf("WithConfiguredAdmin: %v", err)
+	}
+
+	c.register()
+	for _, address := range []string{configured, "  " + strings.ToUpper(configured)} {
+		resp, body := c.do(http.MethodPatch, "/api/v1/me", map[string]any{"email": address})
+		if resp.StatusCode != http.StatusConflict {
+			t.Fatalf("change email to %q = %d %v, want 409", address, resp.StatusCode, body)
+		}
+		if code := body["error"].(map[string]any)["code"]; code != "email_reserved" {
+			t.Errorf("code = %v, want email_reserved", code)
+		}
+	}
+
+	if resp, body := c.secondClient().do(http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email": configured, "display_name": "Mallory", "password": "a-long-enough-password",
+	}); resp.StatusCode != http.StatusConflict {
+		t.Errorf("register with the configured address = %d %v, want 409", resp.StatusCode, body)
+	}
+
+	if _, _, err := c.srv.accounts.LinkOIDC(ctx, auth.Claims{
+		Issuer: "https://idp.example", Subject: "mallory-" + uuid.NewString(),
+		Email: configured, EmailVerified: true,
+	}, true, config.Access{Registration: config.RegistrationOpen}, ""); !errors.Is(err, service.ErrEmailReserved) {
+		t.Errorf("SSO sign-up with the configured address = %v, want ErrEmailReserved", err)
+	}
+
+	result, err := c.srv.accounts.EnsureBootstrapAdmin(ctx, adminConfig(configured))
+	if err != nil {
+		t.Fatalf("EnsureBootstrapAdmin: %v", err)
+	}
+	if result.Promoted {
+		t.Error("a restart promoted an account, so one took the configured address")
+	}
+	if admin := c.me()["is_admin"]; admin != false {
+		t.Errorf("is_admin = %v, want false", admin)
 	}
 }

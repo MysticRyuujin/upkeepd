@@ -69,6 +69,15 @@ func (q *Queries) AddWebAuthnCredential(ctx context.Context, arg AddWebAuthnCred
 	return i, err
 }
 
+const bumpCredentialEpoch = `-- name: BumpCredentialEpoch :exec
+UPDATE users SET credential_epoch = credential_epoch + 1, updated_at = now() WHERE id = $1
+`
+
+func (q *Queries) BumpCredentialEpoch(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, bumpCredentialEpoch, id)
+	return err
+}
+
 const clearAvatar = `-- name: ClearAvatar :execrows
 UPDATE users
 SET avatar_path = NULL, avatar_content_type = NULL, avatar_updated_at = NULL, updated_at = now()
@@ -84,6 +93,17 @@ func (q *Queries) ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error) 
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const confirmPendingEmail = `-- name: ConfirmPendingEmail :exec
+UPDATE users
+SET email = pending_email, pending_email = NULL, email_verified_at = now(), updated_at = now()
+WHERE id = $1 AND pending_email IS NOT NULL
+`
+
+func (q *Queries) ConfirmPendingEmail(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, confirmPendingEmail, id)
+	return err
 }
 
 const confirmTOTP = `-- name: ConfirmTOTP :exec
@@ -103,7 +123,7 @@ func (q *Queries) ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error 
 const consumeAuthChallenge = `-- name: ConsumeAuthChallenge :one
 DELETE FROM auth_challenges
 WHERE challenge_hash = $1 AND kind = $2 AND expires_at > now()
-RETURNING challenge_hash, kind, user_id, payload, expires_at, created_at
+RETURNING challenge_hash, kind, user_id, payload, expires_at, created_at, browser_hash
 `
 
 type ConsumeAuthChallengeParams struct {
@@ -121,6 +141,7 @@ func (q *Queries) ConsumeAuthChallenge(ctx context.Context, arg ConsumeAuthChall
 		&i.Payload,
 		&i.ExpiresAt,
 		&i.CreatedAt,
+		&i.BrowserHash,
 	)
 	return i, err
 }
@@ -294,8 +315,8 @@ func (q *Queries) CreateAPIToken(ctx context.Context, arg CreateAPITokenParams) 
 
 const createAuthChallenge = `-- name: CreateAuthChallenge :exec
 
-INSERT INTO auth_challenges (challenge_hash, kind, user_id, payload, expires_at)
-VALUES ($1, $2, $3, $4, $5)
+INSERT INTO auth_challenges (challenge_hash, kind, user_id, payload, expires_at, browser_hash)
+VALUES ($1, $2, $3, $4, $5, $6)
 `
 
 type CreateAuthChallengeParams struct {
@@ -304,6 +325,7 @@ type CreateAuthChallengeParams struct {
 	UserID        *uuid.UUID         `json:"user_id"`
 	Payload       []byte             `json:"payload"`
 	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
+	BrowserHash   []byte             `json:"browser_hash"`
 }
 
 // Short-lived challenge state for an OIDC sign-in. The PKCE verifier and the
@@ -315,6 +337,7 @@ func (q *Queries) CreateAuthChallenge(ctx context.Context, arg CreateAuthChallen
 		arg.UserID,
 		arg.Payload,
 		arg.ExpiresAt,
+		arg.BrowserHash,
 	)
 	return err
 }
@@ -385,27 +408,41 @@ func (q *Queries) CreateRecoveryCode(ctx context.Context, arg CreateRecoveryCode
 
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip, mfa_satisfied)
-VALUES ($1, $2, $3, $4, $5, $6)
+SELECT $1::bytea, users.id, $2::timestamptz,
+       $3::text, $4::inet, $5::boolean
+FROM users
+WHERE users.id = $6
+  AND users.credential_epoch = $7
+FOR SHARE OF users
 RETURNING token_hash, user_id, created_at, last_seen_at, expires_at, revoked_at, user_agent, ip, mfa_satisfied
 `
 
 type CreateSessionParams struct {
-	TokenHash    []byte             `json:"token_hash"`
-	UserID       uuid.UUID          `json:"user_id"`
-	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
-	UserAgent    *string            `json:"user_agent"`
-	Ip           *netip.Addr        `json:"ip"`
-	MfaSatisfied bool               `json:"mfa_satisfied"`
+	TokenHash       []byte             `json:"token_hash"`
+	ExpiresAt       pgtype.Timestamptz `json:"expires_at"`
+	UserAgent       *string            `json:"user_agent"`
+	Ip              *netip.Addr        `json:"ip"`
+	MfaSatisfied    bool               `json:"mfa_satisfied"`
+	UserID          uuid.UUID          `json:"user_id"`
+	CredentialEpoch int32              `json:"credential_epoch"`
 }
 
+// Inserts only while the account's credential epoch is the one the sign-in
+// verified against. A sign-in that was in flight when every credential was
+// revoked matches no row and opens nothing.
+//
+// FOR SHARE, because a plain read would not wait for a revocation that holds
+// the row: it would see the old epoch and insert after the revocation commits.
+// With the lock it waits, and the condition is checked again on the new row.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error) {
 	row := q.db.QueryRow(ctx, createSession,
 		arg.TokenHash,
-		arg.UserID,
 		arg.ExpiresAt,
 		arg.UserAgent,
 		arg.Ip,
 		arg.MfaSatisfied,
+		arg.UserID,
+		arg.CredentialEpoch,
 	)
 	var i Session
 	err := row.Scan(
@@ -429,7 +466,7 @@ VALUES (
     $3::boolean,
     CASE WHEN $4::boolean THEN now() ELSE NULL END
 )
-RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at
+RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
 `
 
 type CreateUserParams struct {
@@ -465,6 +502,8 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
@@ -496,6 +535,15 @@ func (q *Queries) DeleteAuthTokensFor(ctx context.Context, arg DeleteAuthTokensF
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteCredentials = `-- name: DeleteCredentials :exec
+DELETE FROM credentials WHERE user_id = $1
+`
+
+func (q *Queries) DeleteCredentials(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteCredentials, userID)
+	return err
 }
 
 const deleteExpiredAuthChallenges = `-- name: DeleteExpiredAuthChallenges :execrows
@@ -605,6 +653,24 @@ func (q *Queries) DeleteUser(ctx context.Context, id uuid.UUID) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const deleteUserOIDCIdentities = `-- name: DeleteUserOIDCIdentities :exec
+DELETE FROM oidc_identities WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserOIDCIdentities(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserOIDCIdentities, userID)
+	return err
+}
+
+const deleteUserWebAuthnCredentials = `-- name: DeleteUserWebAuthnCredentials :exec
+DELETE FROM webauthn_credentials WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserWebAuthnCredentials(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteUserWebAuthnCredentials, userID)
+	return err
+}
+
 const deleteWebAuthnCredential = `-- name: DeleteWebAuthnCredential :execrows
 DELETE FROM webauthn_credentials WHERE user_id = $1 AND id = $2
 `
@@ -623,7 +689,7 @@ func (q *Queries) DeleteWebAuthnCredential(ctx context.Context, arg DeleteWebAut
 }
 
 const getAPITokenByPrefix = `-- name: GetAPITokenByPrefix :one
-SELECT api_tokens.id, api_tokens.user_id, api_tokens.name, api_tokens.prefix, api_tokens.token_hash, api_tokens.scopes, api_tokens.expires_at, api_tokens.last_used_at, api_tokens.revoked_at, api_tokens.created_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at,
+SELECT api_tokens.id, api_tokens.user_id, api_tokens.name, api_tokens.prefix, api_tokens.token_hash, api_tokens.scopes, api_tokens.expires_at, api_tokens.last_used_at, api_tokens.revoked_at, api_tokens.created_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch,
        coalesce(credentials.must_change, false) AS must_change
 FROM api_tokens
 JOIN users ON users.id = api_tokens.user_id
@@ -679,6 +745,8 @@ func (q *Queries) GetAPITokenByPrefix(ctx context.Context, arg GetAPITokenByPref
 		&i.User.AvatarUpdatedAt,
 		&i.User.CreatedAt,
 		&i.User.UpdatedAt,
+		&i.User.PendingEmail,
+		&i.User.CredentialEpoch,
 		&i.MustChange,
 	)
 	return i, err
@@ -778,7 +846,7 @@ func (q *Queries) GetLiveAuthTokenFor(ctx context.Context, arg GetLiveAuthTokenF
 }
 
 const getOIDCIdentity = `-- name: GetOIDCIdentity :one
-SELECT oidc_identities.id, oidc_identities.user_id, oidc_identities.issuer, oidc_identities.subject, oidc_identities.email, oidc_identities.created_at, oidc_identities.last_login_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at
+SELECT oidc_identities.id, oidc_identities.user_id, oidc_identities.issuer, oidc_identities.subject, oidc_identities.email, oidc_identities.created_at, oidc_identities.last_login_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch
 FROM oidc_identities
 JOIN users ON users.id = oidc_identities.user_id
 WHERE oidc_identities.issuer = $1 AND oidc_identities.subject = $2
@@ -819,12 +887,14 @@ func (q *Queries) GetOIDCIdentity(ctx context.Context, arg GetOIDCIdentityParams
 		&i.User.AvatarUpdatedAt,
 		&i.User.CreatedAt,
 		&i.User.UpdatedAt,
+		&i.User.PendingEmail,
+		&i.User.CredentialEpoch,
 	)
 	return i, err
 }
 
 const getSession = `-- name: GetSession :one
-SELECT sessions.token_hash, sessions.user_id, sessions.created_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.user_agent, sessions.ip, sessions.mfa_satisfied, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at,
+SELECT sessions.token_hash, sessions.user_id, sessions.created_at, sessions.last_seen_at, sessions.expires_at, sessions.revoked_at, sessions.user_agent, sessions.ip, sessions.mfa_satisfied, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch,
        coalesce(credentials.must_change, false) AS must_change
 FROM sessions
 JOIN users ON users.id = sessions.user_id
@@ -879,13 +949,15 @@ func (q *Queries) GetSession(ctx context.Context, arg GetSessionParams) (GetSess
 		&i.User.AvatarUpdatedAt,
 		&i.User.CreatedAt,
 		&i.User.UpdatedAt,
+		&i.User.PendingEmail,
+		&i.User.CredentialEpoch,
 		&i.MustChange,
 	)
 	return i, err
 }
 
 const getTOTPSecret = `-- name: GetTOTPSecret :one
-SELECT user_id, secret, confirmed_at, last_used_step, created_at FROM totp_secrets WHERE user_id = $1
+SELECT user_id, secret, confirmed_at, last_used_step, created_at, failed_attempts, last_failed_at FROM totp_secrets WHERE user_id = $1
 `
 
 func (q *Queries) GetTOTPSecret(ctx context.Context, userID uuid.UUID) (TotpSecret, error) {
@@ -897,12 +969,14 @@ func (q *Queries) GetTOTPSecret(ctx context.Context, userID uuid.UUID) (TotpSecr
 		&i.ConfirmedAt,
 		&i.LastUsedStep,
 		&i.CreatedAt,
+		&i.FailedAttempts,
+		&i.LastFailedAt,
 	)
 	return i, err
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at FROM users WHERE email_norm = lower(btrim($1::text))
+SELECT id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch FROM users WHERE email_norm = lower(btrim($1::text))
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, dollar_1 string) (User, error) {
@@ -922,12 +996,14 @@ func (q *Queries) GetUserByEmail(ctx context.Context, dollar_1 string) (User, er
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at FROM users WHERE id = $1
+SELECT id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
@@ -947,6 +1023,8 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
@@ -1172,7 +1250,7 @@ func (q *Queries) ListUserSessions(ctx context.Context, arg ListUserSessionsPara
 
 const listUsers = `-- name: ListUsers :many
 SELECT
-    users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at,
+    users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch,
     (SELECT count(*) FROM household_members m WHERE m.user_id = users.id) AS household_count,
     (SELECT max(s.last_seen_at) FROM sessions s WHERE s.user_id = users.id)::timestamptz AS last_seen_at,
     -- Enrolled, not merely started: an unconfirmed secret is a setup somebody
@@ -1215,6 +1293,8 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 			&i.User.AvatarUpdatedAt,
 			&i.User.CreatedAt,
 			&i.User.UpdatedAt,
+			&i.User.PendingEmail,
+			&i.User.CredentialEpoch,
 			&i.HouseholdCount,
 			&i.LastSeenAt,
 			&i.SecondFactor,
@@ -1314,6 +1394,28 @@ func (q *Queries) RecordLoginAttempt(ctx context.Context, arg RecordLoginAttempt
 	return err
 }
 
+const recordTOTPFailure = `-- name: RecordTOTPFailure :exec
+UPDATE totp_secrets
+SET failed_attempts = CASE
+        WHEN last_failed_at > $1::timestamptz THEN failed_attempts + 1
+        ELSE 1
+    END,
+    last_failed_at = $2::timestamptz
+WHERE user_id = $3
+`
+
+type RecordTOTPFailureParams struct {
+	WindowStart pgtype.Timestamptz `json:"window_start"`
+	Now         pgtype.Timestamptz `json:"now"`
+	UserID      uuid.UUID          `json:"user_id"`
+}
+
+// The count restarts when the previous failure is older than the window.
+func (q *Queries) RecordTOTPFailure(ctx context.Context, arg RecordTOTPFailureParams) error {
+	_, err := q.db.Exec(ctx, recordTOTPFailure, arg.WindowStart, arg.Now, arg.UserID)
+	return err
+}
+
 const recordTOTPStep = `-- name: RecordTOTPStep :exec
 UPDATE totp_secrets SET last_used_step = $2 WHERE user_id = $1
 `
@@ -1371,6 +1473,16 @@ func (q *Queries) RenameWebAuthnCredential(ctx context.Context, arg RenameWebAut
 	return result.RowsAffected(), nil
 }
 
+const resetTOTPFailures = `-- name: ResetTOTPFailures :exec
+UPDATE totp_secrets SET failed_attempts = 0, last_failed_at = NULL
+WHERE user_id = $1 AND failed_attempts > 0
+`
+
+func (q *Queries) ResetTOTPFailures(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, resetTOTPFailures, userID)
+	return err
+}
+
 const revokeAPIToken = `-- name: RevokeAPIToken :execrows
 UPDATE api_tokens SET revoked_at = now()
 WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL
@@ -1395,6 +1507,15 @@ UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS N
 
 func (q *Queries) RevokeSession(ctx context.Context, tokenHash []byte) error {
 	_, err := q.db.Exec(ctx, revokeSession, tokenHash)
+	return err
+}
+
+const revokeUserAPITokens = `-- name: RevokeUserAPITokens :exec
+UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL
+`
+
+func (q *Queries) RevokeUserAPITokens(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, revokeUserAPITokens, userID)
 	return err
 }
 
@@ -1491,8 +1612,40 @@ func (q *Queries) SetPassword(ctx context.Context, arg SetPasswordParams) error 
 	return err
 }
 
+const setPendingEmail = `-- name: SetPendingEmail :one
+UPDATE users SET pending_email = $2, updated_at = now() WHERE id = $1 RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
+`
+
+type SetPendingEmailParams struct {
+	ID           uuid.UUID `json:"id"`
+	PendingEmail *string   `json:"pending_email"`
+}
+
+func (q *Queries) SetPendingEmail(ctx context.Context, arg SetPendingEmailParams) (User, error) {
+	row := q.db.QueryRow(ctx, setPendingEmail, arg.ID, arg.PendingEmail)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.EmailNorm,
+		&i.DisplayName,
+		&i.EmailVerifiedAt,
+		&i.DisabledAt,
+		&i.IsAdmin,
+		&i.EmailSecondFactor,
+		&i.AvatarPath,
+		&i.AvatarContentType,
+		&i.AvatarUpdatedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
+	)
+	return i, err
+}
+
 const setUserAdmin = `-- name: SetUserAdmin :one
-UPDATE users SET is_admin = $2, updated_at = now() WHERE id = $1 RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at
+UPDATE users SET is_admin = $2, updated_at = now() WHERE id = $1 RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
 `
 
 type SetUserAdminParams struct {
@@ -1517,6 +1670,8 @@ func (q *Queries) SetUserAdmin(ctx context.Context, arg SetUserAdminParams) (Use
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
@@ -1526,7 +1681,7 @@ UPDATE users
 SET disabled_at = CASE WHEN $2::boolean THEN now() ELSE NULL END,
     updated_at = now()
 WHERE id = $1
-RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at
+RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
 `
 
 type SetUserDisabledParams struct {
@@ -1551,6 +1706,8 @@ func (q *Queries) SetUserDisabled(ctx context.Context, arg SetUserDisabledParams
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
@@ -1564,6 +1721,34 @@ func (q *Queries) TouchAPIToken(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const touchOIDCIdentity = `-- name: TouchOIDCIdentity :execrows
+UPDATE oidc_identities
+SET email = $1, last_login_at = now()
+WHERE issuer = $2 AND subject = $3
+  AND user_id = $4
+`
+
+type TouchOIDCIdentityParams struct {
+	Email   *string   `json:"email"`
+	Issuer  string    `json:"issuer"`
+	Subject string    `json:"subject"`
+	UserID  uuid.UUID `json:"user_id"`
+}
+
+// Never inserts: an identity that was revoked must stay revoked.
+func (q *Queries) TouchOIDCIdentity(ctx context.Context, arg TouchOIDCIdentityParams) (int64, error) {
+	result, err := q.db.Exec(ctx, touchOIDCIdentity,
+		arg.Email,
+		arg.Issuer,
+		arg.Subject,
+		arg.UserID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const touchSession = `-- name: TouchSession :exec
 UPDATE sessions SET last_seen_at = now() WHERE token_hash = $1
 `
@@ -1575,9 +1760,9 @@ func (q *Queries) TouchSession(ctx context.Context, tokenHash []byte) error {
 
 const updateEmail = `-- name: UpdateEmail :one
 UPDATE users
-SET email = $2, email_verified_at = NULL, updated_at = now()
+SET email = $2, email_verified_at = NULL, pending_email = NULL, updated_at = now()
 WHERE id = $1
-RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at
+RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
 `
 
 type UpdateEmailParams struct {
@@ -1603,12 +1788,14 @@ func (q *Queries) UpdateEmail(ctx context.Context, arg UpdateEmailParams) (User,
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
 
 const updateProfile = `-- name: UpdateProfile :one
-UPDATE users SET display_name = $2, updated_at = now() WHERE id = $1 RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at
+UPDATE users SET display_name = $2, updated_at = now() WHERE id = $1 RETURNING id, email, email_norm, display_name, email_verified_at, disabled_at, is_admin, email_second_factor, avatar_path, avatar_content_type, avatar_updated_at, created_at, updated_at, pending_email, credential_epoch
 `
 
 type UpdateProfileParams struct {
@@ -1633,6 +1820,8 @@ func (q *Queries) UpdateProfile(ctx context.Context, arg UpdateProfileParams) (U
 		&i.AvatarUpdatedAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.PendingEmail,
+		&i.CredentialEpoch,
 	)
 	return i, err
 }
@@ -1680,8 +1869,9 @@ const upsertTOTPSecret = `-- name: UpsertTOTPSecret :one
 INSERT INTO totp_secrets (user_id, secret)
 VALUES ($1, $2)
 ON CONFLICT (user_id) DO UPDATE
-SET secret = EXCLUDED.secret, confirmed_at = NULL, last_used_step = NULL
-RETURNING user_id, secret, confirmed_at, last_used_step, created_at
+SET secret = EXCLUDED.secret, confirmed_at = NULL, last_used_step = NULL,
+    failed_attempts = 0, last_failed_at = NULL
+RETURNING user_id, secret, confirmed_at, last_used_step, created_at, failed_attempts, last_failed_at
 `
 
 type UpsertTOTPSecretParams struct {
@@ -1698,6 +1888,8 @@ func (q *Queries) UpsertTOTPSecret(ctx context.Context, arg UpsertTOTPSecretPara
 		&i.ConfirmedAt,
 		&i.LastUsedStep,
 		&i.CreatedAt,
+		&i.FailedAttempts,
+		&i.LastFailedAt,
 	)
 	return i, err
 }

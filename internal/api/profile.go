@@ -41,19 +41,24 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.Email != nil {
-		if user, err = s.profiles.UpdateEmail(r.Context(), sess.User.ID, *body.Email); err != nil {
+		mail := s.enrollment.MailConfigured()
+		if user, err = s.profiles.UpdateEmail(r.Context(), sess.User, *body.Email, mail); err != nil {
 			writeError(w, r, s.log, err)
 			return
 		}
-		// The new address has proved nothing, so offer to confirm it straight
-		// away rather than leaving the account quietly unverified.
-		if s.enrollment.MailConfigured() {
+		// The change waits for the link mailed here. Nothing is pending when
+		// the request withdrew a change by naming the current address.
+		if mail && user.PendingEmail != nil {
 			if err := s.enrollment.SendVerification(r.Context(), user); err != nil {
 				s.log.WarnContext(r.Context(), "could not send the confirmation for a changed address", "error", err)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, userView(user))
+	view := userView(user)
+	// The caller's own account, so an address waiting for its confirmation
+	// is theirs to see.
+	view["pending_email"] = user.PendingEmail
+	writeJSON(w, http.StatusOK, view)
 }
 
 // handleSetAvatar accepts a profile picture as multipart/form-data.

@@ -579,6 +579,7 @@ type AuthChallenge struct {
 	Payload       []byte             `json:"payload"`
 	ExpiresAt     pgtype.Timestamptz `json:"expires_at"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	BrowserHash   []byte             `json:"browser_hash"`
 }
 
 type AuthToken struct {
@@ -965,11 +966,13 @@ type TaskOccurrence struct {
 }
 
 type TotpSecret struct {
-	UserID       uuid.UUID          `json:"user_id"`
-	Secret       []byte             `json:"secret"`
-	ConfirmedAt  pgtype.Timestamptz `json:"confirmed_at"`
-	LastUsedStep *int64             `json:"last_used_step"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UserID         uuid.UUID          `json:"user_id"`
+	Secret         []byte             `json:"secret"`
+	ConfirmedAt    pgtype.Timestamptz `json:"confirmed_at"`
+	LastUsedStep   *int64             `json:"last_used_step"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	FailedAttempts int32              `json:"failed_attempts"`
+	LastFailedAt   pgtype.Timestamptz `json:"last_failed_at"`
 }
 
 type User struct {
@@ -986,6 +989,8 @@ type User struct {
 	AvatarUpdatedAt   pgtype.Timestamptz `json:"avatar_updated_at"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	PendingEmail      *string            `json:"pending_email"`
+	CredentialEpoch   int32              `json:"credential_epoch"`
 }
 
 type WatchChannel struct {

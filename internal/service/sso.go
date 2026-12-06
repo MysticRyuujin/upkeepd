@@ -31,10 +31,14 @@ var (
 // challengeKind marks an SSO row in auth_challenges, which passkeys share.
 const challengeKindSSO = "oidc"
 
-// ssoChallengeLifetime bounds how long a sign-in may sit half-finished. Long
+// SSOChallengeLifetime bounds how long a sign-in may sit half-finished. Long
 // enough for a password prompt and an MFA app, short enough that an abandoned
 // redirect is not still usable an hour later.
-const ssoChallengeLifetime = 15 * time.Minute
+const SSOChallengeLifetime = 15 * time.Minute
+
+// ErrSSOWrongBrowser refuses a callback in a browser that did not start the
+// sign-in.
+var ErrSSOWrongBrowser = errors.New("that sign-in was started in a different browser")
 
 // SSO drives OpenID Connect sign-in.
 //
@@ -174,29 +178,35 @@ type ssoPayload struct {
 	Invite string `json:"invite,omitempty"`
 }
 
-// Start begins a sign-in and returns the URL to send the browser to.
-func (s *SSO) Start(ctx context.Context, inviteToken string) (string, error) {
+// Start begins a sign-in. It returns the URL to send the browser to, and a
+// secret for the caller to set as a cookie. Complete accepts the callback only
+// with that secret, which only the browser that started here holds.
+func (s *SSO) Start(ctx context.Context, inviteToken string) (target, browserSecret string, err error) {
 	cfg, provider, _, err := s.resolve()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	state, stateHash, err := auth.NewToken()
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	browserSecret, browserHash, err := auth.NewToken()
+	if err != nil {
+		return "", "", err
 	}
 	nonceRaw, _, err := auth.NewToken()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	verifier, challenge, err := auth.PKCEVerifier()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	payload, err := json.Marshal(ssoPayload{Nonce: nonceRaw, Verifier: verifier, Invite: inviteToken})
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	if err := s.db.Unscoped(ctx, func(tx pgx.Tx) error {
@@ -204,13 +214,14 @@ func (s *SSO) Start(ctx context.Context, inviteToken string) (string, error) {
 			ChallengeHash: stateHash,
 			Kind:          challengeKindSSO,
 			Payload:       payload,
-			ExpiresAt:     pgtype.Timestamptz{Time: s.clock.Now().Add(ssoChallengeLifetime), Valid: true},
+			ExpiresAt:     pgtype.Timestamptz{Time: s.clock.Now().Add(SSOChallengeLifetime), Valid: true},
+			BrowserHash:   browserHash,
 		})
 	}); err != nil {
-		return "", err
+		return "", "", err
 	}
 
-	return auth.OIDCAuthURL(provider, cfg.ClientID, s.redirect, state, nonceRaw, challenge, cfg.Scopes), nil
+	return auth.OIDCAuthURL(provider, cfg.ClientID, s.redirect, state, nonceRaw, challenge, cfg.Scopes), browserSecret, nil
 }
 
 // CallbackResult is what a completed sign-in produced.
@@ -227,9 +238,10 @@ type CallbackResult struct {
 }
 
 // Complete finishes a sign-in: it consumes the state, exchanges the code,
-// verifies the ID token, and opens a session.
+// verifies the ID token, and opens a session. browserSecret is the cookie
+// value Start returned.
 func (s *SSO) Complete(
-	ctx context.Context, state, code string, ip netip.Addr, userAgent string,
+	ctx context.Context, state, browserSecret, code string, ip netip.Addr, userAgent string,
 ) (CallbackResult, error) {
 	cfg, provider, keys, err := s.resolve()
 	if err != nil {
@@ -249,6 +261,9 @@ func (s *SSO) Complete(
 		}
 		if err != nil {
 			return err
+		}
+		if !auth.EqualTokens(row.BrowserHash, auth.HashToken(browserSecret)) {
+			return ErrSSOWrongBrowser
 		}
 		return json.Unmarshal(row.Payload, &payload)
 	}); err != nil {

@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/MysticRyuujin/upkeepd/internal/service"
 )
 
 // putImage uploads an avatar the way the browser does.
@@ -426,5 +431,143 @@ func TestAdminSettingsRefuseNonAdmins(t *testing.T) {
 		"host": "smtp.example.com", "from": "x@example.com",
 	}); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("saving SMTP as a plain user = %d, want 403", resp.StatusCode)
+	}
+}
+
+// requestEmailChange asks for a change the way the handler does when a relay
+// is configured, and returns the link that would have been mailed.
+func (c *client) requestEmailChange(userID, to string) string {
+	c.t.Helper()
+	user, err := c.srv.profiles.UpdateEmail(context.Background(), c.userRow(userID), to, true)
+	if err != nil {
+		c.t.Fatalf("UpdateEmail: %v", err)
+	}
+	if user.PendingEmail == nil || *user.PendingEmail != to {
+		c.t.Fatalf("pending_email = %v, want %s", user.PendingEmail, to)
+	}
+	return c.seedEmailedToken("email_verify", userID, to)
+}
+
+func verifyEmail(c *client, link string) (*http.Response, map[string]any) {
+	return c.do(http.MethodPost, "/api/v1/auth/email/verify", map[string]any{"token": link})
+}
+
+// With a relay, a new address is a request until its link is followed. The
+// account keeps the address it has, so nothing matches on an unproved one.
+func TestEmailChangeWaitsForItsLink(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	original := c.me()["email"].(string)
+	next := "next-" + uuid.NewString() + "@example.com"
+
+	link := c.requestEmailChange(userID, next)
+	if me := c.me(); me["email"] != original || me["pending_email"] != next {
+		t.Fatalf("after the request: email = %v, pending_email = %v", me["email"], me["pending_email"])
+	}
+
+	// The link alone confirms nothing: whoever reads the mailbox is not
+	// thereby the owner of the account that named it.
+	if resp, _ := verifyEmail(c.secondClient(), link); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("verify with no session = %d, want 401", resp.StatusCode)
+	}
+	stranger := c.secondClient()
+	stranger.register()
+	resp, body := verifyEmail(stranger, link)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("verify from another account = %d %v, want 403", resp.StatusCode, body)
+	}
+	if code := body["error"].(map[string]any)["code"]; code != "wrong_account" {
+		t.Errorf("code = %v, want wrong_account", code)
+	}
+	if me := c.me(); me["email"] != original {
+		t.Fatalf("email = %v after a stranger followed the link, want %s", me["email"], original)
+	}
+
+	if resp, body := verifyEmail(c, link); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("verify from the account itself = %d %v, want 204", resp.StatusCode, body)
+	}
+	me := c.me()
+	if me["email"] != next || me["pending_email"] != nil || me["email_verified"] != true {
+		t.Errorf("after the link: email = %v, pending_email = %v, email_verified = %v",
+			me["email"], me["pending_email"], me["email_verified"])
+	}
+}
+
+// A pending address is a claim, not a holding. Somebody else may register
+// with it, and then the claim is the one that loses.
+func TestPendingAddressDoesNotBlockItsOwner(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	original := c.me()["email"].(string)
+	contested := "contested-" + uuid.NewString() + "@example.com"
+
+	link := c.requestEmailChange(userID, contested)
+
+	owner := c.secondClient()
+	if resp, body := owner.do(http.MethodPost, "/api/v1/auth/register", map[string]string{
+		"email": contested, "display_name": "Owner", "password": "a-long-enough-password",
+	}); resp.StatusCode != http.StatusCreated {
+		t.Fatalf("register with an address somebody has pending = %d %v, want 201", resp.StatusCode, body)
+	}
+
+	resp, body := verifyEmail(c, link)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("confirm an address that was taken meanwhile = %d %v, want 409", resp.StatusCode, body)
+	}
+	if code := body["error"].(map[string]any)["code"]; code != "email_taken" {
+		t.Errorf("code = %v, want email_taken", code)
+	}
+	if email := c.me()["email"]; email != original {
+		t.Errorf("email = %v, want it left at %s", email, original)
+	}
+}
+
+// A change cannot be requested to an address another account already holds,
+// and naming the current address withdraws one that is waiting.
+func TestPendingEmailChangeRules(t *testing.T) {
+	c := newTestServer(t)
+	userID := uuid.MustParse(c.register())
+	original := c.me()["email"].(string)
+	ctx := context.Background()
+
+	other := c.secondClient()
+	other.register()
+	taken := other.me()["email"].(string)
+	if _, err := c.srv.profiles.UpdateEmail(ctx, c.userRow(userID.String()), taken, true); !errors.Is(err, service.ErrEmailTaken) {
+		t.Errorf("request an address in use = %v, want ErrEmailTaken", err)
+	}
+
+	c.requestEmailChange(userID.String(), "next-"+uuid.NewString()+"@example.com")
+	user, err := c.srv.profiles.UpdateEmail(ctx, c.userRow(userID.String()), original, true)
+	if err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if user.PendingEmail != nil || user.Email != original {
+		t.Errorf("after withdrawing: email = %s, pending_email = %v", user.Email, user.PendingEmail)
+	}
+}
+
+// A change asked for before the address became the configured administrator's
+// must not be confirmed into it afterwards.
+func TestPendingChangeToTheConfiguredAdminAddressIsRefused(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	original := c.me()["email"].(string)
+	next := "admin-" + uuid.NewString() + "@upkeepd.local"
+
+	link := c.requestEmailChange(userID, next)
+	if _, err := c.srv.enrollment.WithConfiguredAdmin(next); err != nil {
+		t.Fatalf("WithConfiguredAdmin: %v", err)
+	}
+
+	resp, body := verifyEmail(c, link)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("confirm the configured address = %d %v, want 409", resp.StatusCode, body)
+	}
+	if code := body["error"].(map[string]any)["code"]; code != "email_reserved" {
+		t.Errorf("code = %v, want email_reserved", code)
+	}
+	if email := c.me()["email"]; email != original {
+		t.Errorf("email = %v, want it left at %s", email, original)
 	}
 }

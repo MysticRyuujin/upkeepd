@@ -42,6 +42,19 @@ type Profiles struct {
 	// lets them put an internal URL in the picture claim, and a plain client
 	// would follow it, and any redirect from it, from inside the network.
 	client *notify.SafeClient
+	// configuredEmail is the normalized UPKEEPD_ADMIN_EMAIL, or empty.
+	configuredEmail string
+}
+
+// WithConfiguredAdmin reserves the address the deployment names as its
+// administrator, so no account can change its own address to it.
+func (p *Profiles) WithConfiguredAdmin(email string) (*Profiles, error) {
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return nil, fmt.Errorf("configured administrator: %w", err)
+	}
+	p.configuredEmail = normalized
+	return p, nil
 }
 
 // NewProfiles builds the service, rooted where avatars are written.
@@ -85,43 +98,77 @@ func (p *Profiles) UpdateName(ctx context.Context, userID uuid.UUID, displayName
 
 // UpdateEmail changes the address on the account.
 //
-// The new address starts unverified, whatever the old one was: an address
-// nobody has proved reachable is exactly what verification is for, and
-// carrying the old flag across would let a typo silently become "verified".
-func (p *Profiles) UpdateEmail(ctx context.Context, userID uuid.UUID, email string) (dbgen.User, error) {
+// confirm says whether a confirmation link can be mailed. When it can, the new
+// address is only recorded as pending, and the account keeps its current
+// address until the link is followed: an address nobody has proved reachable
+// must not become the one a password reset or an SSO sign-in matches on.
+//
+// When no link can be sent the change applies at once and starts unverified,
+// whatever the old address was. Carrying the old flag across would let a typo
+// silently become "verified".
+func (p *Profiles) UpdateEmail(
+	ctx context.Context, user dbgen.User, email string, confirm bool,
+) (dbgen.User, error) {
 	email, err := NormalizeEmail(email)
 	if err != nil {
 		return dbgen.User{}, err
+	}
+	if isReservedEmail(p.configuredEmail, email) {
+		return dbgen.User{}, ErrEmailReserved
 	}
 
 	var out dbgen.User
 	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
-		current, err := q.GetUserByID(ctx, userID)
+		// The address is what a reset link and an SSO sign-in match on, so
+		// changing it is a credential write. The user row is locked before
+		// the tokens below, the same order VerifyEmail takes.
+		current, err := requireEpoch(ctx, q, user)
 		if err != nil {
 			return err
 		}
-		if strings.EqualFold(strings.TrimSpace(current.Email), email) {
+		unchanged := strings.EqualFold(strings.TrimSpace(current.Email), email)
+		if unchanged && current.PendingEmail == nil {
 			return ErrEmailUnchanged
 		}
 
-		out, err = q.UpdateEmail(ctx, dbgen.UpdateEmailParams{ID: userID, Email: email})
-		if isUniqueViolation(err) {
-			return ErrEmailTaken
+		switch {
+		case unchanged:
+			// Naming the current address withdraws a change that is waiting.
+			out, err = q.SetPendingEmail(ctx, dbgen.SetPendingEmailParams{ID: user.ID})
+		case confirm:
+			// A pending address is not unique, so the index cannot refuse one
+			// that another account already holds.
+			if _, err := q.GetUserByEmail(ctx, email); err == nil {
+				return ErrEmailTaken
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			out, err = q.SetPendingEmail(ctx, dbgen.SetPendingEmailParams{
+				ID: user.ID, PendingEmail: &email,
+			})
+		default:
+			out, err = q.UpdateEmail(ctx, dbgen.UpdateEmailParams{ID: user.ID, Email: email})
+			if isUniqueViolation(err) {
+				return ErrEmailTaken
+			}
 		}
 		if err != nil {
 			return err
 		}
-		// Retire every link already in flight to the old mailbox. A
-		// confirmation link proves nothing about this address, and a password
-		// reset sent to an address the account no longer uses should not still
+
+		// Retire the links already in flight. A confirmation link for an
+		// earlier request proves nothing about this one, and a password reset
+		// sent to an address the account no longer uses should not still
 		// open it.
-		for _, purpose := range []dbgen.TokenPurpose{
-			dbgen.TokenPurposeEmailVerify, dbgen.TokenPurposePasswordReset,
-		} {
+		purposes := []dbgen.TokenPurpose{dbgen.TokenPurposeEmailVerify}
+		if !unchanged && !confirm {
+			purposes = append(purposes, dbgen.TokenPurposePasswordReset)
+		}
+		for _, purpose := range purposes {
 			if _, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{
-				UserID: &userID, Purpose: purpose,
+				UserID: &user.ID, Purpose: purpose,
 			}); err != nil {
 				return err
 			}

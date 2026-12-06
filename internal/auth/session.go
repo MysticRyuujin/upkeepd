@@ -19,6 +19,13 @@ const (
 	// development deployment should ever reach this.
 	InsecureSessionCookie = "upkeepd_session"
 
+	// SSOStateCookie ties an SSO sign-in to the browser that started it. The
+	// state parameter alone does not: an attacker can start a sign-in, stop
+	// before the callback, and hand the callback URL to somebody else, whose
+	// browser would then be signed in to the attacker's account.
+	SSOStateCookie         = "__Host-upkeepd_sso"
+	InsecureSSOStateCookie = "upkeepd_sso"
+
 	SessionLifetime = 30 * 24 * time.Hour
 	// SessionIdleTimeout logs out a session that has gone quiet, so a
 	// forgotten login on a shared machine does not last a month.
@@ -71,6 +78,50 @@ func ClearSessionCookie(w http.ResponseWriter, baseURL *url.URL) {
 // SessionSecret reads the session secret from a request.
 func SessionSecret(r *http.Request, baseURL *url.URL) (string, bool) {
 	c, err := r.Cookie(CookieName(baseURL))
+	if err != nil || c.Value == "" {
+		return "", false
+	}
+	return c.Value, true
+}
+
+func ssoCookieName(baseURL *url.URL) string {
+	if baseURL != nil && baseURL.Scheme == "https" {
+		return SSOStateCookie
+	}
+	return InsecureSSOStateCookie
+}
+
+// SetSSOStateCookie writes the cookie for a sign-in that is starting.
+func SetSSOStateCookie(w http.ResponseWriter, baseURL *url.URL, secret string, lifetime time.Duration) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     ssoCookieName(baseURL),
+		Value:    secret,
+		Path:     "/",
+		MaxAge:   int(lifetime.Seconds()),
+		Secure:   baseURL != nil && baseURL.Scheme == "https",
+		HttpOnly: true,
+		// Lax, because the provider returns the browser with a cross-site
+		// top-level navigation, and Strict would withhold the cookie from it.
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// ClearSSOStateCookie expires the cookie once the callback has read it.
+func ClearSSOStateCookie(w http.ResponseWriter, baseURL *url.URL) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     ssoCookieName(baseURL),
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Secure:   baseURL != nil && baseURL.Scheme == "https",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// SSOStateSecret reads the cookie a sign-in set when it started.
+func SSOStateSecret(r *http.Request, baseURL *url.URL) (string, bool) {
+	c, err := r.Cookie(ssoCookieName(baseURL))
 	if err != nil || c.Value == "" {
 		return "", false
 	}

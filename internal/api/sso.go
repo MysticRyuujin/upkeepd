@@ -21,35 +21,49 @@ func (s *Server) handleSSOStart(w http.ResponseWriter, r *http.Request) {
 
 	// An invitation may ride along, so someone invited by email can accept it
 	// and sign in with their identity provider in one pass.
-	target, err := s.sso.Start(r.Context(), r.URL.Query().Get("invite"))
+	target, browserSecret, err := s.sso.Start(r.Context(), r.URL.Query().Get("invite"))
 	if err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}
+	auth.SetSSOStateCookie(w, s.cfg.BaseURL, browserSecret, service.SSOChallengeLifetime)
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 // handleSSOCallback finishes the sign-in and lands the browser back in the app.
 //
-// Failures redirect with a message rather than rendering JSON: whatever went
+// Failures redirect with a code rather than rendering JSON: whatever went
 // wrong, the person is sitting in a browser expecting to arrive somewhere.
 func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 
+	browserSecret, started := auth.SSOStateSecret(r, s.cfg.BaseURL)
+	auth.ClearSSOStateCookie(w, s.cfg.BaseURL)
+
 	if providerErr := query.Get("error"); providerErr != "" {
-		s.ssoFailure(w, r, providerErr)
+		// Logged, never shown: the value is whatever the query string said.
+		s.log.WarnContext(r.Context(), "sso provider returned an error", "error", providerErr)
+		code := ssoErrorFailed
+		if providerErr == "access_denied" {
+			code = ssoErrorDenied
+		}
+		s.ssoFailure(w, r, code)
 		return
 	}
 	state, code := query.Get("state"), query.Get("code")
 	if state == "" || code == "" {
-		s.ssoFailure(w, r, "the provider did not send a sign-in result")
+		s.ssoFailure(w, r, ssoErrorFailed)
+		return
+	}
+	if !started {
+		s.ssoFailure(w, r, ssoErrorWrongBrowser)
 		return
 	}
 
-	result, err := s.sso.Complete(r.Context(), state, code, ClientIP(r.Context()), r.UserAgent())
+	result, err := s.sso.Complete(r.Context(), state, browserSecret, code, ClientIP(r.Context()), r.UserAgent())
 	if err != nil {
 		s.log.WarnContext(r.Context(), "sso sign-in failed", "error", err)
-		s.ssoFailure(w, r, ssoMessage(err))
+		s.ssoFailure(w, r, ssoErrorCode(err))
 		return
 	}
 
@@ -69,7 +83,7 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 				s.log.ErrorContext(r.Context(),
 					"sso created an account whose invitation would not apply",
 					"error", err, "user_id", result.Login.User.ID)
-				s.ssoFailure(w, r, "your account was created, but that invitation could not be used. Ask for a new one.")
+				s.ssoFailure(w, r, ssoErrorInvite)
 				return
 			}
 			s.log.WarnContext(r.Context(), "sso invite acceptance failed", "error", err)
@@ -79,27 +93,42 @@ func (s *Server) handleSSOCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, s.cfg.URL("/"), http.StatusSeeOther)
 }
 
-// ssoMessage turns a failure into something worth showing a person, without
-// leaking which part of the exchange went wrong to someone probing it.
-func ssoMessage(err error) string {
+// The codes a failed sign-in comes back with. The interface owns the wording,
+// so nothing from the query string or the provider is ever shown.
+const (
+	ssoErrorFailed       = "failed"
+	ssoErrorDenied       = "denied"
+	ssoErrorExpired      = "expired"
+	ssoErrorWrongBrowser = "wrong_browser"
+	ssoErrorNoAccount    = "no_account"
+	ssoErrorUnverified   = "email_unverified"
+	ssoErrorDisabled     = "disabled"
+	ssoErrorInvite       = "invite_failed"
+)
+
+// ssoErrorCode names a failure without saying which part of the exchange went
+// wrong to someone probing it.
+func ssoErrorCode(err error) string {
 	switch {
 	case errors.Is(err, service.ErrSSOSignupClosed):
-		return "That account is not registered on this instance."
+		return ssoErrorNoAccount
 	case errors.Is(err, auth.ErrEmailUnverified):
-		return "Your identity provider did not confirm your email address."
+		return ssoErrorUnverified
 	case errors.Is(err, service.ErrBadCredentials):
-		return "That account is disabled."
+		return ssoErrorDisabled
+	case errors.Is(err, service.ErrSSOWrongBrowser):
+		return ssoErrorWrongBrowser
 	case errors.Is(err, service.ErrInvalidInput):
-		return "That sign-in link has expired. Try again."
+		return ssoErrorExpired
 	default:
-		return "Single sign-on did not complete. Try again."
+		return ssoErrorFailed
 	}
 }
 
-func (s *Server) ssoFailure(w http.ResponseWriter, r *http.Request, message string) {
+func (s *Server) ssoFailure(w http.ResponseWriter, r *http.Request, code string) {
 	// URL("/") rather than URL()+"/": with no sub-path, JoinPath already
 	// returns a trailing slash, so appending one lands the browser on "//",
 	// which routes to nothing and hides the message this exists to show.
-	target := s.cfg.URL("/") + "?sso_error=" + url.QueryEscape(message)
+	target := s.cfg.URL("/") + "?sso_error=" + url.QueryEscape(code)
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }

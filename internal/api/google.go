@@ -102,11 +102,27 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	account, err := s.google.CompleteAuth(r.Context(), q.Get("state"), q.Get("code"))
+	// The route sits outside the session group because Google sends the
+	// browser here, so the session is read by hand. The cookie is Lax, and
+	// this is a top-level navigation, so it arrives.
+	sess, err := s.sessionFrom(r)
+	if err != nil || !sess.MFASatisfied {
+		s.renderCompletion(w, r, completionView{
+			Status:  http.StatusUnauthorized,
+			Heading: "Not connected",
+			Message: "Sign in to Upkeepd in this browser, then start the connection again.",
+		})
+		return
+	}
+
+	account, err := s.google.CompleteAuth(r.Context(), sess.User.ID, q.Get("state"), q.Get("code"))
 	if err != nil {
 		status := http.StatusBadRequest
 		var message string
 		switch {
+		case errors.Is(err, service.ErrForbidden):
+			status = http.StatusForbidden
+			message = "You are no longer an admin of that household, so nothing was connected."
 		case errors.Is(err, google.ErrStateInvalid):
 			message = "This authorization link has expired. Start again from Upkeepd."
 		case errors.Is(err, google.ErrNoRefreshToken):

@@ -218,10 +218,12 @@ export function AccountPanel({
         </div>
       </div>
 
-      {!user.email_verified && (
+      {(!user.email_verified || user.pending_email) && (
         <div className="mt-4 space-y-2">
           <Notice tone="warn">
-            Your email address has not been confirmed.
+            {user.pending_email
+              ? `Your address changes to ${user.pending_email} when you follow the link sent there. Until then it stays ${user.email}.`
+              : "Your email address has not been confirmed."}
           </Notice>
           {capabilities.mail ? (
             <Button

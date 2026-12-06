@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SignIn } from "./SignIn";
+import { heldVerifyToken } from "./verifyToken";
 import { api, type User } from "./api";
 
 const signedInUser: User = {
@@ -195,5 +196,64 @@ describe("SignIn registration policy", () => {
       "a-long-enough-password",
       "invite-secret",
     );
+  });
+});
+
+describe("SignIn after a failed SSO round trip", () => {
+  it("shows fixed text for the code and takes it out of the address bar", async () => {
+    window.history.replaceState(null, "", "/?sso_error=wrong_browser");
+    render(<SignIn onSignedIn={vi.fn()} />);
+
+    expect(
+      await screen.findByText(/started in a different browser/),
+    ).toBeInTheDocument();
+    expect(window.location.search).toBe("");
+  });
+
+  it("treats a code that names an Object member as unknown", async () => {
+    window.history.replaceState(null, "", "/?sso_error=__proto__");
+    render(<SignIn onSignedIn={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Single sign-on did not complete. Try again."),
+    ).toBeInTheDocument();
+  });
+
+  it("never shows text that arrived in the address bar", async () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/?sso_error=" + encodeURIComponent("Call 555-0100 to unlock"),
+    );
+    render(<SignIn onSignedIn={vi.fn()} />);
+
+    expect(
+      await screen.findByText("Single sign-on did not complete. Try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/555-0100/)).not.toBeInTheDocument();
+  });
+});
+
+describe("SignIn with a confirmation link waiting", () => {
+  it("keeps the link when the browser leaves for single sign-on", async () => {
+    window.history.replaceState(null, "", "/");
+    window.sessionStorage.clear();
+    mocked.authOptions.mockResolvedValue({
+      password_reset: true,
+      passkeys: false,
+      registration: "open",
+      sso: { enabled: true, label: "Sign in with SSO" },
+    });
+    mocked.ssoStartURL.mockReturnValue("#sso");
+    const user = userEvent.setup();
+    render(<SignIn onSignedIn={vi.fn()} verifyToken="verify-tok" />);
+
+    expect(
+      await screen.findByText("Sign in to confirm your email address."),
+    ).toBeInTheDocument();
+    expect(heldVerifyToken()).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Sign in with SSO" }));
+    expect(heldVerifyToken()).toBe("verify-tok");
   });
 });

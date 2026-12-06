@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/MysticRyuujin/upkeepd/internal/auth"
 	"github.com/MysticRyuujin/upkeepd/internal/calendar/google"
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
@@ -211,5 +213,95 @@ func TestUnchangedTaskIsNotSentAgain(t *testing.T) {
 		if strings.HasPrefix(call, "POST /tasks/lists/") || strings.HasPrefix(call, "PATCH ") {
 			t.Errorf("an unchanged task was sent again: %s", call)
 		}
+	}
+}
+
+// The role is checked when the flow starts, and the user then sits on Google's
+// consent screen for as long as they like. Somebody demoted in that time must
+// not come back and connect an account.
+func TestGoogleConnectRechecksTheRoleAtTheCallback(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	owner := makeUser(t, db, uuid.NewString()+"@example.com")
+	admin := makeUser(t, db, uuid.NewString()+"@example.com")
+	households := NewHouseholds(db)
+	hh, err := households.Create(ctx, NewHouseholdInput{
+		Name: "Reconnect", Timezone: "UTC", OwnerID: owner.ID,
+	})
+	if err != nil {
+		t.Fatalf("create household: %v", err)
+	}
+	setRole := func(role dbgen.MemberRole) {
+		t.Helper()
+		if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+			_, err := dbgen.New(tx).AddMember(ctx, dbgen.AddMemberParams{
+				HouseholdID: hh.ID, UserID: admin.ID, Role: role,
+			})
+			return err
+		}); err != nil {
+			t.Fatalf("set role %s: %v", role, err)
+		}
+	}
+	setRole(dbgen.MemberRoleAdmin)
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_, _ = io.WriteString(w, `{"access_token":"at","refresh_token":"rt","expires_in":3600,"scope":"`+
+				google.ScopeTasks+`"}`)
+		case "/userinfo":
+			_, _ = io.WriteString(w, `{"email":"someone@example.com"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(provider.Close)
+
+	g := googleForTest(t, db)
+	g.endpoints = google.Endpoints{TokenURL: provider.URL + "/token", UserInfoURL: provider.URL + "/userinfo"}
+	if err := g.Configure(ctx, "client-id", "client-secret", owner.ID); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	// A state planted directly, because BeginAuth returns it only inside a URL.
+	begin := func() string {
+		t.Helper()
+		state, hash, err := auth.NewToken()
+		if err != nil {
+			t.Fatalf("NewToken: %v", err)
+		}
+		if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+			return dbgen.New(tx).CreateOAuthState(ctx, dbgen.CreateOAuthStateParams{
+				StateHash: hash, HouseholdID: hh.ID, UserID: admin.ID,
+				Provider: dbgen.CalendarProviderGoogle, CodeVerifier: "verifier",
+				RedirectUri: "https://upkeepd.test/cb", Surfaces: dbgen.CalendarSurfaceTasks,
+				ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true},
+			})
+		}); err != nil {
+			t.Fatalf("CreateOAuthState: %v", err)
+		}
+		return state
+	}
+
+	state := begin()
+	if _, err := g.CompleteAuth(ctx, owner.ID, state, "code"); !errors.Is(err, google.ErrStateInvalid) {
+		t.Fatalf("callback as another user = %v, want ErrStateInvalid", err)
+	}
+
+	setRole(dbgen.MemberRoleMember)
+	if _, err := g.CompleteAuth(ctx, admin.ID, state, "code"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("callback after a demotion = %v, want ErrForbidden", err)
+	}
+
+	setRole(dbgen.MemberRoleAdmin)
+	account, err := g.CompleteAuth(ctx, admin.ID, begin(), "code")
+	if err != nil {
+		t.Fatalf("callback as the admin who started: %v", err)
+	}
+	if account.UserID != admin.ID || account.HouseholdID != hh.ID {
+		t.Errorf("connected for user %s in %s, want %s in %s",
+			account.UserID, account.HouseholdID, admin.ID, hh.ID)
 	}
 }

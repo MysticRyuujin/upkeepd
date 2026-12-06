@@ -28,9 +28,12 @@ var (
 	ErrBadCredentials    = errors.New("email address or password is incorrect")
 	ErrNeedsSecondFactor = errors.New("two-factor code required")
 	ErrEmailTaken        = errors.New("an account with this email already exists")
-	ErrWeakPassword      = errors.New("password is too short")
-	ErrSessionInvalid    = errors.New("session is not valid")
-	ErrTokenScope        = errors.New("API token does not allow this operation")
+	// ErrEmailReserved refuses the address UPKEEPD_ADMIN_EMAIL names. Startup
+	// promotes whichever account holds it, so nobody may take it in the app.
+	ErrEmailReserved  = errors.New("that email address is reserved for this instance's administrator")
+	ErrWeakPassword   = errors.New("password is too short")
+	ErrSessionInvalid = errors.New("session is not valid")
+	ErrTokenScope     = errors.New("API token does not allow this operation")
 
 	// ErrRegistrationClosed and ErrRegistrationNeedsInvite are separate
 	// because the answers differ: one is "not here", the other is "not
@@ -62,6 +65,23 @@ type Accounts struct {
 	throttle auth.Throttle
 	cipher   *auth.Cipher
 	issuer   string
+	// configuredEmail is the normalized UPKEEPD_ADMIN_EMAIL, or empty.
+	configuredEmail string
+}
+
+// WithConfiguredAdmin reserves the address the deployment names as its
+// administrator, so no account can be registered or created with it.
+func (a *Accounts) WithConfiguredAdmin(email string) (*Accounts, error) {
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return nil, fmt.Errorf("configured administrator: %w", err)
+	}
+	a.configuredEmail = normalized
+	return a, nil
+}
+
+func isReservedEmail(configured, email string) bool {
+	return configured != "" && strings.EqualFold(strings.TrimSpace(email), configured)
 }
 
 func NewAccounts(db *store.Pool, clock domain.Clock, instanceSecret []byte, issuer string) (*Accounts, error) {
@@ -105,6 +125,9 @@ func (a *Accounts) Register(
 	email, err := NormalizeEmail(in.Email)
 	if err != nil {
 		return dbgen.User{}, err
+	}
+	if isReservedEmail(a.configuredEmail, email) {
+		return dbgen.User{}, ErrEmailReserved
 	}
 	if len([]rune(in.Password)) < MinPasswordLength {
 		return dbgen.User{}, fmt.Errorf("%w: use at least %d characters", ErrWeakPassword, MinPasswordLength)
@@ -269,6 +292,20 @@ func (a *Accounts) Login(ctx context.Context, in LoginInput) (LoginResult, error
 		if err != nil {
 			return err
 		}
+		// Locked before the credentials are read, so a credential reset cannot
+		// run between the password check and the session insert. The account
+		// is read again under the lock for its current epoch.
+		if err := q.LockUser(ctx, user.ID); err != nil {
+			return err
+		}
+		user, err = q.GetUserByID(ctx, user.ID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			auth.DummyVerify(in.Password)
+			return ErrBadCredentials
+		}
+		if err != nil {
+			return err
+		}
 		if user.DisabledAt.Valid {
 			auth.DummyVerify(in.Password)
 			return ErrBadCredentials
@@ -291,7 +328,7 @@ func (a *Accounts) Login(ctx context.Context, in LoginInput) (LoginResult, error
 			if fresh, err := auth.HashPassword(in.Password); err == nil {
 				_ = attempt(ctx, tx, func(q *dbgen.Queries) error {
 					return q.SetPassword(ctx, dbgen.SetPasswordParams{
-						UserID: user.ID, PasswordHash: fresh,
+						UserID: user.ID, PasswordHash: fresh, MustChange: creds.MustChange,
 					})
 				})
 			}
@@ -316,7 +353,12 @@ func (a *Accounts) Login(ctx context.Context, in LoginInput) (LoginResult, error
 			UserAgent:    truncate(in.UserAgent, 400),
 			Ip:           ip,
 			MfaSatisfied: !mfaRequired,
+
+			CredentialEpoch: user.CredentialEpoch,
 		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrBadCredentials
+			}
 			return fmt.Errorf("create session: %w", err)
 		}
 
@@ -475,6 +517,57 @@ func (a *Accounts) LogoutEverywhere(ctx context.Context, userID uuid.UUID) error
 	})
 }
 
+// resetCredentials revokes every way into an account.
+//
+// For an account whose address was never confirmed, at the moment somebody
+// else proves they hold that address. Whoever created the account may have
+// kept a session, a token, a passkey, or a linked identity, and the prover
+// must not share the account with them.
+//
+// The epoch moves so that a sign-in already past its credential check cannot
+// open a session afterwards.
+func resetCredentials(ctx context.Context, q *dbgen.Queries, userID uuid.UUID) error {
+	if err := q.LockUser(ctx, userID); err != nil {
+		return err
+	}
+	for _, revoke := range []func(context.Context, uuid.UUID) error{
+		q.RevokeUserSessions,
+		q.RevokeUserAPITokens,
+		q.DeleteUserWebAuthnCredentials,
+		q.DeleteRecoveryCodes,
+		q.DeleteTOTPSecret,
+		q.DeleteCredentials,
+		q.DeleteUserOIDCIdentities,
+		q.BumpCredentialEpoch,
+	} {
+		if err := revoke(ctx, userID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireEpoch locks the account and confirms that its credentials have not
+// been revoked since user was read, which is when the request authenticated.
+// A request that was already in flight must not add a credential to an
+// account that has just been taken from whoever sent it.
+func requireEpoch(ctx context.Context, q *dbgen.Queries, user dbgen.User) (dbgen.User, error) {
+	if err := q.LockUser(ctx, user.ID); err != nil {
+		return dbgen.User{}, err
+	}
+	current, err := q.GetUserByID(ctx, user.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.User{}, ErrSessionInvalid
+	}
+	if err != nil {
+		return dbgen.User{}, err
+	}
+	if current.CredentialEpoch != user.CredentialEpoch {
+		return dbgen.User{}, ErrSessionInvalid
+	}
+	return current, nil
+}
+
 // PasswordMustChange reports whether the account is holding a password it was
 // told to replace, which is how a generated bootstrap password is retired.
 //
@@ -512,6 +605,9 @@ func (a *Accounts) ChangePassword(ctx context.Context, sess Session, current, ne
 
 	return a.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		if _, err := requireEpoch(ctx, q, sess.User); err != nil {
+			return err
+		}
 
 		creds, err := q.GetCredentials(ctx, sess.User.ID)
 		if err != nil {
@@ -607,7 +703,7 @@ func (a *Accounts) BeginTOTP(ctx context.Context, user dbgen.User) (TOTPEnrolmen
 
 	err = a.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if err := q.LockUser(ctx, user.ID); err != nil {
+		if _, err := requireEpoch(ctx, q, user); err != nil {
 			return err
 		}
 		_, err := q.UpsertTOTPSecret(ctx, dbgen.UpsertTOTPSecretParams{
@@ -631,6 +727,13 @@ func (a *Accounts) BeginTOTP(ctx context.Context, user dbgen.User) (TOTPEnrolmen
 const recoveryCodeCount = 10
 
 const emailCodeMaxAttempts int16 = 5
+
+// A wrong second-factor code is counted on the account. Five inside the window
+// refuse every further code until the window has passed.
+const (
+	secondFactorMaxFailures   int32 = 5
+	secondFactorFailureWindow       = 15 * time.Minute
+)
 
 // issueRecoveryCodes replaces the account's set and returns the new one.
 //
@@ -775,7 +878,7 @@ func (a *Accounts) ConfirmTOTP(ctx context.Context, user dbgen.User, code string
 
 	err := a.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if err := q.LockUser(ctx, user.ID); err != nil {
+		if _, err := requireEpoch(ctx, q, user); err != nil {
 			return err
 		}
 
@@ -845,87 +948,128 @@ func (a *Accounts) VerifySecondFactor(ctx context.Context, sessionSecret string,
 			return err
 		}
 
-		secret, err := a.cipher.Decrypt(row.Secret, user.ID[:])
+		// Counted apart from the login throttle: this budget is spent only by
+		// somebody who already has the password, so wrong passwords from a
+		// stranger cannot lock the owner out of their second factor.
+		now := a.clock.Now()
+		locked := row.FailedAttempts >= secondFactorMaxFailures &&
+			now.Sub(row.LastFailedAt.Time) < secondFactorFailureWindow
+
+		verificationErr, err = a.checkSecondFactor(ctx, q, sessionSecret, user, row, code, locked)
 		if err != nil {
 			return err
 		}
-		var last int64
-		if row.LastUsedStep != nil {
-			last = *row.LastUsedStep
-		}
-
-		step, totpErr := auth.VerifyTOTP(string(secret), code, a.clock.Now(), last)
-		if totpErr == nil {
-			if err := q.RecordTOTPStep(ctx, dbgen.RecordTOTPStepParams{
-				UserID: user.ID, LastUsedStep: &step,
-			}); err != nil {
-				return err
-			}
-			return q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
-		}
-
-		// Fall back to a recovery code. Each is single use: the update only
-		// matches a row that has not been consumed.
-		n, err := q.ConsumeRecoveryCode(ctx, dbgen.ConsumeRecoveryCodeParams{
-			UserID:   user.ID,
-			CodeHash: auth.HashToken(auth.NormalizeRecoveryCode(code)),
-		})
-		if err != nil {
-			return err
-		}
-		if n > 0 {
-			return q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
-		}
-
-		// Then an emailed code, for somebody who has neither their
-		// authenticator nor their recovery codes to hand. Fetched by account
-		// because it is stored under a salted password hash, which cannot be
-		// its own lookup key.
-		emailed, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
-			UserID: &user.ID, Purpose: dbgen.TokenPurposeSecondFactor,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			verificationErr = totpErr
+		switch {
+		case verificationErr == nil:
+			return q.ResetTOTPFailures(ctx, user.ID)
+		case locked:
+			// Not counted: a refused attempt that extended the lockout would
+			// let whoever is guessing keep the owner out for as long as they
+			// cared to.
 			return nil
+		default:
+			// The failure is carried out in verificationErr and the
+			// transaction returns nil, so the count commits.
+			return q.RecordTOTPFailure(ctx, dbgen.RecordTOTPFailureParams{
+				UserID:      user.ID,
+				Now:         pgtype.Timestamptz{Time: now, Valid: true},
+				WindowStart: pgtype.Timestamptz{Time: now.Add(-secondFactorFailureWindow), Valid: true},
+			})
 		}
-		if err != nil {
-			return err
-		}
-		// Every value that reaches here is a guess at the emailed code, so
-		// every one costs an attempt, including a mistyped app code. Both are
-		// six digits in the same box, so nothing can tell them apart, and
-		// exempting the ones that look like a failed app code would leave the
-		// million-guess space with no bound at all.
-		//
-		// The cost is that fumbling the authenticator spends the emailed code.
-		// A distinct error rather than a bare throttle, because the way out is
-		// to send a new code, not to wait.
-		if emailed.Attempts >= emailCodeMaxAttempts {
-			verificationErr = ErrEmailCodeExhausted
-			return nil
-		}
-		if err := q.IncrementAuthTokenAttempts(ctx, emailed.TokenHash); err != nil {
-			return err
-		}
-		if err := auth.VerifyPassword(string(emailed.TokenHash), strings.TrimSpace(code)); err != nil {
-			verificationErr = totpErr
-			return nil
-		}
-		// Consuming in the same transaction is what makes it single use: a
-		// second attempt with the same code matches nothing.
-		if _, err := q.ConsumeAuthToken(ctx, emailed.TokenHash); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				verificationErr = totpErr
-				return nil
-			}
-			return err
-		}
-		return q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
 	})
 	if err != nil {
 		return err
 	}
 	return verificationErr
+}
+
+// checkSecondFactor tries a code as an app code, a recovery code, and an
+// emailed code, in that order. wrongCode reports a code that matched nothing;
+// err is a failure of the check itself.
+//
+// locked skips the app code, which is the one kind short enough to guess. A
+// recovery code is not, and an emailed code has its own budget, so both stay
+// open as the way back in for an owner whose account somebody else locked.
+func (a *Accounts) checkSecondFactor(
+	ctx context.Context, q *dbgen.Queries, sessionSecret string,
+	user dbgen.User, row dbgen.TotpSecret, code string, locked bool,
+) (wrongCode, err error) {
+	secret, err := a.cipher.Decrypt(row.Secret, user.ID[:])
+	if err != nil {
+		return nil, err
+	}
+	var last int64
+	if row.LastUsedStep != nil {
+		last = *row.LastUsedStep
+	}
+
+	totpErr := auth.ErrThrottled
+	if !locked {
+		var step int64
+		step, totpErr = auth.VerifyTOTP(string(secret), code, a.clock.Now(), last)
+		if totpErr == nil {
+			if err := q.RecordTOTPStep(ctx, dbgen.RecordTOTPStepParams{
+				UserID: user.ID, LastUsedStep: &step,
+			}); err != nil {
+				return nil, err
+			}
+			return nil, q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
+		}
+	}
+
+	// Fall back to a recovery code. Each is single use: the update only
+	// matches a row that has not been consumed.
+	n, err := q.ConsumeRecoveryCode(ctx, dbgen.ConsumeRecoveryCodeParams{
+		UserID:   user.ID,
+		CodeHash: auth.HashToken(auth.NormalizeRecoveryCode(code)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		return nil, q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
+	}
+
+	// Then an emailed code, for somebody who has neither their
+	// authenticator nor their recovery codes to hand. Fetched by account
+	// because it is stored under a salted password hash, which cannot be
+	// its own lookup key.
+	emailed, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
+		UserID: &user.ID, Purpose: dbgen.TokenPurposeSecondFactor,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return totpErr, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Every value that reaches here is a guess at the emailed code, so
+	// every one costs an attempt, including a mistyped app code. Both are
+	// six digits in the same box, so nothing can tell them apart, and
+	// exempting the ones that look like a failed app code would leave the
+	// million-guess space with no bound at all.
+	//
+	// The cost is that fumbling the authenticator spends the emailed code.
+	// A distinct error rather than a bare throttle, because the way out is
+	// to send a new code, not to wait.
+	if emailed.Attempts >= emailCodeMaxAttempts {
+		return ErrEmailCodeExhausted, nil
+	}
+	if err := q.IncrementAuthTokenAttempts(ctx, emailed.TokenHash); err != nil {
+		return nil, err
+	}
+	if err := auth.VerifyPassword(string(emailed.TokenHash), strings.TrimSpace(code)); err != nil {
+		return totpErr, nil
+	}
+	// Consuming in the same transaction is what makes it single use: a
+	// second attempt with the same code matches nothing.
+	if _, err := q.ConsumeAuthToken(ctx, emailed.TokenHash); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return totpErr, nil
+		}
+		return nil, err
+	}
+	return nil, q.SatisfySessionMFA(ctx, auth.HashToken(sessionSecret))
 }
 
 // DisableTOTP removes the second factor and its recovery codes.
@@ -961,7 +1105,7 @@ type APIToken struct {
 // token can be listed and revoked without the server being able to reproduce
 // it, and so a leaked token can be traced to the one that leaked.
 func (a *Accounts) CreateAPIToken(
-	ctx context.Context, userID uuid.UUID, name string, scopes []string, expires time.Time,
+	ctx context.Context, user dbgen.User, name string, scopes []string, expires time.Time,
 ) (APIToken, error) {
 	if strings.TrimSpace(name) == "" {
 		name = "API token"
@@ -1007,9 +1151,13 @@ func (a *Accounts) CreateAPIToken(
 
 	var row dbgen.ApiToken
 	err = a.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if _, err := requireEpoch(ctx, q, user); err != nil {
+			return err
+		}
 		var err error
-		row, err = dbgen.New(tx).CreateAPIToken(ctx, dbgen.CreateAPITokenParams{
-			UserID: userID, Name: name, Prefix: lookup,
+		row, err = q.CreateAPIToken(ctx, dbgen.CreateAPITokenParams{
+			UserID: user.ID, Name: name, Prefix: lookup,
 			TokenHash: hash, Scopes: scopes, ExpiresAt: expiry,
 		})
 		return err
@@ -1119,14 +1267,29 @@ func (a *Accounts) LinkOIDC(
 		q := dbgen.New(tx)
 
 		// Already linked: the ordinary case, and the cheapest.
-		if row, err := q.GetOIDCIdentity(ctx, dbgen.GetOIDCIdentityParams{
-			Issuer: claims.Issuer, Subject: claims.Subject,
-		}); err == nil {
+		identity := dbgen.GetOIDCIdentityParams{Issuer: claims.Issuer, Subject: claims.Subject}
+		if row, err := q.GetOIDCIdentity(ctx, identity); err == nil {
+			// Read again under the account's lock. A credential reset deletes
+			// the identity under the same lock, and a sign-in that read it
+			// just before must not put it back.
+			if err := q.LockUser(ctx, row.User.ID); err != nil {
+				return err
+			}
+			row, err = q.GetOIDCIdentity(ctx, identity)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrSessionInvalid
+			}
+			if err != nil {
+				return err
+			}
 			user = row.User
-			_, err := q.LinkOIDCIdentity(ctx, dbgen.LinkOIDCIdentityParams{
+			n, err := q.TouchOIDCIdentity(ctx, dbgen.TouchOIDCIdentityParams{
 				UserID: user.ID, Issuer: claims.Issuer,
 				Subject: claims.Subject, Email: strPtr(claims.Email),
 			})
+			if err == nil && n == 0 {
+				return ErrSessionInvalid
+			}
 			return err
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1140,13 +1303,47 @@ func (a *Accounts) LinkOIDC(
 		existing, err := q.GetUserByEmail(ctx, claims.Email)
 		switch {
 		case err == nil:
+			// The address is what the provider vouched for, so the account
+			// must still hold it once the row is locked. Without a mail relay
+			// an address changes at once, and a change between the read above
+			// and the lock would have this claim confirm a different address.
+			if err := q.LockUser(ctx, existing.ID); err != nil {
+				return err
+			}
+			existing, err = q.GetUserByID(ctx, existing.ID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrSessionInvalid
+			}
+			if err != nil {
+				return err
+			}
+			if !strings.EqualFold(strings.TrimSpace(existing.Email), strings.TrimSpace(claims.Email)) {
+				return ErrSessionInvalid
+			}
 			if existing.DisabledAt.Valid {
 				return ErrBadCredentials
 			}
 			user = existing
+			// Nobody has proved this address for the local account, so
+			// whoever set it may not be the person the provider just vouched
+			// for. Their credentials go before the identity is linked.
+			if !existing.EmailVerifiedAt.Valid {
+				if err := resetCredentials(ctx, q, existing.ID); err != nil {
+					return err
+				}
+				if err := q.MarkEmailVerified(ctx, existing.ID); err != nil {
+					return err
+				}
+				if user, err = q.GetUserByID(ctx, existing.ID); err != nil {
+					return err
+				}
+			}
 		case errors.Is(err, pgx.ErrNoRows):
 			if !allowSignup {
 				return ErrSSOSignupClosed
+			}
+			if isReservedEmail(a.configuredEmail, claims.Email) {
+				return ErrEmailReserved
 			}
 			if err := a.signupAllowed(ctx, policy, invite, claims.Email); err != nil {
 				return err
@@ -1220,6 +1417,10 @@ func (a *Accounts) signupAllowed(
 
 // StartSession opens a session for an already authenticated user, used by the
 // SSO and passkey paths where no password was involved.
+//
+// user must be the row read when the credential was verified. Its epoch is
+// what the insert is conditional on, so ErrSessionInvalid means the account's
+// credentials were revoked in between.
 func (a *Accounts) StartSession(ctx context.Context, user dbgen.User, ip netip.Addr, userAgent string) (LoginResult, error) {
 	secret, hash, err := auth.NewToken()
 	if err != nil {
@@ -1242,7 +1443,12 @@ func (a *Accounts) StartSession(ctx context.Context, user dbgen.User, ip netip.A
 			// The provider already performed whatever second factor it
 			// requires, so demanding another here would be theatre.
 			MfaSatisfied: true,
+
+			CredentialEpoch: user.CredentialEpoch,
 		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrSessionInvalid
+		}
 		return err
 	})
 	if err != nil {

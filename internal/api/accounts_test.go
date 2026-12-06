@@ -3,15 +3,20 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MysticRyuujin/upkeepd/internal/auth"
+	"github.com/MysticRyuujin/upkeepd/internal/config"
 	"github.com/MysticRyuujin/upkeepd/internal/service"
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
 
 func TestRegistrationNeverGrantsAdmin(t *testing.T) {
@@ -855,5 +860,466 @@ func TestExportImportCarriesLinks(t *testing.T) {
 	}
 	if links != 1 {
 		t.Errorf("links in the imported household = %d, want 1", links)
+	}
+}
+
+// seedEmailedToken writes a reset or confirmation link straight to the table,
+// for the same reason seedInvite does: the test server has no mail relay.
+func (c *client) seedEmailedToken(purpose, userID, sentTo string) string {
+	c.t.Helper()
+	secret, hash, err := auth.NewToken()
+	if err != nil {
+		c.t.Fatalf("new token: %v", err)
+	}
+	if err := c.db.Unscoped(context.Background(), func(tx pgx.Tx) error {
+		_, err := tx.Exec(context.Background(),
+			`INSERT INTO auth_tokens (token_hash, purpose, user_id, email, expires_at)
+			 VALUES ($1, $2::token_purpose, $3, $4, now() + interval '1 hour')`,
+			hash, purpose, userID, sentTo)
+		return err
+	}); err != nil {
+		c.t.Fatalf("seed %s token: %v", purpose, err)
+	}
+	return secret
+}
+
+func (c *client) me() map[string]any {
+	c.t.Helper()
+	resp, body := c.do(http.MethodGet, "/api/v1/me", nil)
+	if resp.StatusCode != http.StatusOK {
+		c.t.Fatalf("me = %d %v", resp.StatusCode, body)
+	}
+	return body["user"].(map[string]any)
+}
+
+// squat registers an account, moves it to an address its owner cannot read,
+// and keeps an API token. The test server has no relay, so the address applies
+// at once and stays unconfirmed.
+func (c *client) squat(address string) (userID, token string) {
+	c.t.Helper()
+	userID = c.register()
+	resp, body := c.do(http.MethodPatch, "/api/v1/me", map[string]any{"email": address})
+	if resp.StatusCode != http.StatusOK || body["email_verified"] != false {
+		c.t.Fatalf("change email = %d %v", resp.StatusCode, body)
+	}
+	resp, body = c.do(http.MethodPost, "/api/v1/tokens", map[string]any{
+		"name": "kept", "scopes": []string{"admin"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		c.t.Fatalf("create token = %d %v", resp.StatusCode, body)
+	}
+	return userID, body["token"].(string)
+}
+
+func (c *client) mustBeLockedOut(address, token string) {
+	c.t.Helper()
+	if resp, _ := c.do(http.MethodGet, "/api/v1/me", nil); resp.StatusCode != http.StatusUnauthorized {
+		c.t.Errorf("the earlier session still works: %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := c.bearer(http.MethodGet, "/api/v1/me", token); resp.StatusCode != http.StatusUnauthorized {
+		c.t.Errorf("the earlier API token still works: %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := c.do(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email": address, "password": "a-long-enough-password",
+	}); resp.StatusCode != http.StatusUnauthorized {
+		c.t.Errorf("the earlier password still works: %d, want 401", resp.StatusCode)
+	}
+}
+
+// An account can name any address while no relay can confirm it. When the
+// person who really holds that address arrives through the identity provider,
+// they get the account and whoever set it up keeps no way in.
+func TestSSOToAnUnverifiedAccountRevokesItsCredentials(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+
+	victim := "victim-" + uuid.NewString() + "@example.com"
+	squatterID, token := c.squat(victim)
+
+	user, created, err := c.srv.accounts.LinkOIDC(ctx, auth.Claims{
+		Issuer: "https://idp.example", Subject: "victim-" + uuid.NewString(),
+		Email: victim, EmailVerified: true, Name: "Victim",
+	}, true, config.Access{Registration: config.RegistrationInvite}, "")
+	if err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	if created || user.ID.String() != squatterID {
+		t.Fatalf("linked to %s (created=%v), want the existing account %s", user.ID, created, squatterID)
+	}
+	if !user.EmailVerifiedAt.Valid {
+		t.Error("the address the provider vouched for is still unconfirmed")
+	}
+	c.mustBeLockedOut(victim, token)
+
+	// The person the provider vouched for does get in.
+	if _, err := c.srv.accounts.StartSession(ctx, user, netip.Addr{}, "test"); err != nil {
+		t.Errorf("StartSession for the linked user: %v", err)
+	}
+}
+
+// A sign-in that verified its credential before the reset must not open a
+// session after it. The account row it read carries the old epoch.
+func TestSignInAcrossACredentialResetOpensNoSession(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+
+	victim := "victim-" + uuid.NewString() + "@example.com"
+	squatterID, _ := c.squat(victim)
+
+	before := c.userRow(squatterID)
+
+	if _, _, err := c.srv.accounts.LinkOIDC(ctx, auth.Claims{
+		Issuer: "https://idp.example", Subject: "victim-" + uuid.NewString(),
+		Email: victim, EmailVerified: true,
+	}, true, config.Access{Registration: config.RegistrationInvite}, ""); err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	if _, err := c.srv.accounts.StartSession(ctx, before, netip.Addr{}, "test"); !errors.Is(err, service.ErrSessionInvalid) {
+		t.Fatalf("StartSession with the account as read before the reset = %v, want ErrSessionInvalid", err)
+	}
+}
+
+// The cross-household form of the same squat: the address belongs to somebody
+// about to be invited, and the kept token would read the household they join.
+func TestSquattedInviteeAddressGivesNoHouseholdAccess(t *testing.T) {
+	owner := newTestServer(t)
+	owner.register()
+	hh := owner.createHousehold()
+	ctx := context.Background()
+
+	invitee := "invitee-" + uuid.NewString() + "@example.com"
+	squatter := owner.secondClient()
+	_, token := squatter.squat(invitee)
+
+	invite := owner.seedInvite(hh, invitee, "member")
+	user, _, err := owner.srv.accounts.LinkOIDC(ctx, auth.Claims{
+		Issuer: "https://idp.example", Subject: "invitee-" + uuid.NewString(),
+		Email: invitee, EmailVerified: true,
+	}, true, config.Access{Registration: config.RegistrationInvite}, invite)
+	if err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	if _, err := owner.srv.enrollment.AcceptInvite(ctx, invite, user); err != nil {
+		t.Fatalf("AcceptInvite: %v", err)
+	}
+
+	resp, _ := squatter.bearer(http.MethodGet, "/api/v1/households/"+hh+"/tasks", token)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the squatter's token read the household: %d, want 401", resp.StatusCode)
+	}
+}
+
+// A reset link is the first proof anybody has given of an unconfirmed address,
+// so it takes the account from whoever set the address.
+func TestPasswordResetOnAnUnverifiedAccountRevokesItsCredentials(t *testing.T) {
+	c := newTestServer(t)
+
+	victim := "victim-" + uuid.NewString() + "@example.com"
+	squatterID, token := c.squat(victim)
+	link := c.seedEmailedToken("password_reset", squatterID, victim)
+
+	owner := c.secondClient()
+	if resp, body := owner.do(http.MethodPost, "/api/v1/auth/password/reset", map[string]any{
+		"token": link, "password": "the-real-owners-password",
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("reset = %d %v", resp.StatusCode, body)
+	}
+	c.mustBeLockedOut(victim, token)
+
+	resp, body := owner.do(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email": victim, "password": "the-real-owners-password",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("login with the new password = %d %v", resp.StatusCode, body)
+	}
+	if verified := owner.me()["email_verified"]; verified != true {
+		t.Errorf("email_verified = %v after the reset link was followed, want true", verified)
+	}
+}
+
+// On a confirmed account a reset is the owner's own, so only what a stolen
+// password could have minted goes: sessions and API tokens.
+func TestPasswordResetRevokesAPITokens(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	email := c.me()["email"].(string)
+	if err := c.db.Unscoped(context.Background(), func(tx pgx.Tx) error {
+		return dbgen.New(tx).MarkEmailVerified(context.Background(), uuid.MustParse(userID))
+	}); err != nil {
+		t.Fatalf("mark verified: %v", err)
+	}
+	c.enrolTOTP()
+
+	resp, body := c.do(http.MethodPost, "/api/v1/tokens", map[string]any{
+		"name": "script", "scopes": []string{"read"},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create token = %d %v", resp.StatusCode, body)
+	}
+	token := body["token"].(string)
+
+	link := c.seedEmailedToken("password_reset", userID, email)
+	if resp, body := c.do(http.MethodPost, "/api/v1/auth/password/reset", map[string]any{
+		"token": link, "password": "a-brand-new-password",
+	}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("reset = %d %v", resp.StatusCode, body)
+	}
+
+	if resp, _ := c.bearer(http.MethodGet, "/api/v1/me", token); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("API token after a reset = %d, want 401", resp.StatusCode)
+	}
+	// The second factor stays: this account's address was already proved.
+	resp, body = c.do(http.MethodPost, "/api/v1/auth/login", map[string]string{
+		"email": email, "password": "a-brand-new-password",
+	})
+	if resp.StatusCode != http.StatusOK || body["second_factor_required"] != true {
+		t.Errorf("login after a reset = %d %v, want the second factor still required", resp.StatusCode, body)
+	}
+}
+
+// An invitation at a lower role, accepted by somebody already in the
+// household, must leave their role alone.
+func TestAcceptingAnInviteDoesNotChangeAnExistingRole(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	email := c.me()["email"].(string)
+
+	invite := c.seedInvite(hh, email, "member")
+	resp, body := c.do(http.MethodPost, "/api/v1/invites/accept", map[string]any{"token": invite})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("accept as an existing member = %d %v, want 409", resp.StatusCode, body)
+	}
+	if code := body["error"].(map[string]any)["code"]; code != "already_member" {
+		t.Errorf("code = %v, want already_member", code)
+	}
+
+	_, me := c.do(http.MethodGet, "/api/v1/me", nil)
+	for _, entry := range me["households"].([]any) {
+		household := entry.(map[string]any)
+		if household["household_id"] == hh && household["role"] != "owner" {
+			t.Errorf("role = %v after the invitation, want owner", household["role"])
+		}
+	}
+}
+
+// userRow reads an account as a request would have it after authenticating.
+func (c *client) userRow(userID string) dbgen.User {
+	c.t.Helper()
+	var user dbgen.User
+	if err := c.db.Unscoped(context.Background(), func(tx pgx.Tx) error {
+		var err error
+		user, err = dbgen.New(tx).GetUserByID(context.Background(), uuid.MustParse(userID))
+		return err
+	}); err != nil {
+		c.t.Fatalf("read user: %v", err)
+	}
+	return user
+}
+
+// whileUserLocked orders two transactions without a sleep. It locks the
+// account, applies change, starts waiter, and commits only once another
+// backend is waiting on this transaction. So waiter did every read it does
+// before taking the lock against the state from before change.
+func (c *client) whileUserLocked(userID string, change func(*dbgen.Queries) error, waiter func()) {
+	c.t.Helper()
+	ctx := context.Background()
+	done := make(chan struct{})
+	started := false
+
+	err := c.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		if err := q.LockUser(ctx, uuid.MustParse(userID)); err != nil {
+			return err
+		}
+		if err := change(q); err != nil {
+			return err
+		}
+		var xid string
+		if err := tx.QueryRow(ctx, `SELECT txid_current()::text`).Scan(&xid); err != nil {
+			return err
+		}
+
+		started = true
+		go func() {
+			defer close(done)
+			waiter()
+		}()
+
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			var waiting int
+			if err := c.db.Unscoped(ctx, func(other pgx.Tx) error {
+				return other.QueryRow(ctx,
+					`SELECT count(*) FROM pg_locks
+					 WHERE NOT granted AND locktype = 'transactionid' AND transactionid::text = $1`,
+					xid).Scan(&waiting)
+			}); err != nil {
+				return err
+			}
+			if waiting > 0 {
+				return nil
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return errors.New("nothing waited for the account lock")
+	})
+	if started {
+		<-done
+	}
+	if err != nil {
+		c.t.Fatalf("whileUserLocked: %v", err)
+	}
+}
+
+// revoke is what a credential reset does to the rows these tests look at.
+func revoke(q *dbgen.Queries, userID string) error {
+	ctx := context.Background()
+	id := uuid.MustParse(userID)
+	if err := q.DeleteUserOIDCIdentities(ctx, id); err != nil {
+		return err
+	}
+	return q.BumpCredentialEpoch(ctx, id)
+}
+
+// The session insert must wait for a reset that holds the account, and then
+// see the epoch the reset left.
+func TestSessionInsertWaitsForACredentialReset(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	before := c.userRow(userID)
+
+	var err error
+	c.whileUserLocked(userID,
+		func(q *dbgen.Queries) error { return revoke(q, userID) },
+		func() {
+			_, err = c.srv.accounts.StartSession(context.Background(), before, netip.Addr{}, "test")
+		})
+	if !errors.Is(err, service.ErrSessionInvalid) {
+		t.Fatalf("StartSession across a reset = %v, want ErrSessionInvalid", err)
+	}
+}
+
+// A sign-in that read its linked identity just before a reset deleted it must
+// not put the identity back.
+func TestSSOAcrossACredentialResetDoesNotRelinkTheIdentity(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+	access := config.Access{Registration: config.RegistrationOpen}
+	claims := auth.Claims{
+		Issuer: "https://idp.example", Subject: "sub-" + uuid.NewString(),
+		Email: "linked-" + uuid.NewString() + "@example.com", EmailVerified: true,
+	}
+	user, _, err := c.srv.accounts.LinkOIDC(ctx, claims, true, access, "")
+	if err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+	userID := user.ID.String()
+
+	c.whileUserLocked(userID,
+		func(q *dbgen.Queries) error { return revoke(q, userID) },
+		func() { _, _, err = c.srv.accounts.LinkOIDC(ctx, claims, true, access, "") })
+	if !errors.Is(err, service.ErrSessionInvalid) {
+		t.Fatalf("LinkOIDC across a reset = %v, want ErrSessionInvalid", err)
+	}
+
+	var identities int64
+	if err := c.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		var err error
+		identities, err = dbgen.New(tx).CountOIDCIdentities(ctx, user.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("count identities: %v", err)
+	}
+	if identities != 0 {
+		t.Errorf("the account has %d linked identities after the reset, want 0", identities)
+	}
+}
+
+// The provider vouches for one address. An account that moved off it while
+// the sign-in was in flight is not the account that claim is about.
+func TestSSOAcrossAnAddressChangeLinksNothing(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+	userID := c.register()
+	claimed := c.me()["email"].(string)
+
+	var err error
+	c.whileUserLocked(userID,
+		func(q *dbgen.Queries) error {
+			_, err := q.UpdateEmail(ctx, dbgen.UpdateEmailParams{
+				ID: uuid.MustParse(userID), Email: "moved-" + claimed,
+			})
+			return err
+		},
+		func() {
+			_, _, err = c.srv.accounts.LinkOIDC(ctx, auth.Claims{
+				Issuer: "https://idp.example", Subject: "sub-" + uuid.NewString(),
+				Email: claimed, EmailVerified: true,
+			}, true, config.Access{Registration: config.RegistrationOpen}, "")
+		})
+	if !errors.Is(err, service.ErrSessionInvalid) {
+		t.Fatalf("LinkOIDC across an address change = %v, want ErrSessionInvalid", err)
+	}
+
+	// Untouched: still signed in, and the new address still unconfirmed.
+	if me := c.me(); me["email"] != "moved-"+claimed || me["email_verified"] != false {
+		t.Errorf("after the refused sign-in: email = %v, email_verified = %v", me["email"], me["email_verified"])
+	}
+}
+
+// A request that authenticated before a reset carries the old epoch. It must
+// not leave a credential on the account the reset just cleared.
+func TestCredentialWritesAfterAResetAreRefused(t *testing.T) {
+	c := newTestServer(t)
+	ctx := context.Background()
+
+	victim := "victim-" + uuid.NewString() + "@example.com"
+	squatterID, _ := c.squat(victim)
+	before := c.userRow(squatterID)
+
+	linked, _, err := c.srv.accounts.LinkOIDC(ctx, auth.Claims{
+		Issuer: "https://idp.example", Subject: "victim-" + uuid.NewString(),
+		Email: victim, EmailVerified: true,
+	}, true, config.Access{Registration: config.RegistrationInvite}, "")
+	if err != nil {
+		t.Fatalf("LinkOIDC: %v", err)
+	}
+
+	writes := map[string]func(dbgen.User) error{
+		"API token": func(u dbgen.User) error {
+			_, err := c.srv.accounts.CreateAPIToken(ctx, u, "late", []string{"admin"}, time.Time{})
+			return err
+		},
+		"TOTP begin": func(u dbgen.User) error {
+			_, err := c.srv.accounts.BeginTOTP(ctx, u)
+			return err
+		},
+		"TOTP confirm": func(u dbgen.User) error {
+			_, err := c.srv.accounts.ConfirmTOTP(ctx, u, "000000")
+			return err
+		},
+		"password change": func(u dbgen.User) error {
+			return c.srv.accounts.ChangePassword(ctx, service.Session{User: u},
+				"a-long-enough-password", "another-long-password")
+		},
+		"email change": func(u dbgen.User) error {
+			_, err := c.srv.profiles.UpdateEmail(ctx, u, "late-"+victim, false)
+			return err
+		},
+	}
+	for name, write := range writes {
+		if err := write(before); !errors.Is(err, service.ErrSessionInvalid) {
+			t.Errorf("%s with the account as read before the reset = %v, want ErrSessionInvalid", name, err)
+		}
+	}
+
+	// The same writes are open to a request that authenticated afterwards.
+	if err := writes["API token"](linked); err != nil {
+		t.Errorf("API token for the linked user: %v", err)
+	}
+	if err := writes["email change"](linked); err != nil {
+		t.Errorf("email change for the linked user: %v", err)
 	}
 }

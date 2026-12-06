@@ -120,7 +120,7 @@ func TestVerificationIsBoundToTheAddressItWasSentTo(t *testing.T) {
 	secret := issueToken(t, db, dbgen.TokenPurposeEmailVerify, user.ID, &old)
 	changeEmail(t, db, user.ID, uuid.NewString()+"@example.com")
 
-	if err := enrollment(db).VerifyEmail(ctx, secret); !errors.Is(err, ErrInviteInvalid) {
+	if err := enrollment(db).VerifyEmail(ctx, secret, user.ID); !errors.Is(err, ErrInviteInvalid) {
 		t.Fatalf("VerifyEmail after an address change = %v, want ErrInviteInvalid", err)
 	}
 }

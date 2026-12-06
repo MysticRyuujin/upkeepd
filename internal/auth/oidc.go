@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -263,6 +264,9 @@ func (j jwk) publicKey() (crypto.PublicKey, error) {
 		}
 		// The exponent is big-endian and usually three bytes, so pad it into
 		// a uint32 rather than assuming a length.
+		if len(e) > 4 {
+			return nil, errors.New("RSA exponent is too large")
+		}
 		padded := make([]byte, 4)
 		copy(padded[4-len(e):], e)
 		return &rsa.PublicKey{
@@ -314,10 +318,9 @@ func VerifyIDToken(ctx context.Context, in VerifyIDTokenInput) (Claims, error) {
 	}
 
 	// "none" is the classic JWT forgery: a token with no signature that a
-	// naive verifier accepts. Only known signing algorithms are allowed.
-	switch header.Alg {
-	case "RS256", "RS384", "RS512":
-	default:
+	// naive verifier accepts. Only RS256 is allowed, because SHA-256 is the
+	// one digest the signature is checked with below.
+	if header.Alg != "RS256" {
 		return Claims{}, fmt.Errorf("%w: unsupported signing algorithm %q", ErrTokenInvalid, header.Alg)
 	}
 
@@ -379,6 +382,10 @@ func VerifyIDToken(ctx context.Context, in VerifyIDTokenInput) (Claims, error) {
 func OIDCAuthURL(p OIDCProvider, clientID, redirectURI, state, nonce, challenge string, scopes []string) string {
 	if len(scopes) == 0 {
 		scopes = []string{"openid", "profile", "email"}
+	}
+	// Without openid the provider answers with plain OAuth and no ID token.
+	if !slices.Contains(scopes, "openid") {
+		scopes = append([]string{"openid"}, scopes...)
 	}
 	q := url.Values{}
 	q.Set("client_id", clientID)

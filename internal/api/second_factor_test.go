@@ -525,3 +525,71 @@ func emailOf(t *testing.T, c *client) string {
 	_, me := c.do(http.MethodGet, "/api/v1/me", nil)
 	return me["user"].(map[string]any)["email"].(string)
 }
+
+// A six-digit code has a million values and the password is already behind
+// it, so wrong ones are counted on the account.
+func TestWrongSecondFactorCodesAreLimited(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+
+	resp, body := c.do(http.MethodPost, "/api/v1/auth/2fa/begin", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("begin = %d %v", resp.StatusCode, body)
+	}
+	secret := body["secret"].(string)
+	if resp, body := c.do(http.MethodPost, "/api/v1/auth/2fa/confirm", map[string]any{
+		"code": totpCode(t, c, secret),
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("confirm = %d %v", resp.StatusCode, body)
+	}
+	c.mustNeedSecondFactor()
+
+	verify := func(code string) int {
+		resp, _ := c.do(http.MethodPost, "/api/v1/auth/2fa/verify", map[string]any{"code": code})
+		return resp.StatusCode
+	}
+
+	for i := range 5 {
+		if got := verify("not-a-code"); got != http.StatusBadRequest {
+			t.Fatalf("wrong code %d = %d, want 400", i+1, got)
+		}
+	}
+	if got := verify("not-a-code"); got != http.StatusTooManyRequests {
+		t.Fatalf("sixth wrong code = %d, want 429", got)
+	}
+
+	// The right code is refused too, or the limit would only slow a guesser
+	// down by the codes they got wrong.
+	c.clock.Advance(time.Minute)
+	if got := verify(totpCode(t, c, secret)); got != http.StatusTooManyRequests {
+		t.Fatalf("correct code inside the lockout = %d, want 429", got)
+	}
+
+	c.clock.Advance(15 * time.Minute)
+	if got := verify(totpCode(t, c, secret)); got != http.StatusNoContent {
+		t.Fatalf("correct code after the lockout = %d, want 204", got)
+	}
+}
+
+// A success clears the count, so occasional typos do not add up to a lockout.
+func TestSecondFactorSuccessClearsTheFailureCount(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	recovery := c.enrolTOTP()
+
+	for round := range 2 {
+		c.mustNeedSecondFactor()
+		for range 4 {
+			if resp, _ := c.do(http.MethodPost, "/api/v1/auth/2fa/verify", map[string]any{
+				"code": "not-a-code",
+			}); resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("round %d: wrong code = %d, want 400", round, resp.StatusCode)
+			}
+		}
+		if resp, body := c.do(http.MethodPost, "/api/v1/auth/2fa/verify", map[string]any{
+			"code": recovery[round],
+		}); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("round %d: recovery code = %d %v, want 204", round, resp.StatusCode, body)
+		}
+	}
+}

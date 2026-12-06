@@ -1,7 +1,10 @@
 package service
 
 import (
+	"context"
 	"errors"
+	"net/netip"
+	"net/url"
 	"testing"
 	"time"
 
@@ -96,5 +99,39 @@ func TestSuccessfulDiscoveryStaysCached(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("discovery ran %d times on a working provider, want 1", attempts)
+	}
+}
+
+// The state parameter is in a URL the attacker can copy. The cookie value is
+// not, so a callback that does not carry it finishes nothing.
+func TestSSOCallbackIsBoundToTheStartingBrowser(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	cfg := config.OIDC{Issuer: "https://issuer.example", ClientID: "upkeepd", ClientSecret: "s"}
+
+	sso := NewSSO(func() config.OIDC { return cfg }, nil, nil, nil, db, nil,
+		"https://upkeepd.test/callback")
+	sso.discover = func(config.OIDC) (auth.OIDCProvider, *auth.KeySet, error) {
+		return auth.OIDCProvider{Issuer: cfg.Issuer, AuthURL: "https://issuer.example/auth"}, &auth.KeySet{}, nil
+	}
+
+	target, browserSecret, err := sso.Start(ctx, "")
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if browserSecret == "" {
+		t.Fatal("Start returned no secret for the browser")
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	state := parsed.Query().Get("state")
+
+	for _, presented := range []string{"", "another-browser", state} {
+		_, err := sso.Complete(ctx, state, presented, "a-code", netip.Addr{}, "test")
+		if !errors.Is(err, ErrSSOWrongBrowser) {
+			t.Errorf("Complete with browser secret %q = %v, want ErrSSOWrongBrowser", presented, err)
+		}
 	}
 }

@@ -217,6 +217,22 @@ Whether mail is configured is logged at every startup, because an instance
 that silently cannot send invitations looks identical to one that can until
 somebody tries.
 
+With a relay, a user who changes their address keeps the current one until
+they follow the link sent to the new one. The link works only while they are
+signed in to the account that asked for it. Without a relay the change applies
+at once and the address stays unconfirmed.
+
+An unconfirmed address proves nothing about who owns the account. When a
+password reset link for such an account is followed, every credential the
+account had is revoked, not only the password: sessions, API tokens, passkeys,
+the two-factor enrolment, and linked sign-on identities. A reset on a confirmed
+account revokes its sessions and API tokens.
+
+Five wrong two-factor codes inside 15 minutes lock app codes for that account
+until 15 minutes after the last wrong one. Recovery codes and emailed codes
+still work, and an administrator can reset the enrolment in **Admin ->
+Accounts**. This count is separate from the login throttle.
+
 ## Single sign-on
 
 Any provider publishing an OpenID Connect discovery document works through the
@@ -251,6 +267,19 @@ Accounts are linked on the provider's subject claim rather than the email
 address, so somebody who changes their address keeps their account. An
 unverified address is refused outright: matching a local account on one would
 let anyone who can set their own email at the provider take that account over.
+
+The first sign-in of an identity matches a local account by address. When
+that account's address was never confirmed, the sign-in revokes every
+credential the account had: sessions, API tokens, passkeys, the two-factor
+enrolment, the password, and other linked identities. The provider has proved
+who holds the address, and nobody had before. A person who registered with a
+password on an instance with no mail relay, and then signs in with SSO, must
+set a password again with a reset link or keep using SSO.
+
+Only RS256 ID tokens are accepted. `openid` is added to
+`UPKEEPD_OIDC_SCOPES` when the list leaves it out. A sign-in must finish in
+the browser that started it, so the provider must return the browser with a
+top-level redirect.
 
 ## Google Calendar and Tasks
 
@@ -341,6 +370,11 @@ Three further points, all deliberate:
   To retire it, point `UPKEEPD_ADMIN_EMAIL` at another existing account and
   restart. That account is made an administrator. The old one keeps its admin
   flag but loses the protection, so you can then demote or delete it.
+- The address `UPKEEPD_ADMIN_EMAIL` names is reserved. Nobody can register
+  with it, change their own address to it, or create an account with it
+  through single sign-on. A restart promotes whichever account holds it, so
+  it must not be an address a user can take. Point the setting at the address
+  an account already has; do not plan to move an account to it afterwards.
 
 ## Who may join
 

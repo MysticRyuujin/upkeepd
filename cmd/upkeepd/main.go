@@ -175,6 +175,9 @@ func serve() error {
 	if err != nil {
 		return err
 	}
+	if accounts, err = accounts.WithConfiguredAdmin(cfg.Admin.Email); err != nil {
+		return err
+	}
 	if err := announceBootstrapAdmin(ctx, accounts, cfg.Admin, log); err != nil {
 		return err
 	}
@@ -233,7 +236,14 @@ func serve() error {
 	if err != nil {
 		return err
 	}
-	enrollment := service.NewEnrollment(db, mailer, clock, cfg.BaseURL.String())
+	if profiles, err = profiles.WithConfiguredAdmin(cfg.Admin.Email); err != nil {
+		return err
+	}
+	enrollment, err := service.NewEnrollment(db, mailer, clock, cfg.BaseURL.String()).
+		WithConfiguredAdmin(cfg.Admin.Email)
+	if err != nil {
+		return err
+	}
 	sso := service.NewSSO(
 		func() config.OIDC { return settings.OIDC(ctx) },
 		settings.Access,

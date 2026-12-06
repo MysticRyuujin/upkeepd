@@ -524,7 +524,7 @@ func (q *Queries) ListFeeds(ctx context.Context, householdID uuid.UUID) ([]IcsFe
 }
 
 const listHouseholdNotificationTargets = `-- name: ListHouseholdNotificationTargets :many
-SELECT notification_settings.user_id, notification_settings.household_id, notification_settings.email_enabled, notification_settings.push_enabled, notification_settings.ntfy_topic, notification_settings.gotify_url, notification_settings.webhook_url, notification_settings.channel_secrets, notification_settings.allow_private, notification_settings.lead_minutes, notification_settings.digest_hour, notification_settings.updated_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at
+SELECT notification_settings.user_id, notification_settings.household_id, notification_settings.email_enabled, notification_settings.push_enabled, notification_settings.ntfy_topic, notification_settings.gotify_url, notification_settings.webhook_url, notification_settings.channel_secrets, notification_settings.allow_private, notification_settings.lead_minutes, notification_settings.digest_hour, notification_settings.updated_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch
 FROM notification_settings
 JOIN users ON users.id = notification_settings.user_id
 WHERE notification_settings.household_id = $1 AND users.disabled_at IS NULL
@@ -570,6 +570,8 @@ func (q *Queries) ListHouseholdNotificationTargets(ctx context.Context, househol
 			&i.User.AvatarUpdatedAt,
 			&i.User.CreatedAt,
 			&i.User.UpdatedAt,
+			&i.User.PendingEmail,
+			&i.User.CredentialEpoch,
 		); err != nil {
 			return nil, err
 		}

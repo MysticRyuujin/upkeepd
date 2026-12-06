@@ -33,6 +33,9 @@ export interface User {
   /** Set on GET /me only: the account holds a password it was told to
       replace, which is how a generated bootstrap password is retired. */
   must_change_password?: boolean;
+  /** Set on your own account only: an address change that waits for the
+      link mailed to it. `email` stays the current address until then. */
+  pending_email?: string | null;
   /** When the profile picture last changed, or null when there is none. */
   avatar_updated_at: string | null;
 }

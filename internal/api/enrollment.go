@@ -184,7 +184,11 @@ func (s *Server) handleSendVerification(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// handleVerifyEmail needs a session as well as the token: the link shows that
+// somebody reads the mailbox, and the session shows it is the account's owner.
 func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	sess, _ := CurrentSession(r.Context())
+
 	var body struct {
 		Token string `json:"token"`
 	}
@@ -192,7 +196,7 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, s.log, err)
 		return
 	}
-	if err := s.enrollment.VerifyEmail(r.Context(), body.Token); err != nil {
+	if err := s.enrollment.VerifyEmail(r.Context(), body.Token, sess.User.ID); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}

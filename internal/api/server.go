@@ -199,7 +199,6 @@ func New(d Deps) (*Server, error) {
 				// sign in. Both are single-use and expiring.
 				r.Post("/auth/password/forgot", s.handleRequestPasswordReset)
 				r.Post("/auth/password/reset", s.handleResetPassword)
-				r.Post("/auth/email/verify", s.handleVerifyEmail)
 			})
 
 			// Reachable before the second factor is cleared, because clearing
@@ -260,6 +259,7 @@ func New(d Deps) (*Server, error) {
 				r.Get("/templates", s.handleListTemplates)
 
 				r.Post("/auth/email/send-verification", s.adminScope(s.handleSendVerification))
+				r.Post("/auth/email/verify", s.adminScope(s.handleVerifyEmail))
 				r.Post("/invites/accept", s.adminScope(s.handleAcceptInvite))
 
 				r.Get("/attachments/limits", s.handleAttachmentLimits)

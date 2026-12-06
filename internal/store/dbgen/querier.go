@@ -13,6 +13,8 @@ import (
 
 type Querier interface {
 	AddMember(ctx context.Context, arg AddMemberParams) (HouseholdMember, error)
+	// Returns no row for somebody already in the household, so their role stays.
+	AddMemberIfAbsent(ctx context.Context, arg AddMemberIfAbsentParams) (HouseholdMember, error)
 	AddMeterReading(ctx context.Context, arg AddMeterReadingParams) (MeterReading, error)
 	AddPushSubscription(ctx context.Context, arg AddPushSubscriptionParams) (PushSubscription, error)
 	AddWebAuthnCredential(ctx context.Context, arg AddWebAuthnCredentialParams) (WebauthnCredential, error)
@@ -20,6 +22,7 @@ type Querier interface {
 	// Everything an asset delete will touch, in one round trip, so the
 	// confirmation names real numbers and the service can refuse without them.
 	AssetDeleteImpact(ctx context.Context, arg AssetDeleteImpactParams) (AssetDeleteImpactRow, error)
+	BumpCredentialEpoch(ctx context.Context, id uuid.UUID) error
 	CancelOccurrencesForTask(ctx context.Context, arg CancelOccurrencesForTaskParams) ([]TaskOccurrence, error)
 	// Claims ready work for one worker.
 	//
@@ -33,6 +36,7 @@ type Querier interface {
 	// so the file on disk would never be removed.
 	ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error)
 	CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error)
+	ConfirmPendingEmail(ctx context.Context, id uuid.UUID) error
 	ConfirmReminder(ctx context.Context, arg ConfirmReminderParams) error
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
 	ConsumeAuthChallenge(ctx context.Context, arg ConsumeAuthChallengeParams) (AuthChallenge, error)
@@ -82,6 +86,13 @@ type Querier interface {
 	CreateOAuthState(ctx context.Context, arg CreateOAuthStateParams) error
 	CreateRecoveryCode(ctx context.Context, arg CreateRecoveryCodeParams) error
 	CreateScheduleRevision(ctx context.Context, arg CreateScheduleRevisionParams) (ScheduleRevision, error)
+	// Inserts only while the account's credential epoch is the one the sign-in
+	// verified against. A sign-in that was in flight when every credential was
+	// revoked matches no row and opens nothing.
+	//
+	// FOR SHARE, because a plain read would not wait for a revocation that holds
+	// the row: it would see the old epoch and insert after the revocation commits.
+	// With the lock it waits, and the condition is checked again on the new row.
 	CreateSession(ctx context.Context, arg CreateSessionParams) (Session, error)
 	CreateTask(ctx context.Context, arg CreateTaskParams) (Task, error)
 	CreateTaskCategory(ctx context.Context, arg CreateTaskCategoryParams) (TaskCategory, error)
@@ -99,6 +110,7 @@ type Querier interface {
 	DeleteAuthToken(ctx context.Context, tokenHash []byte) (int64, error)
 	DeleteAuthTokensFor(ctx context.Context, arg DeleteAuthTokensForParams) (int64, error)
 	DeleteCalendarAccount(ctx context.Context, arg DeleteCalendarAccountParams) (int64, error)
+	DeleteCredentials(ctx context.Context, userID uuid.UUID) error
 	// Swept by the prune job. An expired row grants nothing, because GetAdminGrant
 	// filters on the expiry, so this is housekeeping rather than a control.
 	DeleteExpiredAdminGrants(ctx context.Context, asOf pgtype.Timestamptz) (int64, error)
@@ -129,6 +141,8 @@ type Querier interface {
 	DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, error)
 	DeleteTaskCategory(ctx context.Context, arg DeleteTaskCategoryParams) (int64, error)
 	DeleteUser(ctx context.Context, id uuid.UUID) (int64, error)
+	DeleteUserOIDCIdentities(ctx context.Context, userID uuid.UUID) error
+	DeleteUserWebAuthnCredentials(ctx context.Context, userID uuid.UUID) error
 	DeleteWatchChannel(ctx context.Context, arg DeleteWatchChannelParams) error
 	DeleteWebAuthnCredential(ctx context.Context, arg DeleteWebAuthnCredentialParams) (int64, error)
 	// Marks an account as needing reconnection. The UI shows it rather than the
@@ -432,6 +446,8 @@ type Querier interface {
 	// delivered by anyone. Only an unconfirmed claim older than the grace period
 	// can be taken, so a send still in flight is left alone.
 	RecordReminder(ctx context.Context, arg RecordReminderParams) (int64, error)
+	// The count restarts when the previous failure is older than the window.
+	RecordTOTPFailure(ctx context.Context, arg RecordTOTPFailureParams) error
 	// Records the step a code belonged to, which is what makes a code single use.
 	RecordTOTPStep(ctx context.Context, arg RecordTOTPStepParams) error
 	// Clone detection reads the counter before this runs, so the update only has
@@ -445,6 +461,7 @@ type Querier interface {
 	RescheduleOccurrence(ctx context.Context, arg RescheduleOccurrenceParams) (TaskOccurrence, error)
 	// Invalidates the position after a 410, so the next run does a full sync.
 	ResetSyncCursor(ctx context.Context, arg ResetSyncCursorParams) error
+	ResetTOTPFailures(ctx context.Context, userID uuid.UUID) error
 	// Due instants of this revision that have already been closed, so a
 	// projection does not re-propose a date the user has finished or dismissed.
 	// The live-slot index deliberately ignores resolved rows, which is what lets a
@@ -466,6 +483,7 @@ type Querier interface {
 	// Revoked the moment an occurrence leaves the actionable states, so a link
 	// already printed into a calendar event stops working.
 	RevokeTokensForOccurrence(ctx context.Context, occurrenceID uuid.UUID) (int64, error)
+	RevokeUserAPITokens(ctx context.Context, userID uuid.UUID) error
 	RevokeUserSessions(ctx context.Context, userID uuid.UUID) error
 	// Changing a password signs the other devices out. The caller's own session is
 	// spared, because a forced change that ends the session performing it leaves
@@ -485,6 +503,7 @@ type Querier interface {
 	SetMemberRole(ctx context.Context, arg SetMemberRoleParams) (HouseholdMember, error)
 	SetOccurrenceState(ctx context.Context, arg SetOccurrenceStateParams) (TaskOccurrence, error)
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
+	SetPendingEmail(ctx context.Context, arg SetPendingEmailParams) (User, error)
 	SetUserAdmin(ctx context.Context, arg SetUserAdminParams) (User, error)
 	SetUserDisabled(ctx context.Context, arg SetUserDisabledParams) (User, error)
 	SumAttachmentBytes(ctx context.Context, householdID uuid.UUID) (int64, error)
@@ -526,6 +545,8 @@ type Querier interface {
 	TombstoneExternalEvent(ctx context.Context, arg TombstoneExternalEventParams) error
 	TouchAPIToken(ctx context.Context, id uuid.UUID) error
 	TouchFeed(ctx context.Context, id uuid.UUID) error
+	// Never inserts: an identity that was revoked must stay revoked.
+	TouchOIDCIdentity(ctx context.Context, arg TouchOIDCIdentityParams) (int64, error)
 	TouchSession(ctx context.Context, tokenHash []byte) error
 	UpdateAccountTokens(ctx context.Context, arg UpdateAccountTokensParams) error
 	UpdateAsset(ctx context.Context, arg UpdateAssetParams) (Asset, error)

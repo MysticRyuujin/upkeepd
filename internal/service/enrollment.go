@@ -44,6 +44,10 @@ var (
 	ErrAlreadyMember  = errors.New("that person is already in this household")
 	ErrWrongRecipient = errors.New("that invitation was sent to a different email address")
 
+	// ErrWrongAccount refuses a confirmation link followed while signed in to
+	// an account other than the one that asked for it.
+	ErrWrongAccount = errors.New("that link belongs to a different account")
+
 	// ErrCodeJustSent asks the caller to wait rather than sending again.
 	ErrCodeJustSent = errors.New("a code was just sent")
 )
@@ -55,6 +59,19 @@ type Enrollment struct {
 	mailer  *mail.Sender
 	clock   domain.Clock
 	baseURL string
+	// configuredEmail is the normalized UPKEEPD_ADMIN_EMAIL, or empty.
+	configuredEmail string
+}
+
+// WithConfiguredAdmin reserves the address the deployment names as its
+// administrator, so no pending address change can be confirmed into it.
+func (e *Enrollment) WithConfiguredAdmin(email string) (*Enrollment, error) {
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return nil, fmt.Errorf("configured administrator: %w", err)
+	}
+	e.configuredEmail = normalized
+	return e, nil
 }
 
 // NewEnrollment builds the service.
@@ -262,11 +279,16 @@ func (e *Enrollment) AcceptInvite(ctx context.Context, secret string, user dbgen
 			return err
 		}
 
-		if _, err := q.AddMember(ctx, dbgen.AddMemberParams{
+		// Never an upsert: an invitation at a lower role, accepted by
+		// somebody already in the household, must not demote them.
+		if _, err := q.AddMemberIfAbsent(ctx, dbgen.AddMemberIfAbsentParams{
 			HouseholdID: householdID,
 			UserID:      user.ID,
 			Role:        *row.Role,
 		}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAlreadyMember
+			}
 			return err
 		}
 
@@ -408,6 +430,12 @@ func (e *Enrollment) ResetPassword(ctx context.Context, secret, password string)
 			return ErrInviteInvalid
 		}
 
+		// Held to the end, so a sign-in with the old password either commits
+		// first and is revoked below, or waits and fails.
+		if err := q.LockUser(ctx, *row.UserID); err != nil {
+			return err
+		}
+
 		// Still the address the link was sent to, as on the verification path.
 		// Identifying only the user would let a link sent to an old mailbox
 		// open the account after the address moved.
@@ -420,23 +448,50 @@ func (e *Enrollment) ResetPassword(ctx context.Context, secret, password string)
 			return ErrInviteInvalid
 		}
 
-		if err := q.SetPassword(ctx, dbgen.SetPasswordParams{
-			UserID: *row.UserID, PasswordHash: hash,
-		}); err != nil {
-			return err
+		// The link proves the mailbox. On an account whose address was never
+		// confirmed that is the first proof anybody has given, so whoever set
+		// the address up keeps nothing: every credential goes, not only the
+		// password.
+		if !user.EmailVerifiedAt.Valid {
+			if err := resetCredentials(ctx, q, user.ID); err != nil {
+				return err
+			}
+			if err := q.MarkEmailVerified(ctx, user.ID); err != nil {
+				return err
+			}
+		} else {
+			// Whoever asked for the reset may be locking someone else out, so
+			// every existing session and API token goes with the old password.
+			if err := q.RevokeUserSessions(ctx, user.ID); err != nil {
+				return err
+			}
+			if err := q.RevokeUserAPITokens(ctx, user.ID); err != nil {
+				return err
+			}
+			// A sign-in already past its credential check must not open a
+			// session after this.
+			if err := q.BumpCredentialEpoch(ctx, user.ID); err != nil {
+				return err
+			}
 		}
-		// Whoever asked for the reset may be locking someone else out, so
-		// every existing session goes with the old password.
-		return q.RevokeUserSessions(ctx, *row.UserID)
+		return q.SetPassword(ctx, dbgen.SetPasswordParams{
+			UserID: user.ID, PasswordHash: hash,
+		})
 	})
 }
 
 // SendVerification emails an address-confirmation link.
+//
+// The link goes to the pending address when a change is waiting, and to the
+// current one otherwise.
 func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) error {
 	if err := e.requireMail(); err != nil {
 		return err
 	}
-	if user.EmailVerifiedAt.Valid {
+	to := user.Email
+	if user.PendingEmail != nil {
+		to = *user.PendingEmail
+	} else if user.EmailVerifiedAt.Valid {
 		return badInput("that address is already confirmed")
 	}
 
@@ -446,21 +501,26 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 	}
 	if err := e.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+		// User row before tokens, the order every other writer of this
+		// account's tokens takes, so none of them can deadlock with this one.
+		if err := q.LockUser(ctx, user.ID); err != nil {
+			return err
+		}
 		if _, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{
 			UserID: &user.ID, Purpose: dbgen.TokenPurposeEmailVerify,
 		}); err != nil {
 			return err
 		}
 		// The address goes on the token, and consuming it checks the account
-		// still carries that address. A link is proof that somebody reads one
-		// mailbox; without the binding, following an old link after the
+		// still carries that address, as its own or as the pending one. A link
+		// is proof that somebody reads one mailbox; without the binding, following an old link after the
 		// address changed would mark the new one confirmed on the strength of
 		// reading the old one.
 		_, err := q.CreateAuthToken(ctx, dbgen.CreateAuthTokenParams{
 			TokenHash: hash,
 			Purpose:   dbgen.TokenPurposeEmailVerify,
 			UserID:    &user.ID,
-			Email:     &user.Email,
+			Email:     &to,
 			ExpiresAt: pgtype.Timestamptz{Time: e.clock.Now().Add(VerifyEmailLifetime), Valid: true},
 		})
 		return err
@@ -469,14 +529,28 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 	}
 
 	msg := mail.VerifyEmail(user.DisplayName, e.link("verify", secret), int(VerifyEmailLifetime/time.Hour))
-	msg.To = user.Email
+	msg.To = to
 	return e.mailer.Send(ctx, msg)
 }
 
-// VerifyEmail consumes a verification token.
-func (e *Enrollment) VerifyEmail(ctx context.Context, secret string) error {
+// VerifyEmail consumes a verification token for the signed-in account.
+//
+// The link alone is not enough. It proves that somebody reads the mailbox, not
+// that the reader owns the account: anyone can put another person's address on
+// their own account and have the link sent there. So the account that asked
+// must also be the one signed in when the link is followed.
+//
+// A pending address becomes the account's address here. Any other link
+// confirms the address the account already has.
+func (e *Enrollment) VerifyEmail(ctx context.Context, secret string, userID uuid.UUID) error {
 	return e.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+
+		// The user row first and the token second, the order
+		// Profiles.UpdateEmail takes them in.
+		if err := q.LockUser(ctx, userID); err != nil {
+			return err
+		}
 
 		row, err := q.ConsumeAuthToken(ctx, auth.HashToken(secret))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -485,21 +559,49 @@ func (e *Enrollment) VerifyEmail(ctx context.Context, secret string) error {
 		if err != nil {
 			return err
 		}
-		if row.Purpose != dbgen.TokenPurposeEmailVerify || row.UserID == nil {
+		if row.Purpose != dbgen.TokenPurposeEmailVerify || row.UserID == nil || row.Email == nil {
 			return ErrInviteInvalid
+		}
+		// Returned before anything else is written, so the rollback leaves
+		// the link usable by the account it belongs to.
+		if *row.UserID != userID {
+			return ErrWrongAccount
+		}
+
+		user, err := q.GetUserByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		sent := strings.TrimSpace(*row.Email)
+
+		if user.PendingEmail != nil && strings.EqualFold(sent, strings.TrimSpace(*user.PendingEmail)) {
+			// The change may have been asked for before this address was the
+			// configured one.
+			if isReservedEmail(e.configuredEmail, sent) {
+				return ErrEmailReserved
+			}
+			if err := q.ConfirmPendingEmail(ctx, userID); err != nil {
+				// Another account took the address while this change
+				// waited. That account keeps it.
+				if isUniqueViolation(err) {
+					return ErrEmailTaken
+				}
+				return err
+			}
+			// A password reset sent to the old mailbox should not still open
+			// the account.
+			_, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{
+				UserID: &userID, Purpose: dbgen.TokenPurposePasswordReset,
+			})
+			return err
 		}
 
 		// Still the address the link was sent to. An account that has moved on
 		// has proved nothing about where it moved to.
-		user, err := q.GetUserByID(ctx, *row.UserID)
-		if err != nil {
-			return err
-		}
-		if row.Email == nil || !strings.EqualFold(
-			strings.TrimSpace(*row.Email), strings.TrimSpace(user.Email)) {
+		if !strings.EqualFold(sent, strings.TrimSpace(user.Email)) {
 			return ErrInviteInvalid
 		}
-		return q.MarkEmailVerified(ctx, *row.UserID)
+		return q.MarkEmailVerified(ctx, userID)
 	})
 }
 

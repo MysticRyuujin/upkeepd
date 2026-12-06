@@ -37,6 +37,32 @@ func (q *Queries) AddMember(ctx context.Context, arg AddMemberParams) (Household
 	return i, err
 }
 
+const addMemberIfAbsent = `-- name: AddMemberIfAbsent :one
+INSERT INTO household_members (household_id, user_id, role)
+VALUES ($1, $2, $3)
+ON CONFLICT (household_id, user_id) DO NOTHING
+RETURNING household_id, user_id, role, joined_at
+`
+
+type AddMemberIfAbsentParams struct {
+	HouseholdID uuid.UUID  `json:"household_id"`
+	UserID      uuid.UUID  `json:"user_id"`
+	Role        MemberRole `json:"role"`
+}
+
+// Returns no row for somebody already in the household, so their role stays.
+func (q *Queries) AddMemberIfAbsent(ctx context.Context, arg AddMemberIfAbsentParams) (HouseholdMember, error) {
+	row := q.db.QueryRow(ctx, addMemberIfAbsent, arg.HouseholdID, arg.UserID, arg.Role)
+	var i HouseholdMember
+	err := row.Scan(
+		&i.HouseholdID,
+		&i.UserID,
+		&i.Role,
+		&i.JoinedAt,
+	)
+	return i, err
+}
+
 const addMeterReading = `-- name: AddMeterReading :one
 INSERT INTO meter_readings
     (household_id, meter_id, value, observed_at, source, note, supersedes_id, reset_from)
@@ -1613,7 +1639,7 @@ func (q *Queries) ListHouseholdsForAdmin(ctx context.Context) ([]ListHouseholdsF
 }
 
 const listMembers = `-- name: ListMembers :many
-SELECT household_members.household_id, household_members.user_id, household_members.role, household_members.joined_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at
+SELECT household_members.household_id, household_members.user_id, household_members.role, household_members.joined_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch
 FROM household_members
 JOIN users ON users.id = household_members.user_id
 WHERE household_members.household_id = $1
@@ -1652,6 +1678,8 @@ func (q *Queries) ListMembers(ctx context.Context, householdID uuid.UUID) ([]Lis
 			&i.User.AvatarUpdatedAt,
 			&i.User.CreatedAt,
 			&i.User.UpdatedAt,
+			&i.User.PendingEmail,
+			&i.User.CredentialEpoch,
 		); err != nil {
 			return nil, err
 		}
@@ -1664,7 +1692,7 @@ func (q *Queries) ListMembers(ctx context.Context, householdID uuid.UUID) ([]Lis
 }
 
 const listMembersForAdmin = `-- name: ListMembersForAdmin :many
-SELECT household_members.household_id, household_members.user_id, household_members.role, household_members.joined_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at
+SELECT household_members.household_id, household_members.user_id, household_members.role, household_members.joined_at, users.id, users.email, users.email_norm, users.display_name, users.email_verified_at, users.disabled_at, users.is_admin, users.email_second_factor, users.avatar_path, users.avatar_content_type, users.avatar_updated_at, users.created_at, users.updated_at, users.pending_email, users.credential_epoch
 FROM household_members
 JOIN users ON users.id = household_members.user_id
 WHERE household_members.household_id = $1
@@ -1706,6 +1734,8 @@ func (q *Queries) ListMembersForAdmin(ctx context.Context, householdID uuid.UUID
 			&i.User.AvatarUpdatedAt,
 			&i.User.CreatedAt,
 			&i.User.UpdatedAt,
+			&i.User.PendingEmail,
+			&i.User.CredentialEpoch,
 		); err != nil {
 			return nil, err
 		}

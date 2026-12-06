@@ -29,6 +29,14 @@ own risk.
 - `UPKEEPD_REGISTRATION=open` lets anyone who can reach the server create an
   account. With a public OpenID Connect issuer such as Google, that means
   anyone with an account there.
+- The address in `UPKEEPD_ADMIN_EMAIL` is reserved, because a restart makes
+  whichever account holds it an administrator. Do not set it to an address
+  that an existing non-administrator account holds unless you mean to promote
+  that account.
+- Without an SMTP relay, an account's address is never confirmed. Such an
+  account is taken over, with all its earlier credentials revoked, by the
+  first person who proves the address through single sign-on. Configure a
+  relay on an instance where users do not trust each other.
 - Notification channels and CalDAV accounts refuse private network addresses
   unless a household or user turns on `allow_private`. Turn it on only for
   servers you control.

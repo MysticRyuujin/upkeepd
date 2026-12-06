@@ -36,7 +36,7 @@ func (s *Server) handleCreateAPIToken(w http.ResponseWriter, r *http.Request) {
 		expires = s.clock.Now().AddDate(0, 0, body.ExpiresIn)
 	}
 
-	token, err := s.accounts.CreateAPIToken(r.Context(), sess.User.ID, body.Name, body.Scopes, expires)
+	token, err := s.accounts.CreateAPIToken(r.Context(), sess.User, body.Name, body.Scopes, expires)
 	if err != nil {
 		writeError(w, r, s.log, err)
 		return
