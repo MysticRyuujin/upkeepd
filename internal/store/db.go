@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -50,14 +52,39 @@ func (p *Pool) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
 // ErrSuperuserConnection reports an application connection that bypasses RLS.
 var ErrSuperuserConnection = errors.New("application is connected to Postgres as a superuser or table owner")
 
+// ErrTenantTableUnprotected reports a tenant table that row-level security
+// does not cover, for example after a restore that dropped its policies.
+var ErrTenantTableUnprotected = errors.New("tenant table is not protected by row-level security")
+
+// tenantTables lists every table that holds household data. Each must keep
+// row-level security, FORCE, and at least one policy. A table with RLS turned
+// off passes the FORCE check, so the list is checked by name.
+var tenantTables = []string{
+	"task_categories", "asset_types", "assets", "meters", "meter_readings",
+	"tasks", "schedule_revisions", "meter_conditions", "task_dependencies",
+	"task_occurrences", "completions", "attachments",
+	"calendar_accounts", "external_events", "sync_cursors",
+	"audit_log", "households", "household_members", "completion_tokens",
+	"ics_feeds", "oauth_states", "occurrence_tombstones", "watch_channels",
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 // CheckIsolation verifies that row-level security actually applies to this
 // connection. Postgres exempts superusers and table owners from RLS, so an
 // instance connected as either has no tenant isolation at all while appearing
-// to work normally. Readiness calls this so the failure is loud at startup
-// rather than invisible until a household sees another household's chores.
+// to work normally. Startup refuses to serve and readiness fails when this
+// returns an error.
 func (p *Pool) CheckIsolation(ctx context.Context) error {
+	return checkIsolation(ctx, p.pool)
+}
+
+func checkIsolation(ctx context.Context, q rowQuerier) error {
 	var superuser, bypass bool
-	err := p.pool.QueryRow(ctx, `
+	err := q.QueryRow(ctx, `
 		SELECT rolsuper, rolbypassrls
 		FROM pg_roles
 		WHERE rolname = current_user
@@ -72,7 +99,7 @@ func (p *Pool) CheckIsolation(ctx context.Context) error {
 	// Owning a table also bypasses RLS unless FORCE is set. The migrations do
 	// set FORCE, so verify that rather than assuming it survived a restore.
 	var unforced int
-	err = p.pool.QueryRow(ctx, `
+	err = q.QueryRow(ctx, `
 		SELECT count(*)
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
@@ -83,6 +110,28 @@ func (p *Pool) CheckIsolation(ctx context.Context) error {
 	}
 	if unforced > 0 {
 		return fmt.Errorf("%w: %d tables have row-level security without FORCE", ErrSuperuserConnection, unforced)
+	}
+
+	rows, err := q.Query(ctx, `
+		SELECT t.name
+		FROM unnest($1::text[]) AS t(name)
+		LEFT JOIN pg_class c
+			ON c.relname = t.name AND c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+		WHERE c.oid IS NULL
+			OR NOT c.relrowsecurity
+			OR NOT c.relforcerowsecurity
+			OR NOT EXISTS (SELECT 1 FROM pg_policy pol WHERE pol.polrelid = c.oid)
+		ORDER BY t.name
+	`, tenantTables)
+	if err != nil {
+		return fmt.Errorf("read tenant table policies: %w", err)
+	}
+	unprotected, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return fmt.Errorf("read tenant table policies: %w", err)
+	}
+	if len(unprotected) > 0 {
+		return fmt.Errorf("%w: %s", ErrTenantTableUnprotected, strings.Join(unprotected, ", "))
 	}
 	return nil
 }

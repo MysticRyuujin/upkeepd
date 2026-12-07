@@ -210,9 +210,9 @@ docker compose up -d
 ```
 
 Check `/readyz` before letting anyone in. It must report `"isolation":"ok"`,
-which confirms the restored tables kept their owner and their forced
-row-level security. The data volume, with the instance secret and uploads, is
-not part of this move.
+which confirms that every tenant table kept its forced row-level security and
+its policies. Startup refuses to serve when this check fails. The data volume,
+with the instance secret and uploads, is not part of this move.
 
 When the instance works, delete the old volume:
 
@@ -599,13 +599,21 @@ in the server log, not in the response: the endpoint needs no sign-in.
 
 ### The isolation check
 
-`/readyz` fails if Upkeepd is connected as a Postgres superuser, as a role
-with `BYPASSRLS`, or if any table has a row-level security policy without
-`FORCE`. All three silently disable tenant isolation while the instance looks
-completely healthy, so refusing traffic is the only safe response.
+The check fails in these cases:
 
-If you see this, the role in `DATABASE_URL` is wrong. See
-`deploy/postgres/init/10-app-role.sh` for the role Upkeepd expects.
+- Upkeepd is connected as a Postgres superuser or as a role with `BYPASSRLS`.
+- A table has row-level security enabled without `FORCE`.
+- A tenant table is missing, has row-level security disabled, lacks `FORCE`,
+  or has no policy.
+
+Each case silently disables tenant isolation while the instance looks healthy.
+`upkeepd serve` runs the check at startup and exits with the error before it
+starts workers or listens. `/readyz` runs it again on each request.
+
+If the role is the cause, the role in `DATABASE_URL` is wrong. See
+`deploy/postgres/init/10-app-role.sh` for the role Upkeepd expects. If a table
+is the cause, the database came from an incomplete restore. Restore it again
+from a complete backup.
 
 ## The external URL
 

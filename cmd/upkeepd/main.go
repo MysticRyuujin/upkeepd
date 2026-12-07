@@ -163,11 +163,10 @@ func serve() error {
 		return fmt.Errorf("%w (run 'upkeepd migrate' or set UPKEEPD_AUTO_MIGRATE=true)", err)
 	}
 
-	// A misconfigured role silently disables tenant isolation, so warn at
-	// startup as well as failing readiness. An operator reading logs should
-	// not have to poll /readyz to discover it.
+	// A misconfigured role or a restore that lost its policies silently
+	// disables tenant isolation, so refuse to start any worker or listener.
 	if err := db.CheckIsolation(ctx); err != nil {
-		log.Error("tenant isolation is not active", "error", err)
+		return fmt.Errorf("tenant isolation is not active: %w", err)
 	}
 
 	clock := domain.SystemClock()

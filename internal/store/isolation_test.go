@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
@@ -48,6 +49,72 @@ func TestCheckIsolationRejectsUnforcedPolicy(t *testing.T) {
 	err := pool.CheckIsolation(ctx)
 	if !errors.Is(err, ErrSuperuserConnection) {
 		t.Errorf("CheckIsolation = %v, want it to reject an unforced policy", err)
+	}
+}
+
+func TestCheckIsolationRejectsUnprotectedTenantTable(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	if err := Migrate(ctx, pool, discardLogger()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	// Inside a transaction that rolls back, so packages testing in parallel
+	// against the same database never see the table unprotected.
+	tx, err := pool.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, stmt := range []string{
+		"DROP POLICY watch_lookup ON watch_channels",
+		"DROP POLICY watch_write ON watch_channels",
+		"ALTER TABLE watch_channels NO FORCE ROW LEVEL SECURITY",
+		"ALTER TABLE watch_channels DISABLE ROW LEVEL SECURITY",
+	} {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+
+	err = checkIsolation(ctx, tx)
+	if !errors.Is(err, ErrTenantTableUnprotected) {
+		t.Errorf("checkIsolation = %v, want it to reject an unprotected tenant table", err)
+	}
+}
+
+// TestTenantTablesMatchSchema keeps the isolation check in step with the
+// schema: a new table with a policy must join the list, and a listed table
+// must keep a policy.
+func TestTenantTablesMatchSchema(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	if err := Migrate(ctx, pool, discardLogger()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	rows, err := pool.pool.Query(ctx, `
+		SELECT DISTINCT c.relname
+		FROM pg_policy pol
+		JOIN pg_class c ON c.oid = pol.polrelid
+		WHERE c.relnamespace = 'public'::regnamespace
+		ORDER BY c.relname
+	`)
+	if err != nil {
+		t.Fatalf("list policies: %v", err)
+	}
+	withPolicy, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list policies: %v", err)
+	}
+
+	listed := slices.Clone(tenantTables)
+	slices.Sort(listed)
+	if !slices.Equal(listed, withPolicy) {
+		t.Errorf("tenantTables = %v\ntables with a policy = %v", listed, withPolicy)
 	}
 }
 
