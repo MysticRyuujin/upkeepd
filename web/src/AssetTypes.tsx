@@ -524,6 +524,18 @@ function AssetTypeEditor({
       ),
   );
 
+  // A key that came with the form is what stored values are filed under, so
+  // it never changes. A field added here has nothing stored and follows its
+  // label. The type's removed fields count as taken: their values move to
+  // Former details under the old key, and a reused key would claim them.
+  const frozenKeys = new Set(initialFields.map((f) => f.key));
+  const keyFor = (index: number, label: string) =>
+    uniqueKey(slugKey(label), [
+      ...fields.filter((_, i) => i !== index).map((f) => f.key),
+      ...initialFields.map((f) => f.key),
+      ...(assetType?.fields ?? []).map((f) => f.key),
+    ]);
+
   const update = (index: number, patch: Partial<AssetTypeField>) =>
     setFields((prev) =>
       prev.map((f, i) => (i === index ? { ...f, ...patch } : f)),
@@ -604,13 +616,11 @@ function AssetTypeEditor({
                     value={field.label}
                     onChange={(e) => {
                       const label = e.target.value;
-                      // The key is generated from the label only while it is
-                      // still blank. Once set it is frozen, because it is what
-                      // the stored values are filed under: changing it would
-                      // orphan every value already recorded.
                       update(index, {
                         label,
-                        ...(field.key ? {} : { key: slugKey(label) }),
+                        ...(frozenKeys.has(field.key)
+                          ? {}
+                          : { key: keyFor(index, label) }),
                       });
                     }}
                   />
@@ -703,7 +713,7 @@ function AssetTypeEditor({
             onClick={() =>
               setFields((prev) => [
                 ...prev,
-                { key: `field_${prev.length + 1}`, label: "", type: "text" },
+                { key: "", label: "", type: "text" },
               ])
             }
           >
@@ -734,4 +744,15 @@ function slugKey(label: string): string {
     .replace(/^_+|_+$/g, "")
     .slice(0, 40);
   return /^[a-z]/.test(slug) ? slug : `f_${slug}`.slice(0, 40);
+}
+
+/** uniqueKey adds a numbered suffix until the key is not one already taken,
+ *  inside the same 40 characters slugKey keeps to. */
+function uniqueKey(base: string, taken: string[]): string {
+  let key = base;
+  for (let n = 2; taken.includes(key); n++) {
+    const suffix = `_${n}`;
+    key = base.slice(0, 40 - suffix.length) + suffix;
+  }
+  return key;
 }

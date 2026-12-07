@@ -27,33 +27,22 @@ import {
   type AgendaFilter,
 } from "./AgendaFilters";
 import { OccurrenceActions, useOccurrenceActions } from "./occurrenceActions";
-
-/** Groups the agenda the way people actually think about chores: what is late,
- *  what is today, and what is coming. A flat date-sorted list buries the
- *  overdue items among next month's. */
-type Bucket = "overdue" | "today" | "soon" | "later";
+import { bucketOf, type Bucket } from "./occurrenceDates";
 
 /** One control for "which of these do I want to see". Overdue used to be a
  *  separate toggle on its own row, which read as a second, unrelated filter
  *  bar sitting above the first. */
 type AgendaScope = "all" | "overdue" | "dated" | "unscheduled";
 
-function bucketOf(entry: AgendaEntry, now: Date): Bucket {
-  if (entry.overdue) return "overdue";
-  const due = new Date(entry.occurrence.due_at);
-  const endOfToday = new Date(now);
-  endOfToday.setHours(23, 59, 59, 999);
-  if (due <= endOfToday) return "today";
-  const week = new Date(now);
-  week.setDate(week.getDate() + 7);
-  return due <= week ? "soon" : "later";
-}
-
+/** Groups the agenda the way people actually think about chores: what is late,
+ *  what is today, and what is coming. A flat date-sorted list buries the
+ *  overdue items among next month's. */
 const bucketLabels: Record<Bucket, string> = {
   overdue: "Overdue",
   today: "Today",
   soon: "This week",
   later: "Later",
+  done: "Done",
 };
 
 /** One agenda for everything.
@@ -121,9 +110,9 @@ export function Agenda({
     grouped.set(bucket, [...(grouped.get(bucket) ?? []), entry]);
   }
 
-  const order: Bucket[] = ["overdue", "today", "soon", "later"];
+  const order: Bucket[] = ["overdue", "today", "soon", "later", "done"];
   const dueToday = dated.filter(
-    (entry) => !entry.overdue && bucketOf(entry, now) === "today",
+    (entry) => bucketOf(entry, now) === "today",
   ).length;
 
   const showHousehold = data.households.length > 1;
@@ -426,6 +415,7 @@ function DueLabel({ entry }: { entry: AgendaEntry }) {
         {until.toLocaleDateString(undefined, {
           day: "numeric",
           month: "short",
+          timeZone: entry.occurrence.due_timezone,
         })}
       </span>
     );

@@ -140,18 +140,28 @@ export function Settings({
             }
           >
             <HouseholdPanel
+              key={householdID}
               householdID={householdID}
               households={households}
               currentUser={user}
               capabilities={capabilities}
               onChanged={onChanged}
             />
-            <Invites householdID={householdID} capabilities={capabilities} />
+            <Invites
+              key={householdID}
+              householdID={householdID}
+              capabilities={capabilities}
+            />
             <Integrations
+              key={householdID}
               householdID={householdID}
               privateCalDAV={capabilities.caldav_private}
             />
-            <Transfer householdID={householdID} onImported={onChanged} />
+            <Transfer
+              key={householdID}
+              householdID={householdID}
+              onImported={onChanged}
+            />
             <AnotherHousehold
               count={households.length}
               onNewHousehold={onNewHousehold}
@@ -448,6 +458,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const { confirm, dialog } = useConfirm();
 
   // Asked of the server rather than remembered in this component, which is
@@ -456,8 +467,14 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
   const load = useCallback(async () => {
     try {
       setStatus(await api.totpStatus());
-    } catch {
+      setLoadError("");
+    } catch (err) {
       setStatus(null);
+      setLoadError(
+        err instanceof ApiError
+          ? err.message
+          : "Could not load the two-factor status.",
+      );
     }
   }, []);
 
@@ -494,7 +511,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
         {status && <Pill>{status.enabled ? "On" : "Off"}</Pill>}
       </div>
 
-      <Alert>{error}</Alert>
+      <Alert>{error || loadError}</Alert>
 
       {codes ? (
         <RecoveryCodes
@@ -704,6 +721,12 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
               Turn off
             </Button>
           </div>
+        </div>
+      ) : loadError ? (
+        <div className="mt-3">
+          <Button variant="secondary" onClick={() => void load()}>
+            Try again
+          </Button>
         </div>
       ) : (
         <div className="mt-3">

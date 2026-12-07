@@ -166,6 +166,7 @@ export function HouseholdPanel({
 
       {editing && household ? (
         <EditHousehold
+          key={household.id}
           household={household}
           onCancel={() => setEditing(false)}
           onSaved={async () => {

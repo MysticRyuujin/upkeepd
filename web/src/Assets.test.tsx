@@ -166,4 +166,21 @@ describe("NewAsset", () => {
     );
     expect(screen.getByText("Refrigerator details")).toBeInTheDocument();
   });
+
+  it("shows the error when the first load fails", async () => {
+    mocked.assets.mockRejectedValue(new Error("offline"));
+    render(
+      <Assets
+        householdID="h1"
+        canManage
+        onOpenAsset={vi.fn()}
+        onManageTypes={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load assets.",
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });

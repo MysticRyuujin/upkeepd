@@ -751,15 +751,26 @@ export function Modal({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // Callers pass a new onClose on every render. Held in a ref so the effect
+  // below runs once and does not pull focus out of an input being typed in.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
 
   useEffect(() => {
+    const node = panel.current;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      // Dialogs share a layer, so the last in the document is the one on top.
+      const open = document.querySelectorAll('[role="dialog"][aria-modal]');
+      if (open[open.length - 1] === node) close.current();
     };
     document.addEventListener("keydown", onKey);
-    panel.current?.focus();
+    // An autoFocus input inside has focus by now and keeps it.
+    if (node && !node.contains(document.activeElement)) node.focus();
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
 
   return (
     <div

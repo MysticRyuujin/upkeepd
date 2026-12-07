@@ -11,10 +11,11 @@ import {
   Spinner,
   cx,
 } from "./ui";
-import { ChevronLeftIcon, ChevronRightIcon } from "./icons";
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon } from "./icons";
 import { AgendaFilters, applyFilter, type AgendaFilter } from "./AgendaFilters";
 import { Context } from "./Agenda";
 import { OccurrenceActions, useOccurrenceActions } from "./occurrenceActions";
+import { occurrenceDayKey } from "./occurrenceDates";
 
 /** A month of chores.
  *
@@ -101,6 +102,9 @@ export function Calendar({
     new Date(mountedAt + agendaDays * 24 * 60 * 60 * 1000),
   );
   const withinRange = month < horizon;
+  const projected =
+    month <
+    startOfMonth(new Date(mountedAt + projectionDays * 24 * 60 * 60 * 1000));
 
   const inMonthCount = weeks
     .filter((d) => d.getMonth() === month.getMonth())
@@ -110,7 +114,12 @@ export function Calendar({
     <div className="space-y-5">
       <PageHeader
         title={`${month.toLocaleDateString(undefined, { month: "long" })} ${month.getFullYear()}`}
-        meta={`${inMonthCount} ${inMonthCount === 1 ? "chore" : "chores"} this month`}
+        meta={
+          `${inMonthCount} ${inMonthCount === 1 ? "chore" : "chores"} this month` +
+          (projected
+            ? ""
+            : ". Repeating chores are scheduled about six months ahead.")
+        }
         actions={
           <div className="flex items-center gap-1">
             <IconButton
@@ -177,6 +186,9 @@ export function Calendar({
               const isToday = key === today;
               const isSelected = key === selected;
               const overdue = items.filter((e) => e.overdue).length;
+              const due = items.filter(
+                (e) => e.occurrence.state !== "completed",
+              ).length;
               const shown = items.slice(0, 3);
 
               return (
@@ -184,7 +196,7 @@ export function Calendar({
                   key={key}
                   type="button"
                   onClick={() => setSelected(key)}
-                  aria-label={`${day.toLocaleDateString(undefined, { dateStyle: "full" })}, ${items.length} due`}
+                  aria-label={`${day.toLocaleDateString(undefined, { dateStyle: "full" })}, ${due} due`}
                   aria-current={isToday ? "date" : undefined}
                   className={cx(
                     "group relative flex min-h-24 flex-col gap-1 p-1.5 text-left sm:min-h-28 lg:min-h-30",
@@ -286,7 +298,9 @@ export function Calendar({
                         {entry.task.title}
                       </button>
                       <p className="tnum mt-0.5 text-xs tabular-nums text-ink-muted">
-                        {entry.occurrence.all_day ? (
+                        {entry.occurrence.state === "snoozed" ? (
+                          "Snoozed"
+                        ) : entry.occurrence.all_day ? (
                           entry.overdue ? (
                             <span className="font-medium text-danger">
                               Overdue
@@ -305,6 +319,7 @@ export function Calendar({
                             ).toLocaleTimeString(undefined, {
                               hour: "numeric",
                               minute: "2-digit",
+                              timeZone: entry.occurrence.due_timezone,
                             })}
                           </span>
                         )}
@@ -316,15 +331,23 @@ export function Calendar({
                     </div>
 
                     {/* The same three actions as the agenda. A calendar that
-                        only displays is a poster. */}
-                    <OccurrenceActions
-                      entry={entry}
-                      busy={actions.busy}
-                      onComplete={actions.complete}
-                      onSnooze={actions.startSnooze}
-                      onSkip={actions.skip}
-                      compact
-                    />
+                        only displays is a poster. A done chore gets none, for
+                        the reason the agenda gives. */}
+                    {entry.occurrence.state === "completed" ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
+                        <CheckIcon size={14} />
+                        Done
+                      </span>
+                    ) : (
+                      <OccurrenceActions
+                        entry={entry}
+                        busy={actions.busy}
+                        onComplete={actions.complete}
+                        onSnooze={actions.startSnooze}
+                        onSkip={actions.skip}
+                        compact
+                      />
+                    )}
                   </div>
                 </li>
               ))}
@@ -345,6 +368,11 @@ export function Calendar({
  * the worse of the two lies a calendar can tell. */
 const agendaDays = 365;
 
+/** The server's projection window (projectionWindow in
+ * internal/service/tasks.go), which the API does not report. A repeating chore
+ * has no occurrences past it; a one-time chore can. */
+const projectionDays = 180;
+
 function startOfMonth(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), 1);
 }
@@ -358,18 +386,6 @@ function addMonths(d: Date, n: number): Date {
 function dayKey(d: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function occurrenceDayKey(entry: AgendaEntry): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: entry.occurrence.due_timezone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date(entry.occurrence.due_at));
-  const value = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value ?? "";
-  return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
 /** buildGrid returns the weeks that cover a month, padded with the

@@ -173,4 +173,64 @@ describe("AssetTypes", () => {
       screen.queryByRole("button", { name: "Delete" }),
     ).not.toBeInTheDocument();
   });
+
+  it("derives a new field's key from its whole label", async () => {
+    const user = userEvent.setup();
+    render(
+      <AssetTypes
+        householdID="household-1"
+        types={[appliance]}
+        canManage
+        onChanged={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Duplicate" }));
+    await user.click(screen.getByRole("button", { name: "Add a field" }));
+    await user.type(screen.getAllByLabelText("Label")[1]!, "Oil type");
+    await user.click(screen.getByRole("button", { name: "Save type" }));
+
+    expect(mocked.createAssetType).toHaveBeenCalledWith("household-1", {
+      name: "Appliance copy",
+      fields: [
+        { key: "brand", label: "Brand", type: "text" },
+        { key: "oil_type", label: "Oil type", type: "text" },
+      ],
+    });
+  });
+
+  it("keeps a new key apart from current and removed keys", async () => {
+    const user = userEvent.setup();
+    const custom: AssetType = { ...appliance, catalog_slug: null };
+    render(
+      <AssetTypes
+        householdID="household-1"
+        types={[custom]}
+        canManage
+        onChanged={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    // Renaming a stored field leaves its key alone.
+    await user.type(screen.getByLabelText("Label"), " name");
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(screen.getByRole("button", { name: "Add a field" }));
+    await user.type(screen.getByLabelText("Label"), "Brand");
+    await user.click(screen.getByRole("button", { name: "Add a field" }));
+    await user.type(screen.getAllByLabelText("Label")[1]!, "Brand");
+    await user.click(screen.getByRole("button", { name: "Save type" }));
+
+    expect(mocked.updateAssetType).toHaveBeenCalledWith(
+      "household-1",
+      "type-appliance",
+      {
+        name: "Appliance",
+        fields: [
+          { key: "brand_2", label: "Brand", type: "text" },
+          { key: "brand_3", label: "Brand", type: "text" },
+        ],
+      },
+    );
+  });
 });

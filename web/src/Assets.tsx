@@ -66,9 +66,10 @@ export function Assets({
 
   if (!assets) {
     return (
-      <div>
+      <div className="space-y-4">
         <PageHeader title="Assets" />
-        <Spinner label="Loading assets…" />
+        <Alert>{error}</Alert>
+        {!error && <Spinner label="Loading assets…" />}
       </div>
     );
   }

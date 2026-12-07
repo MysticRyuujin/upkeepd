@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ApiError, api, type AgendaEntry } from "./api";
 import { Button, Field, Modal, cx, inputClass } from "./ui";
 import { CheckIcon, ClockIcon, SkipIcon } from "./icons";
+import { tomorrowLocal, zonedStartOfDay } from "./occurrenceDates";
 
 /** Done, Snooze and Skip, shared by the agenda and the calendar.
  *
@@ -212,8 +213,9 @@ function SnoozeDialog({
           onSubmit={(e) => {
             e.preventDefault();
             if (!date) return;
-            // Midday, so a timezone offset either way stays on the chosen day.
-            onSnooze({ until: new Date(`${date}T12:00:00`).toISOString() });
+            onSnooze({
+              until: zonedStartOfDay(date, entry.occurrence.due_timezone),
+            });
           }}
         >
           <div className="flex-1">
@@ -222,7 +224,7 @@ function SnoozeDialog({
                 className={inputClass}
                 type="date"
                 value={date}
-                min={todayLocal()}
+                min={tomorrowLocal()}
                 onChange={(e) => setDate(e.target.value)}
               />
             </Field>
@@ -234,12 +236,4 @@ function SnoozeDialog({
       </div>
     </Modal>
   );
-}
-
-/** todayLocal is the viewer's date. toISOString() would give UTC's, which is
- *  the wrong minimum for anyone whose local date differs. */
-function todayLocal(): string {
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }

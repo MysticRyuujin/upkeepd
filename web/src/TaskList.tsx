@@ -118,9 +118,10 @@ export function TaskList({
 
   if (!tasks) {
     return (
-      <div>
+      <div className="space-y-4">
         <PageHeader title="Tasks" />
-        <Spinner label="Loading tasks…" />
+        <Alert>{error}</Alert>
+        {!error && <Spinner label="Loading tasks…" />}
       </div>
     );
   }

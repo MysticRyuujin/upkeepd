@@ -267,6 +267,7 @@ export function Admin({
                                 ? `Two-factor authentication was reset for ${account.email}.`
                                 : `${account.email} did not have two-factor authentication on.`,
                             );
+                            await load();
                           } catch (err) {
                             setError(
                               err instanceof ApiError

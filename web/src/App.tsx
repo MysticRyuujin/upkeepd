@@ -37,7 +37,14 @@ import {
   watchSystemTheme,
   type Theme,
 } from "./theme";
-import { Breadcrumb, Button, cx, HouseholdScope, Spinner } from "./ui";
+import {
+  Alert,
+  Breadcrumb,
+  Button,
+  cx,
+  HouseholdScope,
+  Spinner,
+} from "./ui";
 import {
   AdminIcon,
   AgendaIcon,
@@ -72,6 +79,7 @@ type Route =
 
 type Auth =
   | { state: "loading" }
+  | { state: "error"; message: string }
   | { state: "signed-out" }
   | { state: "second-factor" }
   | {
@@ -180,7 +188,20 @@ export function App() {
         setAuth({ state: "second-factor" });
         return;
       }
-      setAuth({ state: "signed-out" });
+      if (err instanceof ApiError && err.needsAuth) {
+        setAuth({ state: "signed-out" });
+        return;
+      }
+      // A server that could not answer says nothing about the session. The
+      // first load has no screen to stay on, and the second-factor prompt has
+      // already done its work when this runs from it.
+      const message =
+        err instanceof ApiError ? err.message : "Could not reach the server.";
+      setAuth((current) =>
+        current.state === "loading" || current.state === "second-factor"
+          ? { state: "error", message }
+          : current,
+      );
     }
   }, []);
 
@@ -208,6 +229,23 @@ export function App() {
     return (
       <Splash>
         <Spinner label="Opening Upkeepd…" />
+      </Splash>
+    );
+  }
+
+  if (auth.state === "error") {
+    return (
+      <Splash>
+        <Alert>{auth.message}</Alert>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            setAuth({ state: "loading" });
+            void refresh();
+          }}
+        >
+          Retry
+        </Button>
       </Splash>
     );
   }
@@ -414,6 +452,7 @@ export function App() {
           )}
           {route.view === "tasks" && (
             <TaskList
+              key={household}
               householdID={household}
               scope={householdScope}
               onManageCategories={() => go("task-categories")}
@@ -429,6 +468,7 @@ export function App() {
           )}
           {route.view === "assets" && (
             <Assets
+              key={household}
               householdID={household}
               scope={householdScope}
               canManage={canManage}
@@ -477,6 +517,7 @@ export function App() {
           )}
           {route.view === "asset" && (
             <AssetDetail
+              key={`${route.householdID}:${route.id}`}
               householdID={route.householdID}
               assetID={route.id}
               canManage={auth.households.some(

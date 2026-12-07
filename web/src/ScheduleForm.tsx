@@ -920,7 +920,9 @@ function NextDates({
 }
 
 function formatDue(iso: string, allDay: boolean): string {
-  const d = new Date(iso);
+  // The server writes the date in the household's zone. Parsing the whole
+  // instant would move an all-day date by the viewer's own offset.
+  const d = new Date(allDay ? `${iso.slice(0, 10)}T00:00:00` : iso);
   if (Number.isNaN(d.getTime())) return iso;
   if (allDay) {
     return d.toLocaleDateString(undefined, {

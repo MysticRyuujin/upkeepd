@@ -2,7 +2,12 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Admin } from "./Admin";
-import { api, type AdminOverview, type User } from "./api";
+import {
+  api,
+  type AccountSummary,
+  type AdminOverview,
+  type User,
+} from "./api";
 
 const overview: AdminOverview = {
   stats: { users: 1, admins: 1, mail_configured: true, sso_configured: true },
@@ -91,5 +96,36 @@ describe("saved secrets in the admin settings", () => {
 
     await userEvent.type(screen.getByLabelText(/^Issuer/), ".evil.example");
     expect(secret).toBeRequired();
+  });
+
+  it("reloads the accounts after a two-factor reset", async () => {
+    const account = {
+      id: "u2",
+      email: "member@example.com",
+      display_name: "Member",
+      is_admin: false,
+      configured_admin: false,
+      disabled: false,
+      email_verified: true,
+      second_factor: true,
+      household_count: 1,
+      created_at: "2026-01-01T00:00:00Z",
+      last_seen_at: null,
+    } as AccountSummary;
+    const accounts = vi
+      .spyOn(api, "adminAccounts")
+      .mockResolvedValueOnce([account])
+      .mockResolvedValue([{ ...account, second_factor: false }]);
+    vi.spyOn(api, "adminResetSecondFactor").mockResolvedValue({
+      was_enrolled: true,
+    });
+
+    render(<Admin currentUser={user} />);
+    expect(await screen.findByText("2FA on")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Reset 2FA" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reset" }));
+
+    expect(await screen.findByText("2FA off")).toBeInTheDocument();
+    expect(accounts).toHaveBeenCalledTimes(2);
   });
 });
