@@ -2,21 +2,18 @@
 
 This file lists open defects and limits. It does not list fixed defects.
 Remove an entry in the change that fixes it.
-Each entry was checked against the source on 2026-12-06.
+Each entry was checked against the source on 2026-12-07.
 The checks were source reading and test runs, not live tests against Google, iCloud, or an OIDC provider.
 
 ## Accounts and sign-in
 
-- **Failed logins lock password sign-in for an account.**
-  Ten failed password attempts for one address in 15 minutes block password
-  sign-in for that account. The block ends when the failures are older than
-  15 minutes. Anyone who knows the address can cause it. Passkey and SSO
-  sign-in are not affected.
-
-- **Sensitive changes do not ask for the credential again.**
-  A signed-in session can change the email address, turn off two-factor, add
-  or delete a passkey, and create an API token with no further proof. Only a
-  password change asks for the current password.
+- **Many failed logins from many addresses lock password sign-in for an account.**
+  Ten failed password attempts for one account from one source address in 15
+  minutes block that address only. One hundred failed attempts for one account
+  from all addresses block password sign-in for that account. A person who
+  controls ten addresses can cause it. Behind a proxy that is not in
+  `UPKEEPD_TRUSTED_PROXIES`, all users share one address, so ten failures
+  block the account for everyone. Passkey and SSO sign-in are not affected.
 
 - **There is no session list.**
   A user cannot see their sessions or revoke one of them. Workaround: change
@@ -29,21 +26,12 @@ The checks were source reading and test runs, not live tests against Google, iCl
   mail relay, no self-registered account can verify its address, so this
   applies to each of them. Workaround: configure a mail relay.
 
-- **An email change sends mail with no rate limit.**
-  Each `PATCH /me` with a new `email` sends a confirmation message to that
-  address. The 2-minute limit on `POST /auth/email/send-verification` does not
-  apply to it. A signed-in user can send many messages to one address.
-
-- **A disabled account keeps its feeds and calendar accounts.**
-  Disabling an account revokes its sessions and blocks sign-in and API tokens.
-  The feeds it created stay readable, and the calendar accounts it connected
-  continue to sync. Workaround: remove the member from the household, or
-  delete the account.
-
-- **Members removed by an earlier build keep their feeds and calendar accounts.**
-  Removal now revokes both. A member who was removed before that change keeps
-  the feeds and calendar accounts they created. Nothing cleans these up later.
-  Workaround: revoke those feeds and disconnect those accounts in Settings.
+- **A disabled account does not withdraw completion links.**
+  While an account is disabled, its feeds return 404 and its calendar accounts
+  do not sync. Completion links stay valid, because a link belongs to the
+  household and not to a feed. Events already written to its calendars stay
+  there. Workaround: remove the member from the household, or revoke a feed
+  that carries completion links.
 
 ## Instance administration
 
@@ -55,15 +43,11 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 ## Scheduling
 
-- **`due_local` and `tzdb_version` have no drift detector.**
-  The `due_local` column ([`localStamp`](../internal/service/occurrence_time.go))
-  and the revision's `tzdb_version`
-  ([schema](../internal/store/migrations/00001_schema.sql)) exist so that a
-  time zone database update can be detected. Nothing compares a stored value
-  with a recomputed one, and nothing reads `tzdb_version`. A tzdb change thus
-  moves stored occurrences with no report. A detector needs a product
-  decision first: move the chores, or report the change and let the user
-  choose.
+- **The time zone correction needs a readable tzdb version.**
+  After a time zone database update, future occurrences move so that their
+  local time stays the same. The check compares the release name. When the
+  host has no `+VERSION` or `tzdata.zi` file, the name is `unknown` and never
+  changes, so no correction runs. The container image has the file.
 
 - **Projection top-up can starve.**
   Each tick tops up at most 50 fixed-schedule tasks in a household, in a fixed
@@ -79,24 +63,11 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 ## Meter tasks
 
-- **A meter task with no completion measures from zero.**
-  The threshold is counted from the reading at the last completion. Before
-  the first completion the baseline is 0, not the reading when the task was
-  created. A task on a meter that already reads more than the threshold is
-  due at once. Workaround: complete the first occurrence.
-
-- **Skip does not move a meter task that is past its threshold.**
-  A skip records no completion, so the baseline stays the same and the task
-  is due again at once. Workaround: complete the occurrence, or change the
-  schedule.
-
-- **A meter occurrence moved in Google Calendar does not keep its new date.**
-  The next reading on that meter retires the moved occurrence and projects
-  the forecast date.
-
-- **A shifted meter task that is due now can change date around a weekend.**
-  A due-now forecast on a weekend shifts to a business day. Each later
-  reading can retire that occurrence and project another date.
+- **A meter reset does not restart the count.**
+  The threshold is counted from a stored reading. When a meter is replaced and
+  its reading is reset to a lower value, the count still starts at the old
+  reading, so the task comes due late. Workaround: complete or skip the task
+  after the reset.
 
 - **A deleted meter can make an old completion value look valid.**
   A completion value becomes the baseline only when the task watched one
@@ -110,15 +81,14 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 ## Calendar sync
 
-- **A fixed-schedule occurrence moved in Google Calendar is projected again on its original date.**
-  The move changes the due date of that occurrence. A later projection sees
-  no occurrence on the original date and creates one, so the chore shows
-  twice. Workaround: skip the extra occurrence.
+- **An import does not keep a meter baseline or a calendar move.**
+  An imported meter task with no completion counts from the latest imported
+  reading. An occurrence that was moved in Google Calendar returns to the date
+  its schedule gives.
 
-- **CalDAV sync writes every event on every sync.**
-  There is no check for an unchanged event, and the sync reads the stored
-  mapping of each occurrence in a separate query. A large household makes
-  each sync slow and loads the server.
+- **A CalDAV object deleted on the server can stay deleted.**
+  When the server has no sync-collection report, the sync does not detect a
+  deletion, so the event stays deleted while its chore is open.
 
 - **CalDAV sync is write-only for dates and text.**
   An event that is moved or edited on the server is written over at the next
@@ -144,18 +114,15 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 ## Asset types
 
-- **A new field can take the key of a field that was removed earlier.**
-  A field key comes from its label. When a new field has the label of a field
-  that was removed in an earlier save, it gets the same key. Assets keep the
-  values of removed fields, so the old values show under the new field.
+- **A field removed by mistake cannot be added back with the same key.**
+  When assets hold values under the key of a removed field, a save that adds
+  a field with that key returns 409 `asset_field_key_in_use`. The values stay
+  under Former details. There is no way to attach them to a field again.
 
-## Operations
-
-- **`scripts/restore.sh` passes the admin database URL on the command line.**
-  Other local users can read the URL, with its password, in the process list
-  while the restore runs. `scripts/backup.sh` does not have this problem.
-  Workaround: put the password in `PGPASSWORD` or `~/.pgpass` and leave it out
-  of `UPKEEPD_ADMIN_DATABASE_URL`.
+- **A catalog update can add a field whose key holds former values.**
+  `PUT /asset-types/{id}` refuses such a key.
+  `PUT /asset-types/{id}/catalog-definition` does not, so former values can
+  show under a field that a catalog update adds.
 
 ## Frontend
 
@@ -168,11 +135,7 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 ## Test gaps
 
-The source handles these cases, but no test fails if that changes:
+The source handles this case, but no test fails if that changes:
 
-- The occurrence row lock in complete, skip, and snooze.
-- The sync cursor held back by an apply failure, on the Google Calendar pull
-  and the Google Tasks pull.
-- The shared batch deadline in the job worker.
-- The wait for the job worker at shutdown.
-- The credential-epoch check on passkey sign-in.
+- The wait for the job worker in `serve()` at shutdown. `Worker.Run` is
+  tested. The `select` on `workerDone` in `cmd/upkeepd/main.go` is not.
