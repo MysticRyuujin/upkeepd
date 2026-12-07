@@ -206,7 +206,7 @@ func (a *Accounts) Register(
 	// policy demands the scope. Consuming the token beside the membership
 	// insert is what makes the link single-use, exactly as AcceptInvite does.
 	householdID := *invite.HouseholdID
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		if _, err := q.ConsumeAuthToken(ctx, hashedToken); err != nil {
@@ -1126,10 +1126,9 @@ func (a *Accounts) CreateAPIToken(
 		}
 	}
 	if len(normalized) == 0 {
-		// Checked here as well as at the handler: an unscoped token used to
-		// mean full access, and the shape that produced one must not survive
-		// anywhere. sqlc always sends the column, so a table default would
-		// not catch it either.
+		// Checked here as well as at the handler: no path may create a token
+		// with no scopes. sqlc always sends the column, so a table default
+		// would not catch it either.
 		return APIToken{}, fmt.Errorf(
 			"%w: name at least one of %s, %s, or %s",
 			ErrInvalidInput, TokenScopeRead, TokenScopeWrite, TokenScopeAdmin)

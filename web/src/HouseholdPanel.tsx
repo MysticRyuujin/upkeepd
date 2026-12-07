@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
   api,
+  messageOf,
   type Capabilities,
   type Household,
   type HouseholdDeleteImpact,
@@ -103,9 +104,7 @@ export function HouseholdPanel({
       setMembers(rows);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load the household.",
-      );
+      setError(messageOf(err, "Could not load the household."));
     }
   }, [householdID]);
 
@@ -125,7 +124,7 @@ export function HouseholdPanel({
       await load();
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That did not work.");
+      setError(messageOf(err, "That did not work."));
     }
   }
 
@@ -143,9 +142,9 @@ export function HouseholdPanel({
           </p>
         </div>
         {/* Only the actions that act on this household. Creating another one
-            used to sit here too, one button away from Edit, which is how a
-            rename turns into a second tenant nobody wanted. It has its own
-            block now, below, where the rule can be stated first. */}
+            one button away from Edit is how a rename turns into a second
+            tenant nobody wanted. It has its own block, below, where the rule
+            can be stated first. */}
         {canManage && !editing && (
           <Button
             variant="secondary"
@@ -386,9 +385,7 @@ function DeleteHousehold({
               setImpact(await api.householdDeleteImpact(householdID));
             } catch (err) {
               setError(
-                err instanceof ApiError
-                  ? err.message
-                  : "Could not work out what that would delete.",
+                messageOf(err, "Could not work out what that would delete."),
               );
             } finally {
               setBusy(false);
@@ -428,11 +425,7 @@ function DeleteHousehold({
               ) {
                 setError("That name did not match. Nothing was deleted.");
               } else {
-                setError(
-                  err instanceof ApiError
-                    ? err.message
-                    : "Could not delete it.",
-                );
+                setError(messageOf(err, "Could not delete it."));
               }
               setImpact(null);
             }
@@ -585,7 +578,7 @@ function EditHousehold({
           });
           onSaved();
         } catch (err) {
-          onError(err instanceof ApiError ? err.message : "Could not save.");
+          onError(messageOf(err, "Could not save."));
         } finally {
           setBusy(false);
         }

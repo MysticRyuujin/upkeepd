@@ -205,7 +205,7 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 		Attachments:    []ExportAttachment{},
 	}
 
-	err := t.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		hh, err := q.GetHousehold(ctx, householdID)
@@ -376,7 +376,7 @@ func (t *Transfer) completionsFor(
 	ctx context.Context, householdID, taskID uuid.UUID,
 ) ([]ExportCompletion, error) {
 	out := []ExportCompletion{}
-	err := t.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := dbgen.New(tx).ListCompletionsForTask(ctx, dbgen.ListCompletionsForTaskParams{
 			HouseholdID: householdID, TaskID: taskID,
 		})

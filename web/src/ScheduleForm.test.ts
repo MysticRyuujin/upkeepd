@@ -32,8 +32,6 @@ describe("task schedule form", () => {
     expect(schedule.local_time).toBe("14:30");
   });
 
-  // The edit form used to read {Valid, Microseconds} objects, so a saved
-  // time fell back to the default and a saved first due date was dropped.
   it("loads the time and first due date the server returns", () => {
     const rev: ScheduleRevision = {
       kind: "after_completion",

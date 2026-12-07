@@ -446,7 +446,7 @@ func (a *Assets) Create(ctx context.Context, householdID uuid.UUID, in AssetInpu
 	}
 
 	var out dbgen.Asset
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		fields, err := loadTypeFields(ctx, q, householdID, in.AssetTypeID)
@@ -488,7 +488,7 @@ func (a *Assets) Update(ctx context.Context, householdID, assetID uuid.UUID, in 
 	}
 
 	var out dbgen.Asset
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		current, err := q.GetAsset(ctx, dbgen.GetAssetParams{HouseholdID: householdID, ID: assetID})
@@ -579,7 +579,7 @@ func (a *Assets) Delete(
 	ctx context.Context, householdID, assetID uuid.UUID, confirmName string, enqueue EnqueueInTx,
 ) (DeleteImpact, error) {
 	var impact DeleteImpact
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		asset, err := q.GetAsset(ctx, dbgen.GetAssetParams{HouseholdID: householdID, ID: assetID})
@@ -654,7 +654,7 @@ func (a *Assets) CreateAssetType(
 	}
 
 	var out dbgen.AssetType
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).CreateAssetType(ctx, dbgen.CreateAssetTypeParams{
 			HouseholdID: householdID,
@@ -683,7 +683,7 @@ func (a *Assets) UpdateAssetType(
 	}
 
 	var out dbgen.AssetType
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).UpdateAssetType(ctx, dbgen.UpdateAssetTypeParams{
 			HouseholdID: householdID,
@@ -712,7 +712,7 @@ func (a *Assets) DeleteAssetType(
 	ctx context.Context, householdID, typeID uuid.UUID,
 ) (AssetTypeUse, error) {
 	var use AssetTypeUse
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		count, err := q.CountAssetsOfType(ctx, dbgen.CountAssetsOfTypeParams{
@@ -766,7 +766,7 @@ func (a *Assets) UpdateMeter(
 	}
 
 	var out dbgen.Meter
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).UpdateMeter(ctx, dbgen.UpdateMeterParams{
 			HouseholdID: householdID,
@@ -788,7 +788,7 @@ func (a *Assets) UpdateMeter(
 // the task as a meter that no longer exists rather than a silent change of
 // due date.
 func (a *Assets) DeleteMeter(ctx context.Context, householdID, meterID uuid.UUID) error {
-	return a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		n, err := dbgen.New(tx).DeleteMeter(ctx, dbgen.DeleteMeterParams{
 			HouseholdID: householdID, ID: meterID,
 		})

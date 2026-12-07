@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -64,7 +65,7 @@ func TestRowLevelSecurityBlocksCrossHouseholdAccess(t *testing.T) {
 	const houseA = "11111111-1111-1111-1111-111111111111"
 	const houseB = "22222222-2222-2222-2222-222222222222"
 
-	err := pool.InHousehold(ctx, []string{houseA, houseB}, func(tx pgx.Tx) error {
+	err := pool.InHouseholds(ctx, []uuid.UUID{uuid.MustParse(houseA), uuid.MustParse(houseB)}, func(tx pgx.Tx) error {
 		for _, id := range []string{houseA, houseB} {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO households (id, name) VALUES ($1, $2)
@@ -82,7 +83,7 @@ func TestRowLevelSecurityBlocksCrossHouseholdAccess(t *testing.T) {
 	}
 
 	var visible int
-	if err := pool.InHousehold(ctx, []string{houseA}, func(tx pgx.Tx) error {
+	if err := pool.InHousehold(ctx, uuid.MustParse(houseA), func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, "SELECT count(*) FROM task_categories").Scan(&visible)
 	}); err != nil {
 		t.Fatalf("count: %v", err)
@@ -92,7 +93,7 @@ func TestRowLevelSecurityBlocksCrossHouseholdAccess(t *testing.T) {
 	}
 
 	// An UPDATE naming the other household explicitly must still touch nothing.
-	if err := pool.InHousehold(ctx, []string{houseA}, func(tx pgx.Tx) error {
+	if err := pool.InHousehold(ctx, uuid.MustParse(houseA), func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			"UPDATE task_categories SET name = 'hijacked' WHERE household_id = $1", houseB)
 		if err != nil {

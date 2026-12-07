@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type AccountSummary,
   type AdminOverview,
   type SMTPSettings,
@@ -58,11 +58,7 @@ export function Admin({
       setAccounts(a);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not load the admin screen.",
-      );
+      setError(messageOf(err, "Could not load the admin screen."));
     }
   }, []);
 
@@ -92,9 +88,7 @@ export function Admin({
       await api.adminUpdateAccount(userID, body);
       await load();
     } catch (err) {
-      setAccountError(
-        err instanceof ApiError ? err.message : "That change was refused.",
-      );
+      setAccountError(messageOf(err, "That change was refused."));
     }
   }
 
@@ -269,11 +263,7 @@ export function Admin({
                             );
                             await load();
                           } catch (err) {
-                            setError(
-                              err instanceof ApiError
-                                ? err.message
-                                : "Could not reset it.",
-                            );
+                            setError(messageOf(err, "Could not reset it."));
                           }
                         }}
                       >
@@ -299,9 +289,7 @@ export function Admin({
                             await load();
                           } catch (err) {
                             setAccountError(
-                              err instanceof ApiError
-                                ? err.message
-                                : "Could not delete the account.",
+                              messageOf(err, "Could not delete the account."),
                             );
                           }
                         }}
@@ -435,9 +423,7 @@ function MailPanel({
                 setEditing(false);
                 onSaved(next);
               } catch (err) {
-                onError(
-                  err instanceof ApiError ? err.message : "Could not save.",
-                );
+                onError(messageOf(err, "Could not save."));
               } finally {
                 setBusy(false);
               }
@@ -574,11 +560,7 @@ function MailPanel({
                   onSent(res.sent_to);
                   setTo("");
                 } catch (err) {
-                  onError(
-                    err instanceof ApiError
-                      ? err.message
-                      : "Could not send the test.",
-                  );
+                  onError(messageOf(err, "Could not send the test."));
                 } finally {
                   setBusy(false);
                 }
@@ -616,11 +598,7 @@ function MailPanel({
                     await api.adminClearSMTP();
                     onSaved(await api.adminOverview());
                   } catch (err) {
-                    onError(
-                      err instanceof ApiError
-                        ? err.message
-                        : "Could not remove it.",
-                    );
+                    onError(messageOf(err, "Could not remove it."));
                   }
                 }}
               >
@@ -685,9 +663,7 @@ function AccessPanel({
                 }),
               );
             } catch (err) {
-              onError(
-                err instanceof ApiError ? err.message : "Could not save.",
-              );
+              onError(messageOf(err, "Could not save."));
             } finally {
               setBusy(false);
             }
@@ -814,9 +790,7 @@ function SSOPanel({
                 setEditing(false);
                 onSaved(next);
               } catch (err) {
-                onError(
-                  err instanceof ApiError ? err.message : "Could not save.",
-                );
+                onError(messageOf(err, "Could not save."));
               } finally {
                 setBusy(false);
               }
@@ -925,11 +899,7 @@ function SSOPanel({
                     await api.adminClearSSO();
                     onSaved(await api.adminOverview());
                   } catch (err) {
-                    onError(
-                      err instanceof ApiError
-                        ? err.message
-                        : "Could not remove it.",
-                    );
+                    onError(messageOf(err, "Could not remove it."));
                   }
                 }}
               >

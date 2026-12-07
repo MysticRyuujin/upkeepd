@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api, type AuthOptions } from "./api";
+import { ApiError, api, messageOf, type AuthOptions } from "./api";
 import {
   Alert,
   AuthShell,
@@ -131,7 +131,7 @@ export function SignIn({
       await api.login(email, password);
       onSignedIn(consumedInvite);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That did not work.");
+      setError(messageOf(err, "That did not work."));
     } finally {
       setBusy(false);
     }

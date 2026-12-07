@@ -83,7 +83,7 @@ func TestRevokedAccountIsCleanedUpByItsOwnJob(t *testing.T) {
 	}
 	inHousehold := func(fn func(q *dbgen.Queries) error) {
 		t.Helper()
-		if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+		if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 			return fn(dbgen.New(tx))
 		}); err != nil {
 			t.Fatal(err)

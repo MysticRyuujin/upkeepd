@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type AgendaEntry,
   type GlobalAgenda,
   type UnscheduledAgendaEntry,
@@ -29,9 +29,9 @@ import {
 import { OccurrenceActions, useOccurrenceActions } from "./occurrenceActions";
 import { bucketOf, type Bucket } from "./occurrenceDates";
 
-/** One control for "which of these do I want to see". Overdue used to be a
- *  separate toggle on its own row, which read as a second, unrelated filter
- *  bar sitting above the first. */
+/** One control for "which of these do I want to see". Overdue as a separate
+ *  toggle on its own row would read as a second, unrelated filter bar sitting
+ *  above the first. */
 type AgendaScope = "all" | "overdue" | "dated" | "unscheduled";
 
 /** Groups the agenda the way people actually think about chores: what is late,
@@ -71,9 +71,7 @@ export function Agenda({
       setData(await api.globalAgenda(90, filter.includeCompleted));
       setLoadError("");
     } catch (err) {
-      setLoadError(
-        err instanceof ApiError ? err.message : "Could not load the agenda.",
-      );
+      setLoadError(messageOf(err, "Could not load the agenda."));
     }
     // Completed occurrences are fetched rather than filtered out, so the
     // toggle has to reload rather than narrow what is already here.

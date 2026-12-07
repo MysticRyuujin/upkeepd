@@ -23,7 +23,7 @@ func seedOccurrence(t *testing.T, db *store.Pool, due time.Time) (uuid.UUID, uui
 	householdID := uuid.New()
 	var occurrenceID uuid.UUID
 
-	err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		if _, err := q.CreateHousehold(ctx, dbgen.CreateHouseholdParams{
@@ -69,7 +69,7 @@ func seedOccurrence(t *testing.T, db *store.Pool, due time.Time) (uuid.UUID, uui
 func stateOf(t *testing.T, db *store.Pool, householdID, occurrenceID uuid.UUID) dbgen.OccurrenceState {
 	t.Helper()
 	var state dbgen.OccurrenceState
-	err := db.InHousehold(context.Background(), []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(context.Background(), householdID, func(tx pgx.Tx) error {
 		occ, err := dbgen.New(tx).GetOccurrence(context.Background(), dbgen.GetOccurrenceParams{
 			HouseholdID: householdID, ID: occurrenceID,
 		})
@@ -115,7 +115,7 @@ func TestTickSurvivesAStoredRuleThatCannotProject(t *testing.T) {
 	householdID, occurrenceID := seedOccurrence(t, db, time.Now().Add(-time.Hour))
 
 	var goodTask uuid.UUID
-	err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		occ, err := q.GetOccurrence(ctx, dbgen.GetOccurrenceParams{HouseholdID: householdID, ID: occurrenceID})
 		if err != nil {
@@ -158,7 +158,7 @@ func TestTickSurvivesAStoredRuleThatCannotProject(t *testing.T) {
 		t.Errorf("due occurrence is %s after the tick, want open", got)
 	}
 	var future int
-	err = db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := dbgen.New(tx).ListOccurrencesForTask(ctx, dbgen.ListOccurrencesForTaskParams{
 			HouseholdID: householdID, TaskID: goodTask, MaxRows: 500,
 		})
@@ -198,7 +198,7 @@ func TestTickWakesExpiredSnoozes(t *testing.T) {
 
 	householdID, occurrenceID := seedOccurrence(t, db, time.Now().Add(-time.Hour))
 
-	err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).SetOccurrenceState(ctx, dbgen.SetOccurrenceStateParams{
 			HouseholdID:  householdID,
 			ID:           occurrenceID,

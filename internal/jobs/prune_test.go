@@ -138,7 +138,7 @@ func TestPruneRemovesExpiredOAuthStates(t *testing.T) {
 	householdID := uuid.New()
 	expired, live := randomHash(t), randomHash(t)
 
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		if _, err := dbgen.New(tx).CreateHousehold(ctx, dbgen.CreateHouseholdParams{
 			ID: householdID, Name: "Prune", Timezone: "UTC",
 			Locale: "en-US", UnitSystem: "metric",
@@ -160,7 +160,7 @@ func TestPruneRemovesExpiredOAuthStates(t *testing.T) {
 	runPrune(t, db)
 
 	remaining := map[string]bool{}
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT state_hash FROM oauth_states WHERE household_id = $1`, householdID)
 		if err != nil {
 			return err
@@ -189,7 +189,7 @@ func TestPruneRemovesExpiredTombstonesAndCompletionTokens(t *testing.T) {
 	oldTombstone, liveTombstone := uuid.New(), uuid.New()
 	oldToken, liveToken := randomHash(t), randomHash(t)
 
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO occurrence_tombstones (occurrence_id, household_id, task_title, reason, expires_at) VALUES
 			     ($1, $3, 'Old', 'test', now() - interval '1 minute'),
@@ -213,7 +213,7 @@ func TestPruneRemovesExpiredTombstonesAndCompletionTokens(t *testing.T) {
 
 	var tombstones []uuid.UUID
 	var tokens [][]byte
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT occurrence_id FROM occurrence_tombstones WHERE household_id = $1`, householdID)
 		if err != nil {
 			return err

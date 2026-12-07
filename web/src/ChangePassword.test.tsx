@@ -16,7 +16,12 @@ vi.mock("./api", () => {
       this.name = "ApiError";
     }
   }
-  return { ApiError, api: { changePassword: vi.fn() } };
+  return {
+    ApiError,
+    messageOf: (err: unknown, fallback: string) =>
+      err instanceof ApiError ? err.message : fallback,
+    api: { changePassword: vi.fn() },
+  };
 });
 
 const changePassword = vi.mocked(api.changePassword);

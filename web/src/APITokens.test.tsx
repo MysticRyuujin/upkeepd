@@ -4,10 +4,15 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { APITokens } from "./APITokens";
 import { api } from "./api";
 
-vi.mock("./api", () => ({
-  ApiError: class extends Error {},
-  api: { tokens: vi.fn(), createToken: vi.fn(), revokeToken: vi.fn() },
-}));
+vi.mock("./api", () => {
+  class ApiError extends Error {}
+  return {
+    ApiError,
+    messageOf: (err: unknown, fallback: string) =>
+      err instanceof ApiError ? err.message : fallback,
+    api: { tokens: vi.fn(), createToken: vi.fn(), revokeToken: vi.fn() },
+  };
+});
 
 const mocked = vi.mocked(api);
 const token = {

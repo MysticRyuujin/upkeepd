@@ -114,7 +114,7 @@ func (a *Attachments) AddLink(
 	}
 
 	var out dbgen.Attachment
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).CreateAttachmentLink(ctx, dbgen.CreateAttachmentLinkParams{
 			HouseholdID: householdID,
@@ -162,7 +162,7 @@ func (a *Attachments) UpdateDetails(
 	}
 
 	var out dbgen.Attachment
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if link != nil {
 			stored, err := q.GetAttachment(ctx, dbgen.GetAttachmentParams{
@@ -234,7 +234,7 @@ func (a *Attachments) Upload(ctx context.Context, householdID uuid.UUID, in Uplo
 	}
 
 	var out dbgen.Attachment
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Serialized per household. Without the lock, concurrent uploads each
@@ -310,7 +310,7 @@ func (a *Attachments) Open(
 	ctx context.Context, householdID, attachmentID uuid.UUID,
 ) (dbgen.Attachment, io.ReadSeekCloser, error) {
 	var row dbgen.Attachment
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		row, err = dbgen.New(tx).GetAttachment(ctx, dbgen.GetAttachmentParams{
 			HouseholdID: householdID, ID: attachmentID,
@@ -344,7 +344,7 @@ func (a *Attachments) Open(
 // Delete removes the row and then the file.
 func (a *Attachments) Delete(ctx context.Context, householdID, attachmentID uuid.UUID) error {
 	var row dbgen.Attachment
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		row, err = dbgen.New(tx).DeleteAttachment(ctx, dbgen.DeleteAttachmentParams{
 			HouseholdID: householdID, ID: attachmentID,
@@ -401,7 +401,7 @@ const sweepGrace = time.Hour
 // database restore from an older backup leaves behind.
 func (a *Attachments) SweepOrphans(ctx context.Context, householdID uuid.UUID) (int, error) {
 	var keys []string
-	if err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		keys, err = dbgen.New(tx).ListHouseholdAttachmentKeys(ctx, householdID)
 		return err

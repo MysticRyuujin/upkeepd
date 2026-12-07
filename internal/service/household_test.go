@@ -64,7 +64,7 @@ func TestCreateHouseholdBootstrapsUnderRLS(t *testing.T) {
 		typeCount int
 		firstType string
 	)
-	err = db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		cats, err := q.ListTaskCategories(ctx, hh.ID)
 		if err != nil {
@@ -159,7 +159,7 @@ func TestCannotRemoveLastOwner(t *testing.T) {
 
 	// With a second owner it is allowed.
 	second := makeUser(t, db, uuid.NewString()+"@example.com")
-	err = db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).AddMember(ctx, dbgen.AddMemberParams{
 			HouseholdID: hh.ID, UserID: second.ID, Role: dbgen.MemberRoleOwner,
 		})
@@ -213,7 +213,7 @@ func TestHouseholdsAreInvisibleToEachOther(t *testing.T) {
 	}
 
 	// Scoped to A, B's household row must not be readable even by id.
-	err = db.InHousehold(ctx, []string{a.ID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, a.ID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).GetHousehold(ctx, b.ID)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("reading household B while scoped to A returned %v, want no rows", err)
@@ -286,7 +286,7 @@ func TestDeleteHouseholdRefusedWhileOthersAreMembers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).AddMember(ctx, dbgen.AddMemberParams{
 			HouseholdID: hh.ID, UserID: other.ID, Role: dbgen.MemberRoleMember,
 		})
@@ -349,7 +349,7 @@ func TestDeleteHouseholdLeavesOtherHouseholdsAlone(t *testing.T) {
 
 	// Its seeded rows are still there: the cascade stayed inside one tenant.
 	var categories int64
-	if err := db.InHousehold(ctx, []string{keeper.ID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, keeper.ID, func(tx pgx.Tx) error {
 		rows, err := dbgen.New(tx).ListTaskCategories(ctx, keeper.ID)
 		categories = int64(len(rows))
 		return err
@@ -415,7 +415,7 @@ func TestRemovingAMemberTakesWhatTheyHeld(t *testing.T) {
 		t.Errorf("feeds left = %d, want only the owner's", len(left))
 	}
 
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		for id, want := range map[uuid.UUID]*uuid.UUID{theirs.ID: nil, owners.ID: &f.user} {
 			task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: f.household, ID: id})

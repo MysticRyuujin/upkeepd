@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, api, type AgendaEntry, type GlobalAgenda } from "./api";
+import { api, messageOf, type AgendaEntry, type GlobalAgenda } from "./api";
 import {
   Alert,
   Dot,
@@ -55,9 +55,7 @@ export function Calendar({
       setData(await api.globalAgenda(agendaDays, filter.includeCompleted));
       setLoadError("");
     } catch (err) {
-      setLoadError(
-        err instanceof ApiError ? err.message : "Could not load the calendar.",
-      );
+      setLoadError(messageOf(err, "Could not load the calendar."));
     }
     // Completed occurrences are fetched rather than filtered out, so the
     // toggle has to reload rather than narrow what is already here.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ApiError,
   api,
+  messageOf,
   type Asset,
   type AssetDetail as AssetDetailData,
   type AssetType,
@@ -71,9 +72,7 @@ export function AssetDetail({
       setTypes(assetTypes);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load that asset.",
-      );
+      setError(messageOf(err, "Could not load that asset."));
     }
   }, [householdID, assetID]);
 
@@ -186,9 +185,7 @@ export function AssetDetail({
                     setConfirmingDelete(err.deleteImpact ?? impact);
                     return;
                   }
-                  setError(
-                    err instanceof ApiError ? err.message : "Delete failed.",
-                  );
+                  setError(messageOf(err, "Delete failed."));
                 }
               }}
             />
@@ -301,9 +298,7 @@ export function AssetDetail({
               onBack();
             } catch (err) {
               setConfirmingDelete(null);
-              setError(
-                err instanceof ApiError ? err.message : "Delete failed.",
-              );
+              setError(messageOf(err, "Delete failed."));
             }
           }}
         />
@@ -645,7 +640,7 @@ function EditAsset({
             });
             onSaved();
           } catch (err) {
-            setError(err instanceof ApiError ? err.message : "Could not save.");
+            setError(messageOf(err, "Could not save."));
           } finally {
             setBusy(false);
           }
@@ -957,11 +952,7 @@ function Meters({
                 setAdding(false);
                 await onChanged();
               } catch (err) {
-                onError(
-                  err instanceof ApiError
-                    ? err.message
-                    : "Could not add the meter.",
-                );
+                onError(messageOf(err, "Could not add the meter."));
               }
             }}
           >
@@ -1036,11 +1027,7 @@ function Meters({
                   await api.deleteMeter(householdID, meter.id);
                   await onChanged();
                 } catch (err) {
-                  onError(
-                    err instanceof ApiError
-                      ? err.message
-                      : "Could not remove the meter.",
-                  );
+                  onError(messageOf(err, "Could not remove the meter."));
                 }
               }}
             >
@@ -1104,9 +1091,7 @@ function ReadingForm({
         setWentBackwards(err.message);
         return;
       }
-      onError(
-        err instanceof ApiError ? err.message : "Could not save the reading.",
-      );
+      onError(messageOf(err, "Could not save the reading."));
     }
   }
 

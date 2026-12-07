@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, api, type AgendaEntry } from "./api";
+import { api, messageOf, type AgendaEntry } from "./api";
 import { Button, Field, Modal, cx, inputClass } from "./ui";
 import { CheckIcon, ClockIcon, SkipIcon } from "./icons";
 import { tomorrowLocal, zonedStartOfDay } from "./occurrenceDates";
@@ -22,7 +22,7 @@ export function useOccurrenceActions(onChanged: () => Promise<void> | void) {
       await fn();
       await onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That did not work.");
+      setError(messageOf(err, "That did not work."));
     } finally {
       setBusy(null);
     }

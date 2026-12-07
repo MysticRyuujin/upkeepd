@@ -52,14 +52,11 @@ func (s *Server) handleGlobalAgenda(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ids := make([]string, 0, len(memberships)+len(granted))
 	uuids := make([]uuid.UUID, 0, len(memberships)+len(granted))
 	for _, m := range memberships {
-		ids = append(ids, m.HouseholdID.String())
 		uuids = append(uuids, m.HouseholdID)
 	}
 	for id := range granted {
-		ids = append(ids, id.String())
 		uuids = append(uuids, id)
 	}
 
@@ -72,7 +69,7 @@ func (s *Server) handleGlobalAgenda(w http.ResponseWriter, r *http.Request) {
 
 	// One transaction scoped to every household at once. The isolation policy
 	// takes a list, so this is the ordinary path rather than a bypass.
-	err = s.db.InHousehold(r.Context(), ids, func(tx pgx.Tx) error {
+	err = s.db.InHouseholds(r.Context(), uuids, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		assets, err := q.ListAssetsAcross(r.Context(), uuids)

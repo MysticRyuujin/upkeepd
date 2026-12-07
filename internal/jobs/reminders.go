@@ -99,7 +99,7 @@ func (r *Reminders) tickHousehold(ctx context.Context, householdID uuid.UUID) er
 		}
 	}
 
-	return r.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return r.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Promote occurrences that have reached their due instant, and wake
@@ -186,7 +186,7 @@ func (r *Reminders) pruneHouseholds(ctx context.Context) error {
 
 	var failures []error
 	for _, hh := range households {
-		err := r.db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+		err := r.db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			if _, err := q.DeleteExpiredTombstones(ctx); err != nil {
 				return fmt.Errorf("prune tombstones: %w", err)

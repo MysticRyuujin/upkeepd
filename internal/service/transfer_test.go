@@ -42,7 +42,7 @@ func TestExportRoundTripKeepsCorrectionsResetsAndArchive(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		add := func(value float64, observed time.Time, supersedes *uuid.UUID, resetFrom pgtype.Numeric) (uuid.UUID, error) {
 			row, err := q.AddMeterReading(ctx, dbgen.AddMeterReadingParams{
@@ -104,7 +104,7 @@ func TestExportRoundTripKeepsCorrectionsResetsAndArchive(t *testing.T) {
 			t.Errorf("imported %d readings, want 4", result.Readings)
 		}
 
-		err = f.db.InHousehold(ctx, []string{result.HouseholdID.String()}, func(tx pgx.Tx) error {
+		err = f.db.InHousehold(ctx, result.HouseholdID, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			meters, err := q.ListMeters(ctx, result.HouseholdID)
 			if err != nil {

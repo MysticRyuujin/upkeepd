@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type Meter,
   type MeterCondition,
   type Schedule,
@@ -868,9 +868,7 @@ function NextDates({
       } catch (err) {
         if (cancelled) return;
         setDates([]);
-        setError(
-          err instanceof ApiError ? err.message : "That schedule is not valid.",
-        );
+        setError(messageOf(err, "That schedule is not valid."));
       }
     }, 300);
     return () => {

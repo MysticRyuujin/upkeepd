@@ -59,7 +59,7 @@ type CompleteResult struct {
 func (s *Tasks) Complete(ctx context.Context, in CompleteInput) (CompleteResult, error) {
 	var res CompleteResult
 
-	err := s.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(ctx, in.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		if in.LinkEpoch != nil {
@@ -184,7 +184,7 @@ func (s *Tasks) Complete(ctx context.Context, in CompleteInput) (CompleteResult,
 func (s *Tasks) Skip(ctx context.Context, householdID, occurrenceID uuid.UUID, reason string) (dbgen.TaskOccurrence, error) {
 	var out dbgen.TaskOccurrence
 
-	err := s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		occ, err := q.GetOccurrenceForUpdate(ctx, dbgen.GetOccurrenceForUpdateParams{HouseholdID: householdID, ID: occurrenceID})
@@ -229,7 +229,7 @@ func (s *Tasks) Skip(ctx context.Context, householdID, occurrenceID uuid.UUID, r
 func (s *Tasks) Snooze(ctx context.Context, householdID, occurrenceID uuid.UUID, until time.Time) (dbgen.TaskOccurrence, error) {
 	var out dbgen.TaskOccurrence
 
-	err := s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		occ, err := q.GetOccurrenceForUpdate(ctx, dbgen.GetOccurrenceForUpdateParams{HouseholdID: householdID, ID: occurrenceID})
@@ -290,9 +290,8 @@ func (s *Tasks) reproject(
 	}
 
 	if res != nil {
-		// Reported, not swallowed. A lookup that failed here used to return a
-		// successful completion with no next date, which is indistinguishable
-		// from a schedule that has genuinely ended.
+		// Reported, not swallowed. A successful completion with no next date
+		// is indistinguishable from a schedule that has genuinely ended.
 		next, err := s.nextDueForTask(ctx, q, householdID, taskID)
 		if err != nil {
 			return err
@@ -380,7 +379,7 @@ func scheduleFromRevision(
 // date itself.
 func (s *Tasks) NextDueFor(ctx context.Context, householdID, taskID uuid.UUID) (*time.Time, error) {
 	var out *time.Time
-	err := s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = s.nextDueForTask(ctx, dbgen.New(tx), householdID, taskID)
 		return err

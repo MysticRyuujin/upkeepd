@@ -43,7 +43,7 @@ func TestASavepointKeepsTheTransactionUsable(t *testing.T) {
 		return err
 	}
 
-	err = db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		if err := attempt(ctx, tx, func(q *dbgen.Queries) error { return create(q, first) }); err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ func TestASavepointKeepsTheTransactionUsable(t *testing.T) {
 
 	// And the commit stood: both good rows are there.
 	var names []string
-	if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx,
 			`SELECT name FROM task_categories WHERE household_id = $1 AND name IN ($2, $3)
 			 ORDER BY name`, hh.ID, first, second)
@@ -105,7 +105,7 @@ func TestWithoutASavepointOneBadRowLosesEverything(t *testing.T) {
 		t.Fatalf("create household: %v", err)
 	}
 
-	err = db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	err = db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		mk := func(name string) error {
 			_, err := q.CreateTaskCategory(ctx, dbgen.CreateTaskCategoryParams{

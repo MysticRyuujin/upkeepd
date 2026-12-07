@@ -18,6 +18,8 @@ vi.mock("./api", () => {
   }
   return {
     ApiError,
+    messageOf: (err: unknown, fallback: string) =>
+      err instanceof ApiError ? err.message : fallback,
     api: {
       resetPassword: vi.fn(),
       verifyEmail: vi.fn(),

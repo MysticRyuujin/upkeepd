@@ -516,7 +516,7 @@ func (h *Households) AuditEntries(
 		limit = 100
 	}
 	var out []AuditEntry
-	err := h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := dbgen.New(tx).ListHouseholdAuditEntries(ctx, dbgen.ListHouseholdAuditEntriesParams{
 			HouseholdID: &householdID, MaxRows: limit,
 		})

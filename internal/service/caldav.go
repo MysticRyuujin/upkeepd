@@ -167,7 +167,7 @@ func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAc
 	}
 
 	var account dbgen.CalendarAccount
-	err = c.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = c.db.InHousehold(ctx, in.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Beside the write, because discovery waited on the provider and the
@@ -338,7 +338,7 @@ func (c *CalDAV) push(
 	}
 	var pending []work
 
-	err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		now := c.clock.Now()
 
@@ -561,7 +561,7 @@ func (c *CalDAV) deleteTombstoned(
 			log.Warn("delete caldav object", "href", mapping.ExternalID, "error", err)
 			continue
 		}
-		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).DeleteExternalEvent(ctx, dbgen.DeleteExternalEventParams{
 				HouseholdID: account.HouseholdID, ID: mapping.ID,
 			})
@@ -588,7 +588,7 @@ func (c *CalDAV) pull(
 	res *SyncResult,
 ) error {
 	var cursor dbgen.SyncCursor
-	if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		row, err := dbgen.New(tx).GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
 			AccountID: account.ID, CalendarID: calendarHref,
 		})
@@ -626,7 +626,7 @@ func (c *CalDAV) pull(
 
 	for _, href := range sync.Deleted {
 		// A deletion is a deletion, not a completion, exactly as on Google.
-		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).MarkRemoteDeleted(ctx, dbgen.MarkRemoteDeletedParams{
 				AccountID: account.ID, ExternalID: href,
 			})
@@ -648,7 +648,7 @@ func (c *CalDAV) pull(
 		}
 		// The validator of every object the server lists, so an edit made
 		// there does not refuse every later write of that object.
-		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).RefreshExternalEventETags(ctx, dbgen.RefreshExternalEventETagsParams{
 				HouseholdID: account.HouseholdID, AccountID: account.ID,
 				ExternalIds: hrefs, Etags: etags,
@@ -719,7 +719,7 @@ func (c *CalDAV) pull(
 	}
 
 	if sync.NextToken != "" {
-		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			_, err := dbgen.New(tx).UpsertSyncCursor(ctx, dbgen.UpsertSyncCursorParams{
 				AccountID:   account.ID,
 				HouseholdID: account.HouseholdID,
@@ -738,7 +738,7 @@ func (c *CalDAV) pull(
 func (c *CalDAV) markDisconnected(ctx context.Context, account dbgen.CalendarAccount, reason string) {
 	// Best effort. The caller is already returning the underlying failure, and
 	// the next sync attempt records the same reason again.
-	_ = c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	_ = c.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).DisconnectAccount(ctx, dbgen.DisconnectAccountParams{
 			HouseholdID: account.HouseholdID, ID: account.ID, LastError: &reason,
 		})

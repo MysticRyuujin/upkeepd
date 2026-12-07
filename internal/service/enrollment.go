@@ -175,7 +175,7 @@ func (e *Enrollment) Invite(
 	// Household scope, not Unscoped: reading the household and its members
 	// goes through the isolation policy, which admits nothing without one.
 	// auth_tokens and users carry no policy, so both are reachable here too.
-	err = e.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = e.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// An existing account already in the household gets a clear answer
@@ -268,7 +268,7 @@ func (e *Enrollment) PreviewInvite(ctx context.Context, secret string) (InvitePr
 	}
 
 	out := InvitePreview{Email: *row.Email, Role: *row.Role}
-	err := e.db.InHousehold(ctx, []string{row.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := e.db.InHousehold(ctx, *row.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		hh, err := q.GetHousehold(ctx, *row.HouseholdID)
@@ -322,7 +322,7 @@ func (e *Enrollment) AcceptInvite(ctx context.Context, secret string, user dbgen
 	}
 
 	householdID := *row.HouseholdID
-	err := e.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := e.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Consuming in the same transaction as the membership insert is what

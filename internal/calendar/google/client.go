@@ -439,7 +439,7 @@ func (c *Client) StopWatch(ctx context.Context, channelID, resourceID string) er
 // UserInfo names the authorized account.
 //
 // Identity has to survive a grant that unticks Calendar, so it cannot come
-// from the primary calendar id the way it used to.
+// from the primary calendar id.
 func (c *Client) UserInfo(ctx context.Context) (string, error) {
 	var out struct {
 		Email string `json:"email"`

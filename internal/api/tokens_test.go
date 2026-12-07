@@ -313,8 +313,8 @@ func TestAPITokenRequiresAScope(t *testing.T) {
 	c := newTestServer(t)
 	c.register()
 
-	// Omitted and empty both used to be reachable, and an omitted list meant
-	// full access. Neither is a deliberate grant, so neither is accepted.
+	// Neither an omitted list nor an empty one is a deliberate grant, so
+	// neither is accepted.
 	for name, body := range map[string]map[string]any{
 		"omitted": {"name": "unscoped"},
 		"empty":   {"name": "unscoped", "scopes": []string{}},

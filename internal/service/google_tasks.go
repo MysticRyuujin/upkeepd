@@ -133,7 +133,7 @@ func (g *Google) pushTasks(
 	}
 	var pending []work
 
-	err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		now := g.clock.Now()
 
@@ -278,7 +278,7 @@ func (g *Google) pullTaskCompletions(
 	cursorKey := taskSurfacePrefix + listID
 
 	var cursor dbgen.SyncCursor
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		row, err := dbgen.New(tx).GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
 			AccountID: account.ID, CalendarID: cursorKey,
 		})
@@ -341,7 +341,7 @@ func (g *Google) pullTaskCompletions(
 
 	// Stored only after every page, for the same reason as the calendar sync:
 	// an early save would permanently skip whatever the remaining pages held.
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).UpsertSyncCursor(ctx, dbgen.UpsertSyncCursorParams{
 			AccountID:   account.ID,
 			HouseholdID: account.HouseholdID,
@@ -378,7 +378,7 @@ func (g *Google) applyTask(
 	// payload hashes, and the stored hash still matches the task that is no
 	// longer there.
 	if task.Deleted {
-		return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).MarkRemoteDeleted(ctx, dbgen.MarkRemoteDeletedParams{
 				AccountID: account.ID, ExternalID: task.ID,
 			})

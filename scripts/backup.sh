@@ -106,8 +106,7 @@ for dir in attachments avatars; do
     echo "  $(find "$DEST/$dir" -type f | wc -l) file(s)"
 done
 
-# The dump comes after the files. Neither order is safe while the app is live,
-# and this one is not the exception it used to claim to be.
+# The dump comes after the files. Neither order is safe while the app is live.
 #
 # An upload writes the file first and the row second. So an upload that starts
 # and commits between these two steps has its file missed by the copy and its

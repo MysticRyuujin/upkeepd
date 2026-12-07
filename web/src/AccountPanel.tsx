@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, api, type Capabilities, type User } from "./api";
+import { api, messageOf, type Capabilities, type User } from "./api";
 import { Avatar } from "./Avatar";
 import { SignOutIcon } from "./icons";
 import {
@@ -59,7 +59,7 @@ export function AccountPanel({
       setEditing(false);
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save.");
+      setError(messageOf(err, "Could not save."));
     } finally {
       setBusy(false);
     }
@@ -73,7 +73,7 @@ export function AccountPanel({
       setNotice("Picture updated.");
       onChanged();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not upload it.");
+      setError(messageOf(err, "Could not upload it."));
     } finally {
       setBusy(false);
     }
@@ -189,11 +189,7 @@ export function AccountPanel({
                         await api.deleteAvatar();
                         onChanged();
                       } catch (err) {
-                        setError(
-                          err instanceof ApiError
-                            ? err.message
-                            : "Could not remove it.",
-                        );
+                        setError(messageOf(err, "Could not remove it."));
                       }
                     }}
                   >
@@ -235,11 +231,7 @@ export function AccountPanel({
                   await api.sendVerification();
                   setNotice("Confirmation link sent. Check your inbox.");
                 } catch (err) {
-                  setError(
-                    err instanceof ApiError
-                      ? err.message
-                      : "Could not send it.",
-                  );
+                  setError(messageOf(err, "Could not send it."));
                 }
               }}
             >

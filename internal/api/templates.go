@@ -48,7 +48,7 @@ func (s *Server) handleApplyTemplate(w http.ResponseWriter, r *http.Request) {
 	// Match the template's category to the household's own, so an applied
 	// template lands where the user expects rather than uncategorised.
 	var categoryID *uuid.UUID
-	if err := s.db.InHousehold(r.Context(), []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := s.db.InHousehold(r.Context(), householdID, func(tx pgx.Tx) error {
 		cats, err := dbgen.New(tx).ListTaskCategories(r.Context(), householdID)
 		if err != nil {
 			return err

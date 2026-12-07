@@ -675,7 +675,7 @@ func TestImportedHistoryMovesTheNextDueDate(t *testing.T) {
 	}
 
 	var due time.Time
-	if err := c.db.InHousehold(context.Background(), []string{newID}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(newID), func(tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(),
 			`SELECT due_at FROM task_occurrences
 			 WHERE household_id = $1 AND state IN ('planned','open','snoozed')

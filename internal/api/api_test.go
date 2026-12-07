@@ -636,7 +636,7 @@ func TestChunkedCompletionBodyIsRead(t *testing.T) {
 
 	var note string
 	var at time.Time
-	if err := c.db.InHousehold(context.Background(), []string{household}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(household), func(tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(),
 			`SELECT coalesce(note, ''), performed_at FROM completions WHERE occurrence_id = $1`,
 			occurrence).Scan(&note, &at)
@@ -786,7 +786,7 @@ func (c *client) firstOccurrence(householdID, taskID string) string {
 	var id string
 	// Scoped, not raw: row-level security hides every occurrence from a
 	// connection with no household context, which is the point of it.
-	if err := c.db.InHousehold(context.Background(), []string{householdID}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(householdID), func(tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(),
 			`SELECT id::text FROM task_occurrences
 			 WHERE household_id = $1 AND task_id = $2 ORDER BY due_at LIMIT 1`,
@@ -846,7 +846,7 @@ func (c *client) seedInvite(householdID, email, role string) string {
 	return secret
 }
 
-// A schedule reads back in the form it was written. local_time used to arrive
+// A schedule reads back in the form it was written. local_time must not arrive
 // as pgtype.Time's raw {"Microseconds":…,"Valid":…} object.
 func TestScheduleReadsBackInWriteForm(t *testing.T) {
 	c := newTestServer(t)

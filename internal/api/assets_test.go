@@ -743,7 +743,7 @@ func (c *client) joinAs(householdID, role string) *client {
 
 	// Scoped to the household: an unscoped insert is refused by row-level
 	// security, which is the isolation working rather than a test problem.
-	if err := c.db.InHousehold(context.Background(), []string{householdID}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(householdID), func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(),
 			`INSERT INTO household_members (household_id, user_id, role) VALUES ($1, $2, $3::member_role)`,
 			householdID, userID, role)
@@ -1368,7 +1368,7 @@ func TestCatalogUpdatePreviewAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 	var oldTypeID uuid.UUID
-	err = c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+	err = c.db.InHousehold(context.Background(), uuid.MustParse(hh), func(tx pgx.Tx) error {
 		slug := "component.filter"
 		revision := int32(1)
 		row, err := dbgen.New(tx).CreateAssetType(context.Background(), dbgen.CreateAssetTypeParams{
@@ -1386,7 +1386,7 @@ func TestCatalogUpdatePreviewAndApply(t *testing.T) {
 		"name": "Furnace filter", "asset_type_id": oldTypeID.String(),
 		"attributes": map[string]any{"size": "20x25x1 in"},
 	})
-	err = c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+	err = c.db.InHousehold(context.Background(), uuid.MustParse(hh), func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(), `
 			INSERT INTO assets (household_id, asset_type_id, name, attributes)
 			SELECT $1, $2, 'Filter ' || n, '{"size":"16x20x1 in"}'::jsonb
@@ -1649,8 +1649,8 @@ func TestDeletingATaskQueuesItsFileRemoval(t *testing.T) {
 	}
 }
 
-// archived_at is null until the asset is archived. It used to carry Go's zero
-// time, 0001-01-01, which a client could not tell from a real date.
+// archived_at is null until the asset is archived. A client cannot tell Go's
+// zero time, 0001-01-01, from a real date.
 func TestAssetArchivedAtIsNullUntilArchived(t *testing.T) {
 	c := newTestServer(t)
 	c.register()

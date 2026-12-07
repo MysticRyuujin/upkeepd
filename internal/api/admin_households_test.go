@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -19,7 +20,7 @@ import (
 func (c *client) orphan(householdID string) {
 	c.t.Helper()
 	ctx := context.Background()
-	if err := c.db.InHousehold(ctx, []string{householdID}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(ctx, uuid.MustParse(householdID), func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx,
 			`DELETE FROM household_members WHERE household_id = $1`, householdID)
 		if err != nil {
@@ -456,8 +457,8 @@ func TestAGrantDoesNotDisturbRealMembership(t *testing.T) {
 	c := newTestServer(t)
 
 	// Sam owns the household. The administrator is a household admin in it,
-	// which is a real membership below owner: that is the rank a grant used to
-	// overwrite, and overwriting it locked them out of their own routes.
+	// which is a real membership below owner: a grant that overwrote that
+	// rank would lock them out of their own routes.
 	sam := c.register()
 	householdID := c.createHousehold()
 

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type AssetType,
   type AssetTypeCatalogEntry,
   type AssetTypeCatalogUpdatePreview,
@@ -184,11 +184,7 @@ export function AssetTypes({
                           await api.deleteAssetType(householdID, assetType.id);
                           await onChanged();
                         } catch (err) {
-                          setError(
-                            err instanceof ApiError
-                              ? err.message
-                              : "Could not delete it.",
-                          );
+                          setError(messageOf(err, "Could not delete it."));
                         }
                       }}
                     >
@@ -248,11 +244,7 @@ export function AssetTypeCatalogPicker({
     api
       .assetTypeCatalog(householdID)
       .then(setEntries)
-      .catch((err) =>
-        setError(
-          err instanceof ApiError ? err.message : "Could not load the catalog.",
-        ),
-      );
+      .catch((err) => setError(messageOf(err, "Could not load the catalog.")));
   }, [householdID]);
 
   const filtered = useMemo(() => {
@@ -283,11 +275,7 @@ export function AssetTypeCatalogPicker({
               );
               await onInstalled(installed);
             } catch (err) {
-              setError(
-                err instanceof ApiError
-                  ? err.message
-                  : "Could not install that type.",
-              );
+              setError(messageOf(err, "Could not install that type."));
             } finally {
               setBusy(false);
             }
@@ -407,11 +395,7 @@ function CatalogUpdateDialog({
     api
       .assetTypeCatalogUpdate(householdID, assetType.id)
       .then(setPreview)
-      .catch((err) =>
-        setError(
-          err instanceof ApiError ? err.message : "Could not load the update.",
-        ),
-      );
+      .catch((err) => setError(messageOf(err, "Could not load the update.")));
   }, [householdID, assetType.id]);
 
   const count = (value: number) =>
@@ -466,11 +450,7 @@ function CatalogUpdateDialog({
                     );
                     await onApplied();
                   } catch (err) {
-                    setError(
-                      err instanceof ApiError
-                        ? err.message
-                        : "Could not apply the update.",
-                    );
+                    setError(messageOf(err, "Could not apply the update."));
                   } finally {
                     setBusy(false);
                   }
@@ -569,11 +549,7 @@ function AssetTypeEditor({
             else await api.createAssetType(householdID, body);
             await onSaved();
           } catch (err) {
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : "Could not save the type.",
-            );
+            setError(messageOf(err, "Could not save the type."));
           } finally {
             setBusy(false);
           }

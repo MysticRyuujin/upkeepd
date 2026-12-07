@@ -164,7 +164,7 @@ func (g *Google) BeginAuth(
 		google.ScopeUserinfoEmail,
 	}
 
-	if err := g.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).CreateOAuthState(ctx, dbgen.CreateOAuthStateParams{
 			StateHash:    stateHash,
 			HouseholdID:  householdID,
@@ -279,7 +279,7 @@ func (g *Google) CompleteAuth(
 	}
 
 	var account dbgen.CalendarAccount
-	err = g.db.InHousehold(ctx, []string{flow.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = g.db.InHousehold(ctx, flow.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Checked again here, beside the write. The role was checked when the
@@ -386,7 +386,7 @@ func (g *Google) AccessToken(ctx context.Context, account dbgen.CalendarAccount)
 	if err != nil {
 		return "", err
 	}
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).UpdateAccountTokens(ctx, dbgen.UpdateAccountTokensParams{
 			HouseholdID:    account.HouseholdID,
 			ID:             account.ID,
@@ -402,7 +402,7 @@ func (g *Google) AccessToken(ctx context.Context, account dbgen.CalendarAccount)
 func (g *Google) markDisconnected(ctx context.Context, account dbgen.CalendarAccount, reason string) {
 	// Best effort, as in the CalDAV path: the caller still returns the
 	// underlying failure.
-	_ = g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	_ = g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).DisconnectAccount(ctx, dbgen.DisconnectAccountParams{
 			HouseholdID: account.HouseholdID,
 			ID:          account.ID,
@@ -439,7 +439,7 @@ func (g *Google) accountFault(ctx context.Context, account dbgen.CalendarAccount
 }
 
 func (g *Google) setAccountError(ctx context.Context, account dbgen.CalendarAccount, reason *string) error {
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).SetCalendarAccountError(ctx, dbgen.SetCalendarAccountErrorParams{
 			HouseholdID: account.HouseholdID, ID: account.ID, LastError: reason,
 		})
@@ -452,15 +452,15 @@ func (g *Google) ClearError(ctx context.Context, account dbgen.CalendarAccount) 
 	return g.setAccountError(ctx, account, nil)
 }
 
-// Disconnect withdraws access at Google and forgets the account.
 // isGoogleProvider reports whether an account's secret is a Google token.
 func isGoogleProvider(p dbgen.CalendarProvider) bool {
 	return p == dbgen.CalendarProviderGoogle || p == dbgen.CalendarProviderGoogleTasks
 }
 
+// Disconnect withdraws access at Google and forgets the account.
 func (g *Google) Disconnect(ctx context.Context, householdID, accountID uuid.UUID) error {
 	var account dbgen.CalendarAccount
-	if err := g.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: householdID, ID: accountID,
@@ -487,7 +487,7 @@ func (g *Google) Disconnect(ctx context.Context, householdID, accountID uuid.UUI
 		}
 	}
 
-	return g.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		n, err := dbgen.New(tx).DeleteCalendarAccount(ctx, dbgen.DeleteCalendarAccountParams{
 			HouseholdID: householdID, ID: accountID,
 		})
@@ -504,7 +504,7 @@ func (g *Google) Disconnect(ctx context.Context, householdID, accountID uuid.UUI
 // ListAccounts returns the connected calendar accounts for a household.
 func (g *Google) ListAccounts(ctx context.Context, householdID uuid.UUID) ([]dbgen.CalendarAccount, error) {
 	var out []dbgen.CalendarAccount
-	err := g.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := g.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).ListCalendarAccounts(ctx, householdID)
 		return err
@@ -608,10 +608,9 @@ func (g *Google) eventFor(
 // permission it describes. This is the upper bound and not the decision:
 // NarrowSurfaces applies the user's own choice underneath it.
 //
-// Returns the empty surface when neither scope was granted. It used to return
-// events for that case, by falling through a default, which read as "calendar
-// only" and would have let a grant of nothing at all pass for one that could
-// write events.
+// Returns the empty surface when neither scope was granted. Events for that
+// case would read as "calendar only" and let a grant of nothing at all pass
+// for one that could write events.
 func SurfacesFromScopes(scopes []string) dbgen.CalendarSurface {
 	calendar := hasScope(scopes, google.ScopeCalendar)
 	tasks := hasScope(scopes, google.ScopeTasks)
@@ -684,7 +683,7 @@ func (g *Google) SetSurfaces(
 	}
 
 	var out dbgen.CalendarAccount
-	err := g.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := g.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		account, err := q.GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
@@ -788,7 +787,7 @@ func (g *Google) adoptEventCalendar(
 	if err != nil {
 		return account, fmt.Errorf("create the Upkeepd calendar: %w", err)
 	}
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := q.SetAccountTargetCalendar(ctx, dbgen.SetAccountTargetCalendarParams{
 			HouseholdID: account.HouseholdID, ID: account.ID, TargetCalendarID: &id,

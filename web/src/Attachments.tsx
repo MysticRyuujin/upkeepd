@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, api, type Attachment } from "./api";
+import { api, messageOf, type Attachment } from "./api";
 import {
   Alert,
   Button,
@@ -95,7 +95,7 @@ export function Attachments({
       await api.deleteAttachment(householdID, file.id);
       await onChanged();
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : "Could not remove it.");
+      onError(messageOf(err, "Could not remove it."));
     }
   }
 
@@ -178,7 +178,7 @@ export function Attachments({
               setPending(null);
               await onChanged();
             } catch (err) {
-              onError(err instanceof ApiError ? err.message : "Upload failed.");
+              onError(messageOf(err, "Upload failed."));
             } finally {
               setBusy(false);
             }
@@ -445,9 +445,7 @@ function AddLink({
             });
             await onAdded();
           } catch (err) {
-            setError(
-              err instanceof ApiError ? err.message : "Could not add the link.",
-            );
+            setError(messageOf(err, "Could not add the link."));
           } finally {
             setBusy(false);
           }
@@ -538,7 +536,7 @@ function EditAttachment({
             });
             await onSaved();
           } catch (err) {
-            onError(err instanceof ApiError ? err.message : "Could not save.");
+            onError(messageOf(err, "Could not save."));
             onCancel();
           } finally {
             setBusy(false);

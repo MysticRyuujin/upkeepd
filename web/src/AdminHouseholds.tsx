@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type AccountSummary,
   type AdminHouseholdDetail,
   type AuditEntry,
@@ -48,11 +48,7 @@ export function AdminHouseholds({ onChanged }: { onChanged?: () => void }) {
       setHouseholds(await api.adminHouseholds());
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not load the households.",
-      );
+      setError(messageOf(err, "Could not load the households."));
     }
   }, []);
 
@@ -186,9 +182,7 @@ function HouseholdDrawer({
       setAccounts(a);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load the household.",
-      );
+      setError(messageOf(err, "Could not load the household."));
     }
   }, [summary.id]);
 
@@ -204,7 +198,7 @@ function HouseholdDrawer({
       await load();
       onChanged(message);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "That did not work.");
+      setError(messageOf(err, "That did not work."));
     } finally {
       setBusy(false);
     }
@@ -424,11 +418,7 @@ function HouseholdDrawer({
                       await api.adminDeleteHousehold(summary.id, confirmName);
                       onDeleted(`${summary.name} was deleted.`);
                     } catch (err) {
-                      setError(
-                        err instanceof ApiError
-                          ? err.message
-                          : "Could not delete it.",
-                      );
+                      setError(messageOf(err, "Could not delete it."));
                       setBusy(false);
                     }
                   }
@@ -454,9 +444,7 @@ export function AdminAudit() {
       .adminAudit()
       .then(setEntries)
       .catch((err: unknown) =>
-        setError(
-          err instanceof ApiError ? err.message : "Could not load the record.",
-        ),
+        setError(messageOf(err, "Could not load the record.")),
       );
   }, []);
 

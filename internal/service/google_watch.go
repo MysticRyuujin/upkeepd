@@ -99,7 +99,7 @@ func (g *Google) EnsureWatch(ctx context.Context, account dbgen.CalendarAccount)
 		return err
 	}
 
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).CreateWatchChannel(ctx, dbgen.CreateWatchChannelParams{
 			HouseholdID:       account.HouseholdID,
 			AccountID:         account.ID,
@@ -133,7 +133,7 @@ func (g *Google) RenewWatches(ctx context.Context, log *slog.Logger) error {
 
 	for _, channel := range expiring {
 		var account dbgen.CalendarAccount
-		if err := g.db.InHousehold(ctx, []string{channel.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := g.db.InHousehold(ctx, channel.HouseholdID, func(tx pgx.Tx) error {
 			var err error
 			account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 				HouseholdID: channel.HouseholdID, ID: channel.AccountID,
@@ -155,7 +155,7 @@ func (g *Google) RenewWatches(ctx context.Context, log *slog.Logger) error {
 			// rather than the integration going quietly silent.
 			log.Warn("watch channel renewal failed, falling back to polling",
 				"account", account.ID, "error", err)
-			if err := g.db.InHousehold(ctx, []string{channel.HouseholdID.String()}, func(tx pgx.Tx) error {
+			if err := g.db.InHousehold(ctx, channel.HouseholdID, func(tx pgx.Tx) error {
 				return dbgen.New(tx).MarkWatchDegraded(ctx, channel.ChannelID)
 			}); err != nil {
 				log.Warn("mark watch channel degraded", "account", account.ID, "error", err)
@@ -172,7 +172,7 @@ func (g *Google) RenewWatches(ctx context.Context, log *slog.Logger) error {
 				log.Warn("stop watch channel", "account", account.ID, "error", err)
 			}
 		}
-		if err := g.db.InHousehold(ctx, []string{channel.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := g.db.InHousehold(ctx, channel.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).DeleteWatchChannel(ctx, dbgen.DeleteWatchChannelParams{
 				HouseholdID: channel.HouseholdID, ChannelID: channel.ChannelID,
 			})

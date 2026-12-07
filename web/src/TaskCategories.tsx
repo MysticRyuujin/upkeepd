@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type TaskCategory } from "./api";
+import { api, messageOf, type TaskCategory } from "./api";
 import { Alert, Button, Card, Field, inputClass, useConfirm } from "./ui";
 
 /** TaskCategories manages the labels that group tasks in the agenda and scope
@@ -171,8 +171,4 @@ function CategoryRow({
       {dialog}
     </li>
   );
-}
-
-function messageOf(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? err.message : fallback;
 }

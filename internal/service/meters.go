@@ -75,11 +75,6 @@ func MeterStates(
 	return states, nil
 }
 
-// NumericFloat converts a Postgres numeric to a float64.
-//
-// Meter values are stored as numeric so a reading is recorded exactly as
-// entered. Float is fine for the rate arithmetic that follows, because a
-// forecast of when an odometer crosses a threshold is an estimate regardless.
 // formatNumeric renders a float for a numeric column.
 //
 // Not %f: that pads to six decimal places and truncates anything finer, so a
@@ -89,6 +84,11 @@ func formatNumeric(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
+// NumericFloat converts a Postgres numeric to a float64.
+//
+// Meter values are stored as numeric so a reading is recorded exactly as
+// entered. Float is fine for the rate arithmetic that follows, because a
+// forecast of when an odometer crosses a threshold is an estimate regardless.
 func NumericFloat(n pgtype.Numeric) float64 {
 	if !n.Valid {
 		return 0

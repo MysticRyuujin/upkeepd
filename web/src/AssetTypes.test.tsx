@@ -8,6 +8,8 @@ vi.mock("./api", () => {
   class ApiError extends Error {}
   return {
     ApiError,
+    messageOf: (err: unknown, fallback: string) =>
+      err instanceof ApiError ? err.message : fallback,
     api: {
       assetTypeCatalog: vi.fn(),
       installAssetTypeCatalogEntry: vi.fn(),

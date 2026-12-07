@@ -108,7 +108,7 @@ func AssetTypeCatalogUpdateAvailable(slug *string, revision *int32) bool {
 
 func (a *Assets) ListAssetTypeCatalog(ctx context.Context, householdID uuid.UUID) ([]AssetTypeCatalogItem, error) {
 	var rows []dbgen.AssetType
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		rows, err = dbgen.New(tx).ListAssetTypes(ctx, householdID)
 		return err
@@ -160,7 +160,7 @@ func (a *Assets) InstallAssetTypeCatalogEntry(
 
 	var out dbgen.AssetType
 	created := false
-	err = a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		slugValue := item.Slug
 		existing, err := q.GetAssetTypeByCatalogSlug(ctx, dbgen.GetAssetTypeByCatalogSlugParams{
@@ -209,7 +209,7 @@ func (a *Assets) PreviewAssetTypeCatalogUpdate(
 	ctx context.Context, householdID, typeID uuid.UUID,
 ) (AssetTypeCatalogUpdatePreview, error) {
 	preview := AssetTypeCatalogUpdatePreview{Changes: []AssetTypeCatalogFieldChange{}}
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		row, err := q.GetAssetType(ctx, dbgen.GetAssetTypeParams{HouseholdID: householdID, ID: typeID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -253,7 +253,7 @@ func (a *Assets) ApplyAssetTypeCatalogUpdate(
 	ctx context.Context, householdID, typeID uuid.UUID, requestedRevision int32,
 ) (dbgen.AssetType, error) {
 	var out dbgen.AssetType
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		row, err := q.GetAssetType(ctx, dbgen.GetAssetTypeParams{HouseholdID: householdID, ID: typeID})
 		if errors.Is(err, pgx.ErrNoRows) {

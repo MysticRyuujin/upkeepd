@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -472,7 +473,7 @@ func TestOverdueChoreRollsOntoToday(t *testing.T) {
 		t.Fatalf("create task: %d %v", resp.StatusCode, task)
 	}
 	occurrence := c.firstOccurrence(hh, task["id"].(string))
-	if err := c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(hh), func(tx pgx.Tx) error {
 		_, err := tx.Exec(context.Background(),
 			`UPDATE task_occurrences SET state = 'open' WHERE id = $1`, occurrence)
 		return err
@@ -520,8 +521,8 @@ func TestOverdueChoreRollsOntoToday(t *testing.T) {
 	}
 }
 
-// Archiving a chore takes it out of every calendar. It used to only stamp the
-// task, so its next occurrence stayed planned and synced calendars kept it.
+// Archiving a chore takes it out of every calendar. Stamping the task alone
+// would leave its next occurrence planned, and synced calendars would keep it.
 func TestArchivingAChoreRetiresItsOccurrences(t *testing.T) {
 	c := newTestServer(t)
 	c.register()
@@ -541,7 +542,7 @@ func TestArchivingAChoreRetiresItsOccurrences(t *testing.T) {
 	states := func() map[string]int {
 		t.Helper()
 		out := map[string]int{}
-		if err := c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+		if err := c.db.InHousehold(context.Background(), uuid.MustParse(hh), func(tx pgx.Tx) error {
 			rows, err := tx.Query(context.Background(),
 				`SELECT state::text FROM task_occurrences WHERE task_id = $1`, taskID)
 			if err != nil {

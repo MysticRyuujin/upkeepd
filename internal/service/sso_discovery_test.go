@@ -15,8 +15,8 @@ import (
 
 // TestFailedDiscoveryIsRetriedAfterAWhile covers the bounded failure cache.
 //
-// Discovery is cached, and a failure used to be cached with no expiry, so one
-// bad second while the provider was restarting disabled single sign-on until
+// Discovery is cached. A failure cached with no expiry would let one bad
+// second while the provider was restarting disable single sign-on until
 // somebody re-saved the settings or restarted the process. Nobody would connect
 // the two.
 //

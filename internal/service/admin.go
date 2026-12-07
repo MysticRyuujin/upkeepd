@@ -108,7 +108,7 @@ func (a *Admin) ListAccounts(ctx context.Context) ([]AccountSummary, error) {
 	var out []AccountSummary
 	// Instance-admin scope, not Unscoped: the household count reads through
 	// household_members, which is policy-protected and returns nothing without
-	// one. Unscoped reported zero for everybody.
+	// one. Unscoped would report zero for everybody.
 	//
 	// No acting user, because this writes nothing that needs to name one.
 	err := a.db.AsInstanceAdmin(ctx, uuid.Nil, func(tx pgx.Tx) error {
@@ -387,22 +387,17 @@ func memberHouseholds(ctx context.Context, q *dbgen.Queries, userID uuid.UUID) (
 func (a *Admin) deleteAccountIn(
 	ctx context.Context, actor, target uuid.UUID, households []uuid.UUID, enqueue EnqueueCleanupInTx,
 ) error {
-	scoped := make([]string, 0, len(households))
-	for _, id := range households {
-		scoped = append(scoped, id.String())
-	}
-
 	// Instance-admin scope, not Unscoped, for the same reason ListAccounts
 	// needs it: the sole-ownership guard below reads household_members, which
 	// is policy-protected and returns nothing without a scope. Unscoped, the
-	// guard counted zero for everybody and cheerfully deleted the only owner
-	// of a household, cascading their membership away and leaving the
-	// household with no member at all. users carries no policy of its own, so
-	// widening the scope admits membership reads and nothing else.
+	// guard would count zero for everybody and delete the only owner of a
+	// household, cascading their membership away and leaving the household
+	// with no member at all. users carries no policy of its own, so widening
+	// the scope admits membership reads and nothing else.
 	//
 	// The household scope on top of it is for the withdrawals, which write
 	// household tables.
-	return a.db.Tx(ctx, store.Scope{UserID: actor, InstanceAdmin: true, HouseholdIDs: scoped}, func(tx pgx.Tx) error {
+	return a.db.Tx(ctx, store.Scope{UserID: actor, InstanceAdmin: true, HouseholdIDs: households}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Deleting the last administrator is the same invariant as demoting

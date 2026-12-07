@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api } from "./api";
+import { ApiError, api, messageOf } from "./api";
 import {
   Alert,
   AuthShell,
@@ -43,7 +43,7 @@ export function SecondFactor({ onVerified }: { onVerified: () => void }) {
       await api.verifySecondFactor(code.trim());
       onVerified();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong.");
+      setError(messageOf(err, "Something went wrong."));
     } finally {
       setBusy(false);
     }
@@ -57,7 +57,7 @@ export function SecondFactor({ onVerified }: { onVerified: () => void }) {
       const res = await api.sendSecondFactorEmail();
       setSent(res.message);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not send it.");
+      setError(messageOf(err, "Could not send it."));
     } finally {
       setBusy(false);
     }

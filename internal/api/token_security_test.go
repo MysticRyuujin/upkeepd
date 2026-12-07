@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/MysticRyuujin/upkeepd/internal/config"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -105,7 +106,7 @@ func TestAPITokenCompletionRecordsOwnerAndSource(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("complete = %d %v", resp.StatusCode, body)
 	}
-	if err := c.db.InHousehold(context.Background(), []string{hh}, func(tx pgx.Tx) error {
+	if err := c.db.InHousehold(context.Background(), uuid.MustParse(hh), func(tx pgx.Tx) error {
 		var actor, source string
 		if err := tx.QueryRow(context.Background(), "SELECT actor_user_id::text, source::text FROM completions WHERE occurrence_id = $1", occID).Scan(&actor, &source); err != nil {
 			return err
@@ -136,12 +137,9 @@ func TestBearerHeaderDoesNotBypassPublicRouteCSRF(t *testing.T) {
 // TestSensitiveRoutesNeedAnAdminScopedToken names every route a read or write
 // token must not reach.
 //
-// The requirement used to be inferred inside the session middleware by matching
-// eight substrings against the raw URL path, so a new sensitive route whose
-// path contained none of them silently took a write token, and the list had
-// already drifted. It is declared at the route now, and this is the list that
-// says so: a route that loses its declaration fails here rather than quietly
-// widening.
+// The requirement is declared at the route, not inferred from the URL path,
+// and this is the list that says so: a route that loses its declaration fails
+// here rather than quietly widening.
 func TestSensitiveRoutesNeedAnAdminScopedToken(t *testing.T) {
 	c := newTestServer(t)
 	userID := c.register()

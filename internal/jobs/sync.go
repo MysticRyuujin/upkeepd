@@ -105,7 +105,7 @@ func (s *Sync) handleSyncAll(ctx context.Context, _ Job) error {
 
 	for _, hh := range households {
 		var accounts []dbgen.CalendarAccount
-		if err := s.db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+		if err := s.db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 			var err error
 			q := dbgen.New(tx)
 			all, err := q.ListCalendarAccounts(ctx, hh.ID)
@@ -138,7 +138,7 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 	}
 
 	var account dbgen.CalendarAccount
-	if err := s.db.InHousehold(ctx, []string{payload.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := s.db.InHousehold(ctx, payload.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: payload.HouseholdID, ID: payload.AccountID,
@@ -269,7 +269,7 @@ func (s *Sync) handleCleanupAccount(ctx context.Context, job Job) error {
 	}
 
 	var account dbgen.CalendarAccount
-	err := s.db.InHousehold(ctx, []string{payload.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(ctx, payload.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: payload.HouseholdID, ID: payload.AccountID,

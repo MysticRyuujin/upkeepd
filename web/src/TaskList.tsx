@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type Asset,
   type TaskCategory,
   type Meter,
@@ -66,7 +66,7 @@ export function TaskList({
       setMeters(m);
       setError("");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load tasks.");
+      setError(messageOf(err, "Could not load tasks."));
     }
   }, [householdID]);
 
@@ -303,9 +303,7 @@ function NewTask({
       });
       onCreated();
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not create the task.",
-      );
+      setError(messageOf(err, "Could not create the task."));
     } finally {
       setBusy(false);
     }

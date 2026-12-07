@@ -91,7 +91,7 @@ func (s *Tasks) Create(ctx context.Context, in NewTaskInput) (dbgen.Task, error)
 	}
 
 	var task dbgen.Task
-	err = s.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = s.db.InHousehold(ctx, in.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := validateMeterOwnership(ctx, q, in.HouseholdID, in.AssetID, in.Schedule.MeterConditions); err != nil {
 			return err
@@ -149,7 +149,7 @@ func (s *Tasks) Reschedule(ctx context.Context, householdID, taskID uuid.UUID, i
 		return err
 	}
 
-	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
@@ -634,7 +634,7 @@ func PreviewSchedule(in ScheduleInput, count int, from time.Time) ([]time.Time, 
 func (s *Tasks) Delete(
 	ctx context.Context, householdID, taskID uuid.UUID, enqueue EnqueueInTx,
 ) error {
-	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// The task row before its occurrences, as every other writer of both
@@ -703,7 +703,7 @@ func (s *Tasks) Delete(
 // task is created before its completions are known, so its first occurrence is
 // placed as though it had never been done.
 func (s *Tasks) Reproject(ctx context.Context, householdID, taskID uuid.UUID) error {
-	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
@@ -772,7 +772,7 @@ const projectionRefreshBatch = 50
 // not roll back the rest of the batch, and the tick must still go on to
 // promote what is due.
 func (s *Tasks) ExtendProjections(ctx context.Context, log *slog.Logger, householdID uuid.UUID) error {
-	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return s.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		ids, err := q.TasksNeedingProjection(ctx, dbgen.TasksNeedingProjectionParams{

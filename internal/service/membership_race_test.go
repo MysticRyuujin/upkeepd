@@ -31,7 +31,7 @@ func behind(t *testing.T, f *fixture, hold func(pgx.Tx) error, op func() error) 
 	ctx := context.Background()
 
 	done := make(chan error, 1)
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		if err := hold(tx); err != nil {
 			return err
 		}
@@ -75,7 +75,7 @@ func removal(f *fixture, member uuid.UUID) func(pgx.Tx) error {
 func countRows(t *testing.T, f *fixture, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := f.db.InHousehold(context.Background(), []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(context.Background(), f.household, func(tx pgx.Tx) error {
 		return tx.QueryRow(context.Background(), query, args...).Scan(&n)
 	}); err != nil {
 		t.Fatalf("count: %v", err)
@@ -140,7 +140,7 @@ func TestCalDAVConnectAcrossARemovalIsRefused(t *testing.T) {
 		t.Fatalf("Connect again: %v", err)
 	}
 	var stored dbgen.CalendarAccount
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		accounts, err := dbgen.New(tx).ListCalendarAccounts(ctx, f.household)
 		if err == nil && len(accounts) == 1 {
 			stored = accounts[0]
@@ -172,8 +172,8 @@ func TestCalDAVConnectAcrossARemovalIsRefused(t *testing.T) {
 }
 
 // A reconnect lands on the existing row and seals the tokens a second time.
-// That second write used to be an upsert in a transaction of its own, and it
-// restored a row that the member's removal had revoked after the first.
+// That second write must not restore a row that the member's removal revoked
+// after the first.
 func TestGoogleReconnectAcrossARemovalStaysRevoked(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -203,7 +203,7 @@ func TestGoogleReconnectAcrossARemovalStaysRevoked(t *testing.T) {
 		if err != nil {
 			return dbgen.CalendarAccount{}, err
 		}
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			return dbgen.New(tx).CreateOAuthState(ctx, dbgen.CreateOAuthStateParams{
 				StateHash: hash, HouseholdID: f.household, UserID: member,
 				Provider: dbgen.CalendarProviderGoogle, CodeVerifier: "verifier",
@@ -247,7 +247,7 @@ func TestGoogleReconnectAcrossARemovalStaysRevoked(t *testing.T) {
 		t.Fatal("the account is live after its member was removed")
 	}
 
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).ResealCalendarAccount(ctx, dbgen.ResealCalendarAccountParams{
 			HouseholdID: f.household, ID: first.ID, RefreshToken: again.RefreshToken,
 		})
@@ -280,7 +280,7 @@ func TestLinkCompletionAcrossAWithdrawalIsRefused(t *testing.T) {
 	}
 	occ := f.occurrences(t, task.ID)[0]
 	var secret string
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		var err error
 		secret, err = links.IssueFor(ctx, dbgen.New(tx), f.household, 0,
 			occ.ID, occ.ScheduleRevisionID, map[uuid.UUID]string{})
@@ -362,7 +362,7 @@ func TestCleanupStopsBetweenBatchesWhenTheAccountIsReconnected(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		for i := range cleanupBatch + 5 {
 			if _, err := q.UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
@@ -383,7 +383,7 @@ func TestCleanupStopsBetweenBatchesWhenTheAccountIsReconnected(t *testing.T) {
 	var once sync.Once
 	server.onDelete = func() {
 		once.Do(func() {
-			if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+			if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `UPDATE calendar_accounts SET revoked_at = NULL WHERE id = $1`, stale.ID)
 				return err
 			}); err != nil {
@@ -458,7 +458,7 @@ func TestDeletingAnAccountTakesWhatItHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create second household: %v", err)
 	}
-	if err := f.db.InHousehold(ctx, []string{other.ID.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, other.ID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).AddMember(ctx, dbgen.AddMemberParams{
 			HouseholdID: other.ID, UserID: member, Role: dbgen.MemberRoleMember,
 		})
@@ -496,7 +496,7 @@ func TestDeletingAnAccountTakesWhatItHeld(t *testing.T) {
 	if err != nil {
 		t.Fatalf("seal: %v", err)
 	}
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).ResealCalendarAccount(ctx, dbgen.ResealCalendarAccountParams{
 			HouseholdID: f.household, ID: account.ID, RefreshToken: refresh,
 		})
@@ -523,7 +523,7 @@ func TestDeletingAnAccountTakesWhatItHeld(t *testing.T) {
 
 	var stored dbgen.CalendarAccount
 	for _, householdID := range []uuid.UUID{f.household, other.ID} {
-		if err := f.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			left, err := q.ListFeeds(ctx, householdID)
 			if err != nil {

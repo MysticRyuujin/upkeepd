@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type InvitePreview } from "./api";
+import { ApiError, api, messageOf, type InvitePreview } from "./api";
 import {
   Alert,
   AuthShell,
@@ -140,11 +140,7 @@ function ResetPassword({
             await api.resetPassword(token, password);
             setDone(true);
           } catch (err) {
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : "Could not reset the password.",
-            );
+            setError(messageOf(err, "Could not reset the password."));
           } finally {
             setBusy(false);
           }
@@ -193,11 +189,7 @@ function VerifyEmail({ token, onDone }: { token: string; onDone: () => void }) {
       await api.verifyEmail(token);
       setState("done");
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not confirm that address.",
-      );
+      setError(messageOf(err, "Could not confirm that address."));
       setState("failed");
     }
   }, [token]);
@@ -262,11 +254,7 @@ function AcceptInvite({
     try {
       setPreview(await api.previewInvite(token));
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "That invitation could not be read.",
-      );
+      setError(messageOf(err, "That invitation could not be read."));
     }
   }, [token]);
 
@@ -378,11 +366,7 @@ function AcceptInvite({
               setWrongAccount(true);
               return;
             }
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : "Could not accept the invitation.",
-            );
+            setError(messageOf(err, "Could not accept the invitation."));
           } finally {
             setBusy(false);
           }

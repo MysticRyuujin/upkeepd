@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { ApiError, api } from "./api";
+import { api, messageOf } from "./api";
 import { Alert, AuthShell, Button, Field, inputClass } from "./ui";
 
 /** The forced password change after a generated one.
@@ -27,11 +27,7 @@ export function ChangePassword({ onChanged }: { onChanged: () => void }) {
       await api.changePassword(current, next);
       onChanged();
     } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not change the password.",
-      );
+      setError(messageOf(err, "Could not change the password."));
       setBusy(false);
     }
   }

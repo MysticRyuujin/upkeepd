@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type Capabilities,
   type Invite,
   type Membership,
@@ -361,11 +361,7 @@ function Invites({
               setEmail("");
               await load();
             } catch (err) {
-              setError(
-                err instanceof ApiError
-                  ? err.message
-                  : "Could not send the invitation.",
-              );
+              setError(messageOf(err, "Could not send the invitation."));
             } finally {
               setBusy(false);
             }
@@ -430,11 +426,7 @@ function Invites({
                     await api.revokeInvite(householdID, invite.id);
                     await load();
                   } catch (err) {
-                    setError(
-                      err instanceof ApiError
-                        ? err.message
-                        : "Could not withdraw it.",
-                    );
+                    setError(messageOf(err, "Could not withdraw it."));
                   }
                 }}
               >
@@ -470,11 +462,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
       setLoadError("");
     } catch (err) {
       setStatus(null);
-      setLoadError(
-        err instanceof ApiError
-          ? err.message
-          : "Could not load the two-factor status.",
-      );
+      setLoadError(messageOf(err, "Could not load the two-factor status."));
     }
   }, []);
 
@@ -489,9 +477,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
       setShowSecret(false);
       setEnrolment(await api.beginTotp());
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not start enrolment.",
-      );
+      setError(messageOf(err, "Could not start enrolment."));
     } finally {
       setBusy(false);
     }
@@ -534,11 +520,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
               setEnrolment(null);
               setCode("");
             } catch (err) {
-              setError(
-                err instanceof ApiError
-                  ? err.message
-                  : "That code was not accepted.",
-              );
+              setError(messageOf(err, "That code was not accepted."));
             } finally {
               setBusy(false);
             }
@@ -637,11 +619,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
                     try {
                       setStatus(await api.setEmailBackup(next));
                     } catch (err) {
-                      setError(
-                        err instanceof ApiError
-                          ? err.message
-                          : "Could not change it.",
-                      );
+                      setError(messageOf(err, "Could not change it."));
                     } finally {
                       setBusy(false);
                     }
@@ -680,11 +658,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
                   const res = await api.regenerateRecoveryCodes();
                   setCodes(res.recovery_codes);
                 } catch (err) {
-                  setError(
-                    err instanceof ApiError
-                      ? err.message
-                      : "Could not generate them.",
-                  );
+                  setError(messageOf(err, "Could not generate them."));
                 } finally {
                   setBusy(false);
                 }
@@ -710,11 +684,7 @@ function TwoFactor({ mailConfigured }: { mailConfigured: boolean }) {
                   await api.disableTotp();
                   await load();
                 } catch (err) {
-                  setError(
-                    err instanceof ApiError
-                      ? err.message
-                      : "Could not turn it off.",
-                  );
+                  setError(messageOf(err, "Could not turn it off."));
                 }
               }}
             >

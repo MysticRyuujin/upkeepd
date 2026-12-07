@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { ApiError, api, type Passkey } from "./api";
+import { ApiError, api, messageOf, type Passkey } from "./api";
 import {
   Alert,
   Button,
@@ -33,7 +33,7 @@ export function Passkeys({ available }: { available: boolean }) {
     try {
       setKeys(await api.passkeys());
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not load them.");
+      setError(messageOf(err, "Could not load them."));
     }
   }, []);
 
@@ -131,11 +131,7 @@ export function Passkeys({ available }: { available: boolean }) {
                         await api.renamePasskey(key.id, next);
                         await load();
                       } catch (err) {
-                        setError(
-                          err instanceof ApiError
-                            ? err.message
-                            : "Could not rename it.",
-                        );
+                        setError(messageOf(err, "Could not rename it."));
                       }
                     }}
                   >
@@ -162,11 +158,7 @@ export function Passkeys({ available }: { available: boolean }) {
                         setNotice(`${key.name} was removed.`);
                         await load();
                       } catch (err) {
-                        setError(
-                          err instanceof ApiError
-                            ? err.message
-                            : "Could not remove it.",
-                        );
+                        setError(messageOf(err, "Could not remove it."));
                       }
                     }}
                   >

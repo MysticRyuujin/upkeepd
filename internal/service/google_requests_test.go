@@ -136,7 +136,7 @@ func TestTombstonedItemsAreDeletedThroughTheirOwnAPI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SetSurfaces: %v", err)
 	}
-	if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`UPDATE external_events SET tombstoned_at = now()
 			 WHERE account_id = $1 AND external_id = 'task-1'`, account.ID)
@@ -241,7 +241,7 @@ func TestGoogleConnectRechecksTheRoleAtTheCallback(t *testing.T) {
 	}
 	setRole := func(role dbgen.MemberRole) {
 		t.Helper()
-		if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+		if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 			_, err := dbgen.New(tx).AddMember(ctx, dbgen.AddMemberParams{
 				HouseholdID: hh.ID, UserID: admin.ID, Role: role,
 			})
@@ -279,7 +279,7 @@ func TestGoogleConnectRechecksTheRoleAtTheCallback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewToken: %v", err)
 		}
-		if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+		if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).CreateOAuthState(ctx, dbgen.CreateOAuthStateParams{
 				StateHash: hash, HouseholdID: hh.ID, UserID: admin.ID,
 				Provider: dbgen.CalendarProviderGoogle, CodeVerifier: "verifier",
@@ -344,7 +344,7 @@ func TestWithdrawnLinksAreRewrittenOnTheNextSync(t *testing.T) {
 	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
 		t.Fatalf("first SyncTasks: %v", err)
 	}
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return dbgen.New(tx).BumpLinkEpoch(ctx, f.household)
 	}); err != nil {
 		t.Fatalf("BumpLinkEpoch: %v", err)
@@ -430,7 +430,7 @@ func TestRevokedGoogleAccountIsEmptiedAndForgotten(t *testing.T) {
 	if err := g.ForgetRevoked(ctx, account); err != nil {
 		t.Fatalf("ForgetRevoked: %v", err)
 	}
-	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: f.household, ID: account.ID,
 		})

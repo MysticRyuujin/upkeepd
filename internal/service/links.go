@@ -188,7 +188,7 @@ func (l *Links) Resolve(ctx context.Context, secret string) (Target, error) {
 
 	// The occurrence itself is read inside the household the token named, so
 	// the rest of the request runs under normal tenant isolation.
-	err = l.db.InHousehold(ctx, []string{out.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = l.db.InHousehold(ctx, out.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// Compared with the household, not with the token's revoked_at. A feed

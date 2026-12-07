@@ -12,11 +12,11 @@ import (
 //
 // One account writes to Calendar and to Tasks, and both record their mappings
 // in external_events. The deletion pass reads them all by account and has to
-// decide which API owns each row. It used to send every one to the Calendar
-// API, so a Tasks deletion always failed; the failure left the row in place,
-// so the tombstone stayed for ever, and the mapping went on holding its
-// (account, external id) slot while being invisible to the push, which then
-// created a second task for the next occurrence to reuse it.
+// decide which API owns each row. Sent to the Calendar API, a Tasks deletion
+// always fails; the failure leaves the row in place, so the tombstone stays
+// for ever, and the mapping goes on holding its (account, external id) slot
+// while being invisible to the push, which then creates a second task for the
+// next occurrence to reuse it.
 //
 // The client base URLs are constants, so this covers the decision rather than
 // the request. The request itself is exercised only against real Google.

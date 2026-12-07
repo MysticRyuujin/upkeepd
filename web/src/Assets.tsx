@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ApiError, api, type Asset, type AssetType } from "./api";
+import { api, messageOf, type Asset, type AssetType } from "./api";
 import { AttributeInput } from "./AssetDetail";
 import { AssetTypeCatalogPicker } from "./AssetTypes";
 import {
@@ -51,9 +51,7 @@ export function Assets({
       setTypes(t);
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load assets.",
-      );
+      setError(messageOf(err, "Could not load assets."));
     }
   }, [householdID, showArchived]);
 
@@ -301,11 +299,7 @@ function NewAsset({
             });
             onCreated();
           } catch (err) {
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : "Could not create the asset.",
-            );
+            setError(messageOf(err, "Could not create the asset."));
           } finally {
             setBusy(false);
           }

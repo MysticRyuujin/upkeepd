@@ -86,7 +86,7 @@ func seedGoogleAccountAs(
 	var account dbgen.CalendarAccount
 	occurrenceID := uuid.New()
 
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		var err error
 		account, err = q.UpsertCalendarAccount(ctx, dbgen.UpsertCalendarAccountParams{
@@ -127,7 +127,7 @@ func liveMappings(t *testing.T, db *store.Pool, householdID, accountID uuid.UUID
 	ctx := context.Background()
 
 	out := map[string]bool{}
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx,
 			`SELECT external_id, tombstoned_at IS NULL FROM external_events
 			 WHERE household_id = $1 AND account_id = $2`, householdID, accountID)
@@ -264,10 +264,10 @@ func TestWatchIsSkippedWithoutTheEventsSurface(t *testing.T) {
 
 // TestCompletionKeepsOnlyTheNewestEntry is the point of keeping them at all.
 //
-// Completing used to tombstone the provider entry, so the one place the
-// household actually looks lost every record that the chore was ever done.
-// Keeping them all is the other failure: a weekly chore becomes fifty ticked
-// entries a year, which is what made deleting look right in the first place.
+// Tombstoning the provider entry on completion would cost the one place the
+// household actually looks every record that the chore was ever done. Keeping
+// them all is the other failure: a weekly chore becomes fifty ticked entries a
+// year.
 func TestCompletionKeepsOnlyTheNewestEntry(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -298,7 +298,7 @@ func TestCompletionKeepsOnlyTheNewestEntry(t *testing.T) {
 			t.Fatalf("round %d: want 1 open occurrence, got %d", i, len(open))
 		}
 		occ := open[0]
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
 				HouseholdID: f.household, AccountID: account.ID,
 				OccurrenceID: &occ.ID,
@@ -332,7 +332,7 @@ func TestCompletionKeepsOnlyTheNewestEntry(t *testing.T) {
 	// Kept means kept as a completion, not merely left alone: the sync pass
 	// finds it by completed_at and is what marks it done in the provider.
 	var pending int
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT count(*) FROM external_events
 			 WHERE household_id = $1 AND completed_at IS NOT NULL
@@ -392,7 +392,7 @@ func TestWideningToEventsGetsItsOwnCalendar(t *testing.T) {
 
 	// The calendar is stored, so the next sync does not make a second one.
 	var stored dbgen.CalendarAccount
-	if err := db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
 		var err error
 		stored, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: hh.ID, ID: account.ID,

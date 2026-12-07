@@ -36,7 +36,7 @@ const (
 // known: that lookup is what determines the scope in the first place.
 type Scope struct {
 	UserID       uuid.UUID
-	HouseholdIDs []string
+	HouseholdIDs []uuid.UUID
 	// TokenLookup admits a credential lookup by hash. Deliberately explicit:
 	// a query that forgets to set it sees nothing, so the mode cannot be
 	// entered by accident.
@@ -58,12 +58,6 @@ type Scope struct {
 // to the next user of a pooled connection. It uses bind parameters because
 // SET LOCAL takes none, which would otherwise make this an injection site.
 func (p *Pool) Tx(ctx context.Context, s Scope, fn func(pgx.Tx) error) error {
-	for _, id := range s.HouseholdIDs {
-		if _, err := uuid.Parse(id); err != nil {
-			return fmt.Errorf("store: malformed household id %q", id)
-		}
-	}
-
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -72,8 +66,14 @@ func (p *Pool) Tx(ctx context.Context, s Scope, fn func(pgx.Tx) error) error {
 
 	// true = local to this transaction.
 	if len(s.HouseholdIDs) > 0 {
+		// The isolation policies parse this list, so the format is fixed:
+		// canonical uuids joined by commas.
+		ids := make([]string, len(s.HouseholdIDs))
+		for i, id := range s.HouseholdIDs {
+			ids[i] = id.String()
+		}
 		if _, err := tx.Exec(ctx, "SELECT set_config($1, $2, true)",
-			HouseholdKey, strings.Join(s.HouseholdIDs, ",")); err != nil {
+			HouseholdKey, strings.Join(ids, ",")); err != nil {
 			return fmt.Errorf("set household scope: %w", err)
 		}
 	}
@@ -108,10 +108,15 @@ func (p *Pool) Tx(ctx context.Context, s Scope, fn func(pgx.Tx) error) error {
 	return tx.Commit(ctx)
 }
 
-// InHousehold runs fn scoped to one or more households.
-func (p *Pool) InHousehold(ctx context.Context, householdIDs []string, fn func(pgx.Tx) error) error {
+// InHousehold runs fn scoped to one household.
+func (p *Pool) InHousehold(ctx context.Context, householdID uuid.UUID, fn func(pgx.Tx) error) error {
+	return p.Tx(ctx, Scope{HouseholdIDs: []uuid.UUID{householdID}}, fn)
+}
+
+// InHouseholds runs fn scoped to several households at once.
+func (p *Pool) InHouseholds(ctx context.Context, householdIDs []uuid.UUID, fn func(pgx.Tx) error) error {
 	if len(householdIDs) == 0 {
-		return fmt.Errorf("InHousehold: no household given")
+		return fmt.Errorf("InHouseholds: no household given")
 	}
 	return p.Tx(ctx, Scope{HouseholdIDs: householdIDs}, fn)
 }
@@ -159,7 +164,7 @@ func (p *Pool) AsInstanceAdmin(ctx context.Context, userID uuid.UUID, fn func(pg
 func (p *Pool) AsUserInHousehold(
 	ctx context.Context, userID, householdID uuid.UUID, fn func(pgx.Tx) error,
 ) error {
-	return p.Tx(ctx, Scope{UserID: userID, HouseholdIDs: []string{householdID.String()}}, fn)
+	return p.Tx(ctx, Scope{UserID: userID, HouseholdIDs: []uuid.UUID{householdID}}, fn)
 }
 
 // ByToken runs fn in credential-lookup mode, for resolving a feed URL or a
@@ -188,6 +193,6 @@ func (p *Pool) AsInstanceAdminIn(
 	return p.Tx(ctx, Scope{
 		UserID:        userID,
 		InstanceAdmin: true,
-		HouseholdIDs:  []string{householdID.String()},
+		HouseholdIDs:  []uuid.UUID{householdID},
 	}, fn)
 }

@@ -68,7 +68,7 @@ func (h *Households) Create(ctx context.Context, in NewHouseholdInput) (dbgen.Ho
 	id := uuid.New()
 	var created dbgen.Household
 
-	err = h.db.InHousehold(ctx, []string{id.String()}, func(tx pgx.Tx) error {
+	err = h.db.InHousehold(ctx, id, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		var err error
@@ -186,7 +186,7 @@ type EnqueueCleanupInTx func(ctx context.Context, tx pgx.Tx, householdID, accoun
 func (h *Households) RemoveMember(
 	ctx context.Context, householdID, userID uuid.UUID, actor dbgen.MemberRole, enqueue EnqueueCleanupInTx,
 ) error {
-	return h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		return RemoveMemberTx(ctx, tx, householdID, userID, actor, enqueue)
 	})
 }
@@ -360,7 +360,7 @@ func (h *Households) Update(
 	}
 
 	var out dbgen.Household
-	err = h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).UpdateHousehold(ctx, dbgen.UpdateHouseholdParams{
 			ID:                householdID,
@@ -387,7 +387,7 @@ func (h *Households) SetMemberRole(
 	ctx context.Context, householdID, userID uuid.UUID, role, actor dbgen.MemberRole,
 ) (dbgen.HouseholdMember, error) {
 	var out dbgen.HouseholdMember
-	err := h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = SetMemberRoleTx(ctx, dbgen.New(tx), householdID, userID, role, actor)
 		return err
@@ -456,7 +456,7 @@ func SetMemberRoleTx(
 // writing a partial update.
 func (h *Households) Get(ctx context.Context, householdID uuid.UUID) (dbgen.Household, error) {
 	var out dbgen.Household
-	err := h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).GetHousehold(ctx, householdID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -501,7 +501,7 @@ func (h *Households) DeleteImpact(
 	ctx context.Context, householdID uuid.UUID,
 ) (HouseholdDeleteImpact, error) {
 	var out HouseholdDeleteImpact
-	err := h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		row, err := dbgen.New(tx).HouseholdDeleteImpact(ctx, householdID)
 		if err != nil {
 			return err
@@ -534,7 +534,7 @@ func (h *Households) Delete(
 	ctx context.Context, householdID uuid.UUID, confirmName string, enqueue EnqueueInTx,
 ) (HouseholdDeleteImpact, error) {
 	var impact HouseholdDeleteImpact
-	err := h.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := h.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		household, err := q.GetHousehold(ctx, householdID)

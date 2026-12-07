@@ -103,7 +103,7 @@ func (f *Feeds) Create(ctx context.Context, in NewFeedInput) (dbgen.IcsFeed, str
 	lookup := secret[:16]
 
 	var feed dbgen.IcsFeed
-	err = f.db.InHousehold(ctx, []string{in.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, in.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if err := requireMember(ctx, q, in.HouseholdID, in.CreatedBy, dbgen.MemberRoleMember); err != nil {
 			return err
@@ -184,7 +184,7 @@ func (f *Feeds) Render(ctx context.Context, secret string) ([]byte, error) {
 	var events []ics.Event
 	var household dbgen.Household
 
-	err = f.db.InHousehold(ctx, []string{feed.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, feed.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// The feed was live in the transaction above, which has ended. Taken
@@ -311,7 +311,7 @@ func (f *Feeds) eventFor(
 // shown once at creation and cannot be recovered.
 func (f *Feeds) List(ctx context.Context, householdID uuid.UUID) ([]dbgen.IcsFeed, error) {
 	var out []dbgen.IcsFeed
-	err := f.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).ListFeeds(ctx, householdID)
 		return err
@@ -327,7 +327,7 @@ func (f *Feeds) List(ctx context.Context, householdID uuid.UUID) ([]dbgen.IcsFee
 // household's links with it. Every other feed and calendar gets new ones on its
 // next render or sync.
 func (f *Feeds) Revoke(ctx context.Context, householdID, feedID uuid.UUID) error {
-	return f.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return f.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		actionLinks, err := q.RevokeFeed(ctx, dbgen.RevokeFeedParams{
 			HouseholdID: householdID, ID: feedID,

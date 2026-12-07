@@ -84,7 +84,7 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 	}
 	var pending []work
 
-	err = g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		now := g.clock.Now()
 
@@ -304,7 +304,7 @@ func (g *Google) pushDeletions(
 	res *SyncResult,
 ) error {
 	var pending []dbgen.ExternalEvent
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		pending, err = dbgen.New(tx).ListTombstonedEvents(ctx, dbgen.ListTombstonedEventsParams{
 			AccountID: account.ID, MaxRows: 200,
@@ -338,7 +338,7 @@ func (g *Google) pushDeletions(
 		}
 		res.Deleted++
 
-		if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).DeleteExternalEvent(ctx, dbgen.DeleteExternalEventParams{
 				HouseholdID: account.HouseholdID, ID: mapping.ID,
 			})
@@ -383,7 +383,7 @@ func (g *Google) Pull(
 	}
 
 	var cursor dbgen.SyncCursor
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		row, err := dbgen.New(tx).GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
 			AccountID: account.ID, CalendarID: calendarID,
 		})
@@ -466,7 +466,7 @@ func (g *Google) Pull(
 	// Stored only after every page has been consumed. Saving it earlier would
 	// skip whatever the remaining pages held, permanently.
 	if nextSync != "" {
-		if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			_, err := dbgen.New(tx).UpsertSyncCursor(ctx, dbgen.UpsertSyncCursorParams{
 				AccountID:   account.ID,
 				HouseholdID: account.HouseholdID,
@@ -483,7 +483,7 @@ func (g *Google) Pull(
 }
 
 func (g *Google) resetCursor(ctx context.Context, account dbgen.CalendarAccount, calendarID, reason string) error {
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return dbgen.New(tx).ResetSyncCursor(ctx, dbgen.ResetSyncCursorParams{
 			AccountID: account.ID, CalendarID: calendarID, LastError: &reason,
 		})
@@ -504,7 +504,7 @@ func (g *Google) applyRemote(
 		return nil
 	}
 
-	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		if err := stopIfRevoked(ctx, q, account); err != nil {
@@ -610,13 +610,13 @@ const integrityViolationClass = "23"
 // remoteMove reports where the user put an event, and whether that differs
 // from where Upkeepd wrote it.
 //
-// An all-day event carries a bare date. It used to be read as midnight UTC
-// and compared with the occurrence's instant, which is midnight in the
-// household's zone, so an untouched event in any zone west of Greenwich read
-// as moved to the previous evening. The push then wrote the earlier date, and
-// the next pull moved the chore back another day, every sync. A date is
-// compared as a date, in the occurrence's zone, and a move keeps the
-// occurrence's time of day.
+// An all-day event carries a bare date. Read as midnight UTC and compared
+// with the occurrence's instant, which is midnight in the household's zone,
+// an untouched event in any zone west of Greenwich would read as moved to the
+// previous evening. The push would then write the earlier date, and the next
+// pull would move the chore back another day, every sync. A date is compared
+// as a date, in the occurrence's zone, and a move keeps the occurrence's time
+// of day.
 func remoteMove(e google.Event, written dbgen.TaskOccurrence) (time.Time, bool) {
 	switch {
 	case e.Start.DateTime != "":
@@ -672,7 +672,7 @@ func (g *Google) pushCompletions(
 	res *SyncResult,
 ) error {
 	var pending []dbgen.ListCompletionsToPushRow
-	if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		pending, err = dbgen.New(tx).ListCompletionsToPush(ctx, dbgen.ListCompletionsToPushParams{
 			AccountID: account.ID, MaxRows: 200,
@@ -708,7 +708,7 @@ func (g *Google) pushCompletions(
 		}
 		res.Updated++
 
-		if err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		if err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 			return dbgen.New(tx).MarkCompletionPushed(ctx, dbgen.MarkCompletionPushedParams{
 				HouseholdID: account.HouseholdID, ID: mapping.ID,
 			})

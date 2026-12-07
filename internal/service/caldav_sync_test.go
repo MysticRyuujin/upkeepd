@@ -57,7 +57,7 @@ func caldavMappings(t *testing.T, f *fixture, accountID uuid.UUID) []dbgen.Exter
 	t.Helper()
 	ctx := context.Background()
 	var out []dbgen.ExternalEvent
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx,
 			`SELECT * FROM external_events WHERE household_id = $1 AND account_id = $2
 			 ORDER BY created_at`, f.household, accountID)
@@ -165,7 +165,7 @@ func TestCalDAVUpdatesAndDeletesOnARealServer(t *testing.T) {
 func TestCalDAVRetiredObjectsAreRemovedAndStayRemoved(t *testing.T) {
 	archive := func(t *testing.T, f *fixture, task dbgen.Task) {
 		ctx := context.Background()
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			archived, err := q.UpdateTask(ctx, dbgen.UpdateTaskParams{
 				HouseholdID: f.household, ID: task.ID, Title: task.Title,
@@ -314,7 +314,7 @@ func fakeCalDAVAccount(t *testing.T, f *fixture) (*CalDAV, *fakeCalDAV, dbgen.Ca
 func (f *fixture) setStoredETag(t *testing.T, accountID uuid.UUID, etag *string) {
 	t.Helper()
 	ctx := context.Background()
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE external_events SET etag = $2 WHERE account_id = $1`, accountID, etag)
 		return err
 	}); err != nil {
@@ -425,7 +425,7 @@ func TestCalDAVOnlyARejectedCredentialDisconnects(t *testing.T) {
 
 	disconnected := func() bool {
 		var row dbgen.CalendarAccount
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			var err error
 			row, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 				HouseholdID: f.household, ID: account.ID,
@@ -489,7 +489,7 @@ func TestCalDAVGivesUpOnAChangeOnTheLastAttempt(t *testing.T) {
 	}
 	token := func() string {
 		var cursor dbgen.SyncCursor
-		err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			var err error
 			cursor, err = dbgen.New(tx).GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
 				AccountID: account.ID, CalendarID: "/cal/chores/",

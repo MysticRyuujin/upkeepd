@@ -321,8 +321,8 @@ func TestChangePasswordClearsTheForcedFlag(t *testing.T) {
 
 // TestBootstrapWorksWithTheShippedDefaults is the case every other test here
 // skips by naming an address: an operator who sets no UPKEEPD_ADMIN_* at all.
-// The default address used to be rejected by NormalizeEmail, so the server
-// refused to start on a fresh instance.
+// The default address has to pass NormalizeEmail, or the server refuses to
+// start on a fresh instance.
 func TestBootstrapWorksWithTheShippedDefaults(t *testing.T) {
 	c := newTestServer(t)
 

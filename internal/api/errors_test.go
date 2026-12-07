@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -65,5 +66,39 @@ func TestWriteErrorPrefersTheServiceMapping(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), `"code":"bad_request"`) {
 		t.Errorf("response = %d %s, want the 400 the service chose", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWriteErrorMapsEachSentinel(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	for _, want := range errorMappings {
+		for _, sentinel := range want.sentinels {
+			t.Run(sentinel.Error(), func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				writeError(rec, httptest.NewRequest(http.MethodPost, "/api/v1/x", nil), log,
+					fmt.Errorf("do the thing: %w", sentinel))
+
+				if rec.Code != want.status {
+					t.Errorf("status = %d, want %d", rec.Code, want.status)
+				}
+				var got errorEnvelope
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode: %v", err)
+				}
+				if got.Error.Code != want.code {
+					t.Errorf("code = %q, want %q", got.Error.Code, want.code)
+				}
+				if got.Error.Field != want.field {
+					t.Errorf("field = %q, want %q", got.Error.Field, want.field)
+				}
+				if want.text == nil && got.Error.Message != want.message {
+					t.Errorf("message = %q, want %q", got.Error.Message, want.message)
+				}
+				if (want.retryAfter != nil) != (rec.Header().Get("Retry-After") != "") {
+					t.Errorf("Retry-After = %q", rec.Header().Get("Retry-After"))
+				}
+			})
+		}
 	}
 }

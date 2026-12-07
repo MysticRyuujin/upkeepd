@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ApiError, api } from "./api";
+import { api, messageOf } from "./api";
 import {
   Alert,
   AuthShell,
@@ -45,7 +45,7 @@ export function NewHousehold({
       const hh = await api.createHousehold(name, timezone);
       onCreated(hh.id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong.");
+      setError(messageOf(err, "Something went wrong."));
       setBusy(false);
     }
   }

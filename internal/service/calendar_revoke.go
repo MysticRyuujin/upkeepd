@@ -46,7 +46,7 @@ func stopIfRevoked(ctx context.Context, q *dbgen.Queries, account dbgen.Calendar
 // checkNotRevoked is stopIfRevoked for a step that writes through another
 // service and so has no transaction of its own to check in.
 func checkNotRevoked(ctx context.Context, db *store.Pool, account dbgen.CalendarAccount) error {
-	return db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	return db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		return stopIfRevoked(ctx, dbgen.New(tx), account)
 	})
 }
@@ -63,7 +63,7 @@ const cleanupBatch = 200
 // either came first and is seen, or waits until the mappings are retired and
 // then starts from a state its own sync repairs.
 func tombstoneRevoked(ctx context.Context, db *store.Pool, account dbgen.CalendarAccount) (bool, error) {
-	err := db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := q.LockRevokedCalendarAccount(ctx, dbgen.LockRevokedCalendarAccountParams{
 			HouseholdID: account.HouseholdID, ID: account.ID,
@@ -84,7 +84,7 @@ func tombstoneRevoked(ctx context.Context, db *store.Pool, account dbgen.Calenda
 // stops soon after the account it is emptying is connected again.
 func stillRevoked(ctx context.Context, db *store.Pool, account dbgen.CalendarAccount) (bool, error) {
 	var revoked bool
-	err := db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		revoked, err = accountRevoked(ctx, dbgen.New(tx), account)
 		return err
@@ -94,7 +94,7 @@ func stillRevoked(ctx context.Context, db *store.Pool, account dbgen.CalendarAcc
 
 func tombstonedEvents(ctx context.Context, db *store.Pool, account dbgen.CalendarAccount) ([]dbgen.ExternalEvent, error) {
 	var out []dbgen.ExternalEvent
-	err := db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).ListTombstonedEvents(ctx, dbgen.ListTombstonedEventsParams{
 			AccountID: account.ID, MaxRows: cleanupBatch,
@@ -153,7 +153,7 @@ func (g *Google) RemoveRemote(ctx context.Context, log *slog.Logger, account dbg
 // that lands while the cleanup runs keeps what it restored.
 func (g *Google) ForgetRevoked(ctx context.Context, account dbgen.CalendarAccount) error {
 	var deleted dbgen.CalendarAccount
-	err := g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		var err error
 		deleted, err = dbgen.New(tx).DeleteRevokedCalendarAccount(ctx, dbgen.DeleteRevokedCalendarAccountParams{
 			HouseholdID: account.HouseholdID, ID: account.ID,
@@ -212,7 +212,7 @@ func recordWrite(
 	ctx context.Context, db *store.Pool, account dbgen.CalendarAccount, mapping dbgen.UpsertExternalEventParams,
 ) error {
 	var revoked bool
-	err := db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err := db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := q.UpsertExternalEvent(ctx, mapping); err != nil {
 			return err

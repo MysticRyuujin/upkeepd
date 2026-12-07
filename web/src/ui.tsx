@@ -518,9 +518,9 @@ function HouseholdGlyph() {
 }
 
 /** AuthShell is every screen you can reach without being inside the app: sign
- *  in, a second factor, an emailed link, the first household. They used to
- *  each centre their own card on their own background, which made arriving
- *  from an email feel like a different product. */
+ *  in, a second factor, an emailed link, the first household. They share one
+ *  shell, so that arriving from an email does not feel like a different
+ *  product. */
 export function AuthShell({
   title,
   subtitle,

@@ -32,7 +32,7 @@ func googleSyncFixture(t *testing.T, scopes ...string) (*fixture, *Google, *fake
 	account, _ := seedGoogleAccount(t, f.db, f.household, f.user, scopes)
 	if hasScope(scopes, google.ScopeCalendar) {
 		target := testEventCalendar
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			return dbgen.New(tx).SetAccountTargetCalendar(ctx, dbgen.SetAccountTargetCalendarParams{
 				HouseholdID: f.household, ID: account.ID, TargetCalendarID: &target,
 			})
@@ -56,7 +56,7 @@ func (f *fixture) calendarAccount(t *testing.T, id uuid.UUID) dbgen.CalendarAcco
 	t.Helper()
 	ctx := context.Background()
 	var row dbgen.CalendarAccount
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		var err error
 		row, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: f.household, ID: id,
@@ -200,7 +200,7 @@ func TestRemoteRescheduleOntoATakenSlotDoesNotHoldTheCursor(t *testing.T) {
 	}
 
 	eventID := eventIDFor(moved.ID)
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
 			HouseholdID: f.household, AccountID: account.ID, OccurrenceID: &moved.ID,
 			ExternalID: eventID, CalendarID: testEventCalendar, PayloadHash: []byte("as last pushed"),
@@ -234,7 +234,7 @@ func TestRemoteRescheduleOntoATakenSlotDoesNotHoldTheCursor(t *testing.T) {
 
 	var cursor dbgen.SyncCursor
 	var mapping dbgen.ExternalEvent
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		var err error
 		if cursor, err = q.GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
@@ -328,7 +328,7 @@ func TestDeletingATaskRetiresItsKeptCompletion(t *testing.T) {
 	account, _ := seedGoogleAccount(t, f.db, f.household, f.user, []string{google.ScopeCalendar})
 
 	occ := f.unresolved(t, task.ID)[0]
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
 			HouseholdID: f.household, AccountID: account.ID, OccurrenceID: &occ.ID,
 			ExternalID: "kept", CalendarID: testEventCalendar,

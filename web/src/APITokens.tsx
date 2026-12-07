@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api, type APIToken } from "./api";
+import { api, messageOf, type APIToken } from "./api";
 import {
   Alert,
   Button,
@@ -29,9 +29,7 @@ export function APITokens() {
     try {
       setTokens(await api.tokens());
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load API tokens.",
-      );
+      setError(messageOf(err, "Could not load API tokens."));
     }
   }, []);
 
@@ -120,11 +118,7 @@ export function APITokens() {
             setAllowAdmin(false);
             await load();
           } catch (err) {
-            setError(
-              err instanceof ApiError
-                ? err.message
-                : "Could not create the token.",
-            );
+            setError(messageOf(err, "Could not create the token."));
           } finally {
             setBusy(false);
           }
@@ -231,11 +225,7 @@ export function APITokens() {
                     if (created?.id === token.id) setCreated(null);
                     await load();
                   } catch (err) {
-                    setError(
-                      err instanceof ApiError
-                        ? err.message
-                        : "Could not revoke the token.",
-                    );
+                    setError(messageOf(err, "Could not revoke the token."));
                   } finally {
                     setBusy(false);
                   }

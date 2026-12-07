@@ -400,20 +400,17 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// unusable the moment somebody belongs to two households. One transaction
 	// scoped to all of them: the isolation policy takes a list, so a
 	// transaction per household would be sequential round trips for nothing.
-	ids := make([]string, 0, len(memberships)+len(granted))
 	uuids := make([]uuid.UUID, 0, len(memberships)+len(granted))
 	for _, m := range memberships {
-		ids = append(ids, m.HouseholdID.String())
 		uuids = append(uuids, m.HouseholdID)
 	}
 	for id := range granted {
-		ids = append(ids, id.String())
 		uuids = append(uuids, id)
 	}
 
 	byID := make(map[uuid.UUID]dbgen.Household, len(memberships))
-	if len(ids) > 0 {
-		if err := s.db.InHousehold(r.Context(), ids, func(tx pgx.Tx) error {
+	if len(uuids) > 0 {
+		if err := s.db.InHouseholds(r.Context(), uuids, func(tx pgx.Tx) error {
 			rows, err := dbgen.New(tx).ListHouseholdsByID(r.Context(), uuids)
 			if err != nil {
 				return err

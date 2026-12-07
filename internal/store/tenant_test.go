@@ -32,7 +32,7 @@ func TestInstanceAdminScopeGrantsOnlyRegistry(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed user: %v", err)
 	}
-	if err := pool.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := pool.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO households (id, name, timezone) VALUES ($1, 'Scope test', 'UTC')`,
 			householdID); err != nil {
@@ -136,7 +136,7 @@ func TestAHouseholdCannotForgeAnAdminAuditEntry(t *testing.T) {
 	ctx := context.Background()
 
 	householdID := uuid.New()
-	if err := pool.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := pool.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`INSERT INTO households (id, name, timezone) VALUES ($1, 'Forge test', 'UTC')`,
 			householdID)
@@ -146,7 +146,7 @@ func TestAHouseholdCannotForgeAnAdminAuditEntry(t *testing.T) {
 	}
 
 	// An ordinary entry from inside the household is fine.
-	if err := pool.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := pool.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`INSERT INTO audit_log (household_id, action, subject) VALUES ($1, 'task.completed', 'task')`,
 			householdID)
@@ -156,7 +156,7 @@ func TestAHouseholdCannotForgeAnAdminAuditEntry(t *testing.T) {
 	}
 
 	// Claiming to be administration is not.
-	err := pool.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := pool.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`INSERT INTO audit_log (household_id, action, subject, by_instance_admin)
 			 VALUES ($1, 'admin.household.open', 'household', true)`,
@@ -170,7 +170,7 @@ func TestAHouseholdCannotForgeAnAdminAuditEntry(t *testing.T) {
 	// Administration acting in the household may, which is how the real
 	// entries are written.
 	if err := pool.Tx(ctx, Scope{
-		InstanceAdmin: true, HouseholdIDs: []string{householdID.String()},
+		InstanceAdmin: true, HouseholdIDs: []uuid.UUID{householdID},
 	}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`INSERT INTO audit_log (household_id, action, subject, by_instance_admin)

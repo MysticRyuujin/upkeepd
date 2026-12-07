@@ -35,7 +35,7 @@ func (s *Server) scoped(
 	var body any
 	status := http.StatusOK
 
-	err = s.db.InHousehold(r.Context(), []string{householdID.String()}, func(tx pgx.Tx) error {
+	err = s.db.InHousehold(r.Context(), householdID, func(tx pgx.Tx) error {
 		var err error
 		body, status, err = fn(dbgen.New(tx), householdID, sess)
 		return err
@@ -527,7 +527,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) householdZone(r *http.Request, householdID uuid.UUID) (string, error) {
 	var zone string
-	err := s.db.InHousehold(r.Context(), []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(r.Context(), householdID, func(tx pgx.Tx) error {
 		hh, err := dbgen.New(tx).GetHousehold(r.Context(), householdID)
 		if err != nil {
 			return err
@@ -967,7 +967,7 @@ const DefaultSnoozeDays = 1
 // instance default.
 func (s *Server) snoozeDefaultFor(r *http.Request, householdID, occID uuid.UUID) (int, error) {
 	days := DefaultSnoozeDays
-	err := s.db.InHousehold(r.Context(), []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := s.db.InHousehold(r.Context(), householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		occ, err := q.GetOccurrence(r.Context(), dbgen.GetOccurrenceParams{

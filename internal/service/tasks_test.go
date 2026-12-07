@@ -50,7 +50,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) addMember(t *testing.T, role dbgen.MemberRole) uuid.UUID {
 	t.Helper()
 	user := makeUser(t, f.db, uuid.NewString()+"@example.com")
-	err := f.db.InHousehold(context.Background(), []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(context.Background(), f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).AddMember(context.Background(), dbgen.AddMemberParams{
 			HouseholdID: f.household, UserID: user.ID, Role: role,
 		})
@@ -65,7 +65,7 @@ func (f *fixture) addMember(t *testing.T, role dbgen.MemberRole) uuid.UUID {
 func (f *fixture) occurrences(t *testing.T, taskID uuid.UUID) []dbgen.TaskOccurrence {
 	t.Helper()
 	var out []dbgen.TaskOccurrence
-	err := f.db.InHousehold(context.Background(), []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(context.Background(), f.household, func(tx pgx.Tx) error {
 		var err error
 		out, err = dbgen.New(tx).ListOccurrencesForTask(context.Background(),
 			dbgen.ListOccurrencesForTaskParams{
@@ -236,7 +236,7 @@ func TestCompletionIsIdempotent(t *testing.T) {
 	}
 
 	var completions int
-	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		rows, err := dbgen.New(tx).ListOccurrencesForTask(ctx, dbgen.ListOccurrencesForTaskParams{
 			HouseholdID: f.household, TaskID: task.ID, MaxRows: 100,
 		})
@@ -352,7 +352,7 @@ func TestSkipDoesNotAnchorTheSchedule(t *testing.T) {
 	}
 
 	// The skip must not appear as a completion, or "last done" becomes a lie.
-	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).LatestCompletion(ctx, dbgen.LatestCompletionParams{
 			HouseholdID: f.household, TaskID: task.ID,
 		})
@@ -401,7 +401,7 @@ func TestMeterScheduleWaitsForUsageHistory(t *testing.T) {
 	ctx := context.Background()
 
 	var assetID, meterID uuid.UUID
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		types, err := q.ListAssetTypes(ctx, f.household)
 		if err != nil {
@@ -457,7 +457,7 @@ func TestMeterScheduleMustUseItsAssetsMeter(t *testing.T) {
 	ctx := context.Background()
 
 	var otherAssetID, meterID uuid.UUID
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		types, err := q.ListAssetTypes(ctx, f.household)
 		if err != nil {
@@ -526,7 +526,7 @@ func TestCompletionLinkIsStableAcrossRenders(t *testing.T) {
 
 	issue := func() string {
 		var secret string
-		err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			var err error
 			secret, err = links.IssueFor(ctx, dbgen.New(tx), f.household, 0,
 				occ.ID, occ.ScheduleRevisionID, map[uuid.UUID]string{})
@@ -544,7 +544,7 @@ func TestCompletionLinkIsStableAcrossRenders(t *testing.T) {
 	}
 
 	var rows int64
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT count(*) FROM completion_tokens WHERE occurrence_id = $1`, occ.ID).Scan(&rows)
 	}); err != nil {
@@ -827,7 +827,7 @@ func TestFreshlyProjectedTaskIsNotToppedUpAgain(t *testing.T) {
 	}
 
 	var ids []uuid.UUID
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		var err error
 		ids, err = dbgen.New(tx).TasksNeedingProjection(ctx, dbgen.TasksNeedingProjectionParams{
 			HouseholdID: f.household,
@@ -848,11 +848,11 @@ func TestFreshlyProjectedTaskIsNotToppedUpAgain(t *testing.T) {
 // TestSkipAfterACompletionStillAdvancesTheSchedule covers the case the skip
 // test above does not.
 //
-// History reads the latest completion and the latest skip. When it read the
+// History reads the latest completion and the latest skip. If it read the
 // skip only where no completion existed, a task that had been done once and
-// was then skipped fell back to the old completion date and re-proposed the
-// very occurrence that had just been dismissed. Skipping it again did nothing,
-// for ever.
+// was then skipped would fall back to the old completion date and re-propose
+// the very occurrence that had just been dismissed. Skipping it again would do
+// nothing, for ever.
 func TestSkipAfterACompletionStillAdvancesTheSchedule(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -919,7 +919,7 @@ func TestCompletingATaskWithAStoredTimePartRule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx,
 			`UPDATE schedule_revisions SET rrule = 'FREQ=DAILY;BYHOUR=7' WHERE task_id = $1`, task.ID)
 		return err
@@ -1092,7 +1092,7 @@ func TestSnoozedOccurrenceDoesNotBlockRescheduleArchiveOrDelete(t *testing.T) {
 		f := newFixture(t)
 		ctx := context.Background()
 		task, snoozed := snoozedTask(t, f)
-		err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			q := dbgen.New(tx)
 			archived, err := q.UpdateTask(ctx, dbgen.UpdateTaskParams{
 				HouseholdID: f.household, ID: task.ID, Title: task.Title,

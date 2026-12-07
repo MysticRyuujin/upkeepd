@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type Asset,
   type Attachment,
   type TaskCategory,
@@ -76,9 +76,7 @@ export function TaskDetail({
       setAttachments(files.filter((f) => f.task_id === taskID));
       setError("");
     } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : "Could not load that task.",
-      );
+      setError(messageOf(err, "Could not load that task."));
     }
   }, [householdID, taskID]);
 
@@ -184,9 +182,7 @@ export function TaskDetail({
                   await api.deleteTask(householdID, task.id);
                   onBack();
                 } catch (err) {
-                  setError(
-                    err instanceof ApiError ? err.message : "Delete failed.",
-                  );
+                  setError(messageOf(err, "Delete failed."));
                 }
               }}
             />
@@ -392,7 +388,7 @@ function EditTask({
       }
       onSaved("Saved.");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not save.");
+      setError(messageOf(err, "Could not save."));
     } finally {
       setBusy(false);
     }

@@ -419,20 +419,20 @@ func listDead(t *testing.T, q *Queue) []Job {
 	return rows
 }
 
-// TestHouseholdScopedJobsAreClaimable pins a bug that was silent and severe.
+// TestHouseholdScopedJobsAreClaimable pins that the queue is not under
+// household row-level security.
 //
-// The queue was originally under household row-level security. A worker claims
-// jobs without a household scope, because it cannot know which tenant a job
-// belongs to until it reads one, so every job carrying a household_id was
-// invisible and would have sat pending forever. Nothing surfaced it because
-// the first jobs written were instance-wide, with a null household; the first
-// tenant-scoped job, a reminder, would simply never have run.
+// A worker claims jobs without a household scope, because it cannot know which
+// tenant a job belongs to until it reads one. Under that policy every job
+// carrying a household_id would be invisible and sit pending forever, and
+// nothing would surface it: instance-wide jobs, with a null household, would
+// still run.
 func TestHouseholdScopedJobsAreClaimable(t *testing.T) {
 	q, db := newQueue(t)
 	ctx := context.Background()
 
 	householdID := uuid.New()
-	if err := db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	if err := db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		_, err := dbgen.New(tx).CreateHousehold(ctx, dbgen.CreateHouseholdParams{
 			ID: householdID, Name: "Scoped", Timezone: "UTC",
 			Locale: "en-US", UnitSystem: "metric",

@@ -689,6 +689,12 @@ export class ApiError extends Error {
   }
 }
 
+/** messageOf gives the server's message for an API error, and the fallback
+ *  for anything else, such as a network failure. */
+export function messageOf(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
 const base = new URL(
   /* @vite-ignore */ "../api/v1",
   import.meta.url,

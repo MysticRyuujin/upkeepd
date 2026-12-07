@@ -195,8 +195,8 @@ func TestInstanceSecretWrittenPrivate(t *testing.T) {
 
 // TestDefaultAdminEmailIsUsable guards the path nothing else covers: a fresh
 // instance with no UPKEEPD_ADMIN_EMAIL set. The address goes through
-// service.NormalizeEmail at startup, and "admin@localhost" failed it, so the
-// server refused to start at all.
+// service.NormalizeEmail at startup, and an address that fails it stops the
+// server from starting at all.
 func TestDefaultAdminEmailIsUsable(t *testing.T) {
 	local, domain, ok := strings.Cut(DefaultAdminEmail, "@")
 	if !ok || local == "" || domain == "" || !strings.Contains(domain, ".") {

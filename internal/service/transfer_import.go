@@ -77,7 +77,7 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 		meterIDs    = map[string]uuid.UUID{}
 	)
 
-	err = t.db.InHousehold(ctx, []string{result.HouseholdID.String()}, func(tx pgx.Tx) error {
+	err = t.db.InHousehold(ctx, result.HouseholdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		if _, err := q.CreateHousehold(ctx, dbgen.CreateHouseholdParams{
@@ -499,7 +499,7 @@ func (t *Transfer) importCompletions(
 	}
 
 	var recorded int
-	err := t.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	err := t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
@@ -558,7 +558,7 @@ func (t *Transfer) importCompletions(
 func (t *Transfer) restoreTaskState(
 	ctx context.Context, householdID, taskID uuid.UUID, days *int32, archived bool,
 ) error {
-	return t.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
+	return t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		current, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
 		if err != nil {

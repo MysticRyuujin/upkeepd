@@ -62,7 +62,7 @@ func TestLinkIssuedAtAnOldEpochDoesNotAct(t *testing.T) {
 	issue := func(epoch int32) string {
 		t.Helper()
 		var secret string
-		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 			var err error
 			secret, err = links.IssueFor(ctx, dbgen.New(tx), f.household, epoch,
 				occ.ID, occ.ScheduleRevisionID, map[uuid.UUID]string{})
@@ -78,7 +78,7 @@ func TestLinkIssuedAtAnOldEpochDoesNotAct(t *testing.T) {
 		t.Fatalf("resolve before the links were withdrawn: %v", err)
 	}
 
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return dbgen.New(tx).BumpLinkEpoch(ctx, f.household)
 	}); err != nil {
 		t.Fatalf("BumpLinkEpoch: %v", err)
@@ -143,7 +143,7 @@ func TestRenderStopsWhenTheFeedIsRevokedUnderIt(t *testing.T) {
 	// The revoke holds the feed row while the render starts. The render has
 	// already passed its first check when it waits for that lock.
 	rendered := make(chan error, 1)
-	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err = f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		if _, err := q.RevokeFeed(ctx, dbgen.RevokeFeedParams{HouseholdID: f.household, ID: feed.ID}); err != nil {
 			return err
@@ -187,7 +187,7 @@ func TestRenderStopsWhenTheFeedIsRevokedUnderIt(t *testing.T) {
 		t.Fatalf("render across a revoke = %v, want ErrFeedUnknown", err)
 	}
 	var tokens int
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT count(*) FROM completion_tokens WHERE household_id = $1 AND link_epoch = 1`,
 			f.household).Scan(&tokens)

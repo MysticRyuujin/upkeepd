@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
   api,
+  messageOf,
   type CalendarAccount,
   type CalendarSurface,
   type CalendarFeed,
@@ -511,10 +511,6 @@ function FeedsCard({
       )}
     </Card>
   );
-}
-
-function messageOf(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? err.message : fallback;
 }
 
 /** Which Google surfaces a chore is written to.

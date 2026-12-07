@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   ApiError,
   api,
+  messageOf,
   type Capabilities,
   type AssetType,
   type Membership,
@@ -160,9 +161,9 @@ export function App() {
     return watchSystemTheme(() => applyTheme(theme));
   }, [theme]);
 
-  // Opening a screen halfway down the page is disorienting, and the old shell
-  // did exactly that: leaving the task list scrolled and tapping Assets landed
-  // in the middle of the assets.
+  // Opening a screen halfway down the page is disorienting: without this,
+  // leaving the task list scrolled and tapping Assets lands in the middle of
+  // the assets.
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [route]);
@@ -195,8 +196,7 @@ export function App() {
       // A server that could not answer says nothing about the session. The
       // first load has no screen to stay on, and the second-factor prompt has
       // already done its work when this runs from it.
-      const message =
-        err instanceof ApiError ? err.message : "Could not reach the server.";
+      const message = messageOf(err, "Could not reach the server.");
       setAuth((current) =>
         current.state === "loading" || current.state === "second-factor"
           ? { state: "error", message }
@@ -380,11 +380,11 @@ export function App() {
   /* Which household the screen is about, offered only on the screens that are
      actually about one.
    *
-   * This used to be a blocklist ("everything except Agenda and Calendar"),
-   * which quietly swept in Settings, Admin and the detail screens. Settings is
-   * mostly your own account, Admin is the whole server, and a detail screen
-   * carries the household of the thing you opened, so on all three the control
-   * governed nothing while looking like it governed everything. An allowlist
+   * A blocklist ("everything except Agenda and Calendar") would quietly sweep
+   * in Settings, Admin and the detail screens. Settings is mostly your own
+   * account, Admin is the whole server, and a detail screen carries the
+   * household of the thing you opened, so on all three the control would
+   * govern nothing while looking like it governed everything. An allowlist
    * cannot drift that way: a new screen has to ask for it. */
   const householdScope = (
     <HouseholdScope

@@ -15,7 +15,7 @@ import (
 func (f *fixture) seedMeter(t *testing.T) (assetID, meterID uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		types, err := q.ListAssetTypes(ctx, f.household)
 		if err != nil {
@@ -45,7 +45,7 @@ func (f *fixture) seedMeter(t *testing.T) (assetID, meterID uuid.UUID) {
 func (f *fixture) addReading(t *testing.T, meterID uuid.UUID, value float64, observed time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		_, err := f.tasks.AddReading(ctx, dbgen.New(tx), f.household, ReadingInput{
 			MeterID: meterID, Value: value, ObservedAt: observed, Source: dbgen.CompletionSourceWeb,
 		})
@@ -184,7 +184,7 @@ func TestReadingThatMovesTheForecastLeavesOneLiveOccurrence(t *testing.T) {
 		t.Errorf("old occurrence state = %s, want superseded", old.State)
 	}
 	var tombstones int
-	err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
 			`SELECT count(*) FROM occurrence_tombstones WHERE occurrence_id = $1`, old.ID,
 		).Scan(&tombstones)
@@ -240,7 +240,7 @@ func TestCompletionMeterValueIsNotABaselineForAnotherMeter(t *testing.T) {
 	ctx := context.Background()
 	assetID, odometer := f.seedMeter(t)
 	var hours uuid.UUID
-	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
 		m, err := dbgen.New(tx).CreateMeter(ctx, dbgen.CreateMeterParams{
 			HouseholdID: f.household, AssetID: assetID,
 			Name: "Engine hours", Unit: "h", Cumulative: true,
