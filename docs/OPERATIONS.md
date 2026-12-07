@@ -154,6 +154,12 @@ current state:
 The data directory needs free space for a second copy of the files and a dump
 of the current database.
 
+`restore.sh` restores only a database whose one schema is `public`, which is
+the layout Upkeepd creates. It refuses a database or an archive with another
+schema before it changes anything, because its rollback would not be exact.
+For such a database, restore `upkeepd.dump` from the archive by hand with
+`pg_restore`.
+
 Then start Upkeepd and check `/readyz` before letting anyone in. When the
 restore is good, delete the `.pre-restore-*` directory. To undo the restore,
 stop Upkeepd, set `PGPASSWORD` to the admin password, and run `rollback.sh` in

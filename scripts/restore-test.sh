@@ -195,6 +195,28 @@ PROBE=$(docker exec "$CONTAINER" psql -U postgres -d upkeepd -tAc \
 echo "rolled back, files, key and database unchanged"
 rm "$STUB_DIR/pg_restore"
 
+echo "== another schema is refused before anything changes =="
+admin_sql() {
+    docker exec "$CONTAINER" psql -U postgres -d upkeepd -v ON_ERROR_STOP=1 -qc "$1"
+}
+admin_sql "CREATE SCHEMA other; CREATE TABLE other.kept (id int);"
+if restore "$ARCHIVE" >/dev/null 2>"$WORK/schema.err"; then
+    fail "restore.sh accepted a database with another schema"
+fi
+grep -q "1 schema(s) besides public" "$WORK/schema.err" || fail "refused for another reason: $(cat "$WORK/schema.err")"
+expect_unchanged "a database with another schema"
+UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" UPKEEPD_DATA_DIR="$DATA" \
+    ./scripts/backup.sh "$WORK/other-backups" >/dev/null
+admin_sql "DROP SCHEMA other CASCADE;"
+OTHER_ARCHIVE=$(find "$WORK/other-backups" -name '*.tar.gz' | head -1)
+[ -n "$OTHER_ARCHIVE" ] || fail "backup.sh published no archive of the database with another schema"
+if restore "$OTHER_ARCHIVE" >/dev/null 2>"$WORK/schema.err"; then
+    fail "restore.sh accepted an archive with another schema"
+fi
+grep -q "archive has 1\." "$WORK/schema.err" || fail "refused for another reason: $(cat "$WORK/schema.err")"
+expect_unchanged "an archive with another schema"
+echo "refused, files, key and database unchanged"
+
 echo "== restoring =="
 restore "$ARCHIVE" >/dev/null
 
@@ -294,8 +316,7 @@ grep -q "no avatars" "$WORK/old.err" || fail "no warning about the missing avata
 echo "restored, current avatars kept, warned"
 
 echo "== rollback over an empty database leaves it empty =="
-docker exec "$CONTAINER" psql -U postgres -d upkeepd -v ON_ERROR_STOP=1 -qc \
-    "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION upkeepd;"
+admin_sql "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION upkeepd;"
 rm -f "$DATA/instance.key"
 rm -rf "$DATA"/.pre-restore-*
 restore "$ARCHIVE" >/dev/null
@@ -333,7 +354,7 @@ check_args() {
         if [ "$script" = backup.sh ]; then
             target="$WORK/args-out-$RUN" calls=2 dbnames=2
         else
-            target=$ARCHIVE calls=5 dbnames=3
+            target=$ARCHIVE calls=7 dbnames=4
         fi
         : > "$STUB_DIR/args"
         : > "$STUB_DIR/passwords"

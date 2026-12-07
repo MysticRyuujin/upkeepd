@@ -59,6 +59,20 @@ if [ -z "$SRC" ] || [ ! -f "$SRC/upkeepd.dump" ]; then
     exit 1
 fi
 
+# A rollback empties public and loads the saved dump, which is exact only when
+# public is the one schema on both sides. Refuse any other layout here, before
+# anything changes.
+db_schemas=$(psql -tAX --dbname "$ADMIN_URL" -c \
+    "SELECT count(*) FROM pg_namespace
+     WHERE nspname NOT IN ('public', 'information_schema') AND nspname NOT LIKE 'pg\_%'")
+archive_schemas=$(pg_restore --list "$SRC/upkeepd.dump" | grep -cE '^[0-9]+; [0-9]+ [0-9]+ SCHEMA ' || true)
+if [ "$db_schemas" != 0 ] || [ "$archive_schemas" != 0 ]; then
+    echo "restore.sh: the database has $db_schemas schema(s) besides public, and the" >&2
+    echo "            archive has $archive_schemas. This script restores only a database whose" >&2
+    echo "            one schema is public. See \"Restore\" in docs/OPERATIONS.md." >&2
+    exit 1
+fi
+
 # Staged on the data volume, so the swap below is a rename and a full disk
 # shows up here, before anything live has changed.
 mkdir -p "$DATA_DIR"
