@@ -120,14 +120,18 @@ if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
 fi
 BAD_DATA="$WORK/bad-key-data"
 mkdir -p "$BAD_DATA/attachments" "$BAD_DATA/avatars"
-echo key > "$BAD_DATA/instance.key"
-if UPKEEPD_DATA_DIR="$BAD_DATA" UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" \
-    ./scripts/backup.sh "$BACKUP_DIR" >/dev/null 2>&1; then
-    fail "backup.sh succeeded with an instance key that is not 32 bytes of base64"
-fi
-if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
-    fail "backup.sh left files in $BACKUP_DIR after it refused the key"
-fi
+# Upkeepd does not skip a space inside the base64, only at the ends.
+GOOD_KEY=$(head -c 32 /dev/urandom | base64)
+for bad_key in key "${GOOD_KEY:0:20} ${GOOD_KEY:20}"; do
+    printf '%s\n' "$bad_key" > "$BAD_DATA/instance.key"
+    if UPKEEPD_DATA_DIR="$BAD_DATA" UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" \
+        ./scripts/backup.sh "$BACKUP_DIR" >/dev/null 2>&1; then
+        fail "backup.sh succeeded with the instance key \"$bad_key\""
+    fi
+    if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
+        fail "backup.sh left files in $BACKUP_DIR after it refused the key"
+    fi
+done
 echo "refused, nothing published"
 
 echo "== backing up =="
@@ -431,6 +435,8 @@ check_args "postgres://postgres:p%40ss%3Aw%2Fd@127.0.0.1:${PORT}/upkeepd" "p@ss:
 check_args "postgres://postgres@127.0.0.1:${PORT}/upkeepd" unset \
     "postgres://postgres@127.0.0.1:${PORT}/upkeepd"
 check_args "postgres://h:5432/db?user=a@b" unset "postgres://h:5432/db?user=a@b"
+check_args "postgres://h:5432/db?application_name=x%20password%3Dy" unset \
+    "postgres://h:5432/db?application_name=x%20password%3Dy"
 for url in "postgres://postgres@127.0.0.1:${PORT}/upkeepd?sslmode=disable&password=query-secret" \
     "postgres://postgres@127.0.0.1:${PORT}/upkeepd?%70assword=query-secret" \
     "host=127.0.0.1 port=${PORT} dbname=upkeepd password=query-secret"; do
