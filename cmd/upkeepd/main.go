@@ -233,7 +233,7 @@ func serve() error {
 		return err
 	}
 	attachmentJobs := jobs.NewAttachments(db, queue, attachments, log)
-	profiles, err := service.NewProfiles(db, cfg.AvatarDir())
+	profiles, err := service.NewProfiles(db, clock, cfg.AvatarDir())
 	if err != nil {
 		return err
 	}

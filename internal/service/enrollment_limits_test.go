@@ -284,6 +284,61 @@ func TestVerificationIsNotSentTwiceInTwoMinutes(t *testing.T) {
 	}
 }
 
+// An address change mails a link as SendVerification does, so the same
+// interval applies. A withdrawal between two changes must not reset it.
+func TestAnEmailChangeIsNotMailedTwiceInTwoMinutes(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+
+	user := makeUser(t, db, uuid.NewString()+"@example.com")
+	e := NewEnrollment(db, mail.Static(fakeRelay(t, false)), nil, "https://upkeepd.test")
+	t.Cleanup(e.Close)
+	profiles, err := NewProfiles(db, nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("NewProfiles: %v", err)
+	}
+	change := func(to string) (dbgen.User, error) {
+		return profiles.Update(ctx, user, nil, &to, true)
+	}
+
+	first := uuid.NewString() + "@example.com"
+	pending, err := change(first)
+	if err != nil {
+		t.Fatalf("first change: %v", err)
+	}
+	if err := e.SendVerification(ctx, pending); err != nil {
+		t.Fatalf("SendVerification: %v", err)
+	}
+
+	if _, err := change(uuid.NewString() + "@example.com"); !errors.Is(err, ErrLinkJustSent) {
+		t.Errorf("a second change = %v, want ErrLinkJustSent", err)
+	}
+
+	withdrawn, err := change(user.Email)
+	if err != nil {
+		t.Fatalf("withdraw the change: %v", err)
+	}
+	if withdrawn.PendingEmail != nil {
+		t.Errorf("pending address after a withdrawal = %q, want none", *withdrawn.PendingEmail)
+	}
+	if _, err := change(uuid.NewString() + "@example.com"); !errors.Is(err, ErrLinkJustSent) {
+		t.Errorf("a change after a withdrawal = %v, want ErrLinkJustSent", err)
+	}
+
+	backdateTokens(t, db, user.ID, LinkResendInterval+time.Second)
+	later := uuid.NewString() + "@example.com"
+	pending, err = change(later)
+	if err != nil {
+		t.Fatalf("a change after the interval: %v", err)
+	}
+	if pending.PendingEmail == nil || *pending.PendingEmail != later {
+		t.Errorf("pending address = %v, want %s", pending.PendingEmail, later)
+	}
+	if _, ok := liveToken(t, db, user.ID, dbgen.TokenPurposeEmailVerify); ok {
+		t.Error("the link for the earlier address is still live")
+	}
+}
+
 // The interval limits mail that was sent. A message the relay refused reached
 // nobody, so its link must not make the next attempt wait.
 func TestALinkTheRelayRefusedDoesNotBlockARetry(t *testing.T) {

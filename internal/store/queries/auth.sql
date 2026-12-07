@@ -110,10 +110,14 @@ DELETE FROM sessions WHERE expires_at < now() - interval '30 days';
 INSERT INTO login_attempts (email_norm, ip, succeeded)
 VALUES (lower(btrim($1::text)), $2, $3);
 
+-- An attempt with no known address has a NULL ip. IS NOT DISTINCT FROM puts
+-- all of those in one group, so they are counted and not exempt.
 -- name: CountRecentFailures :one
 SELECT
     count(*) FILTER (WHERE email_norm = lower(btrim($1::text)))::bigint AS by_email,
-    count(*) FILTER (WHERE ip = $2)::bigint AS by_ip
+    count(*) FILTER (WHERE ip IS NOT DISTINCT FROM $2)::bigint AS by_ip,
+    count(*) FILTER (WHERE email_norm = lower(btrim($1::text))
+                       AND ip IS NOT DISTINCT FROM $2)::bigint AS by_email_and_ip
 FROM login_attempts
 WHERE NOT succeeded AND attempted_at > now() - $3::interval;
 

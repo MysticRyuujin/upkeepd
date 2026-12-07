@@ -2,9 +2,19 @@ package api
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
+	"github.com/go-webauthn/webauthn/protocol/webauthncose"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -313,5 +323,152 @@ func TestCapabilitiesReportPasskeys(t *testing.T) {
 	_, body = c.do(http.MethodGet, "/api/v1/auth/options", nil)
 	if body["passkeys"] != true {
 		t.Errorf("auth options = %v, want passkeys true", body)
+	}
+}
+
+// testPasskey is a software authenticator with one credential, enough to sign
+// the assertion of a passwordless sign-in.
+type testPasskey struct {
+	key          *ecdsa.PrivateKey
+	credentialID []byte
+	userID       uuid.UUID
+	signCount    uint32
+}
+
+// addPasskey plants a credential whose private key the test holds.
+func (c *client) addPasskey(userID string) *testPasskey {
+	c.t.Helper()
+	ctx := context.Background()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		c.t.Fatalf("generate key: %v", err)
+	}
+	point, err := key.PublicKey.Bytes()
+	if err != nil {
+		c.t.Fatalf("encode public key: %v", err)
+	}
+	// An uncompressed point: 0x04, then X and Y, 32 bytes each.
+	public, err := webauthncbor.Marshal(webauthncose.EC2PublicKeyData{
+		PublicKeyData: webauthncose.PublicKeyData{
+			KeyType:   int64(webauthncose.EllipticKey),
+			Algorithm: int64(webauthncose.AlgES256),
+		},
+		Curve:  int64(webauthncose.P256),
+		XCoord: point[1:33],
+		YCoord: point[33:],
+	})
+	if err != nil {
+		c.t.Fatalf("encode COSE key: %v", err)
+	}
+
+	passkey := &testPasskey{key: key, credentialID: []byte(uuid.NewString()), userID: uuid.MustParse(userID)}
+	if err := c.srv.db.Unscoped(ctx, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).AddWebAuthnCredential(ctx, dbgen.AddWebAuthnCredentialParams{
+			UserID:          passkey.userID,
+			CredentialID:    passkey.credentialID,
+			PublicKey:       public,
+			Name:            "Test passkey",
+			Transports:      []string{"internal"},
+			Aaguid:          make([]byte, 16),
+			AttestationType: "none",
+			Discoverable:    true,
+		})
+		return err
+	}); err != nil {
+		c.t.Fatalf("add passkey: %v", err)
+	}
+	return passkey
+}
+
+// assertion begins a passwordless sign-in and returns the signed response a
+// browser would post to finish it.
+func (c *client) assertion(passkey *testPasskey) map[string]any {
+	c.t.Helper()
+
+	resp, body := c.do(http.MethodPost, "/api/v1/auth/passkey/login/begin", nil)
+	if resp.StatusCode != http.StatusOK {
+		c.t.Fatalf("begin passkey login = %d %v", resp.StatusCode, body)
+	}
+	challenge := body["publicKey"].(map[string]any)["challenge"].(string)
+
+	clientData := fmt.Appendf(nil,
+		`{"type":"webauthn.get","challenge":%q,"origin":"https://upkeepd.test"}`, challenge)
+	clientHash := sha256.Sum256(clientData)
+
+	passkey.signCount++
+	rpHash := sha256.Sum256([]byte("upkeepd.test"))
+	const userPresentAndVerified = 0x05
+	authData := append(rpHash[:], userPresentAndVerified)
+	authData = binary.BigEndian.AppendUint32(authData, passkey.signCount)
+
+	digest := sha256.Sum256(append(append([]byte{}, authData...), clientHash[:]...))
+	signature, err := ecdsa.SignASN1(rand.Reader, passkey.key, digest[:])
+	if err != nil {
+		c.t.Fatalf("sign assertion: %v", err)
+	}
+
+	encode := base64.RawURLEncoding.EncodeToString
+	return map[string]any{
+		"id":    encode(passkey.credentialID),
+		"rawId": encode(passkey.credentialID),
+		"type":  "public-key",
+		"response": map[string]any{
+			"clientDataJSON":    encode(clientData),
+			"authenticatorData": encode(authData),
+			"signature":         encode(signature),
+			"userHandle":        encode(passkey.userID[:]),
+		},
+	}
+}
+
+func (c *client) sessionCount(userID string) int {
+	c.t.Helper()
+	var n int
+	if err := c.db.Unscoped(context.Background(), func(tx pgx.Tx) error {
+		return tx.QueryRow(context.Background(),
+			`SELECT count(*) FROM sessions WHERE user_id = $1`, userID).Scan(&n)
+	}); err != nil {
+		c.t.Fatalf("count sessions: %v", err)
+	}
+	return n
+}
+
+// A passkey sign-in checks its assertion in one transaction and opens the
+// session in the next. A credential reset that commits between the two must
+// leave the sign-in with no session.
+func TestPasskeyLoginAcrossACredentialResetOpensNoSession(t *testing.T) {
+	c := newTestServer(t)
+	userID := c.register()
+	passkey := c.addPasskey(userID)
+	browser := c.secondClient()
+	// The expiry of a challenge is written from this clock, and the database
+	// reads it against its own.
+	c.clock.Set(time.Now())
+
+	resp, body := browser.do(http.MethodPost, "/api/v1/auth/passkey/login/finish", browser.assertion(passkey))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("passkey login = %d %v, want 200, so this tests nothing", resp.StatusCode, body)
+	}
+
+	finish := browser.assertion(passkey)
+	sessions := c.sessionCount(userID)
+	c.whileUserLocked(userID,
+		func(q *dbgen.Queries) error {
+			ctx := context.Background()
+			id := uuid.MustParse(userID)
+			if err := q.DeleteUserWebAuthnCredentials(ctx, id); err != nil {
+				return err
+			}
+			return q.BumpCredentialEpoch(ctx, id)
+		},
+		func() {
+			resp, body = browser.do(http.MethodPost, "/api/v1/auth/passkey/login/finish", finish)
+		})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("passkey login across a reset = %d %v, want 401", resp.StatusCode, body)
+	}
+	if got := c.sessionCount(userID); got != sessions {
+		t.Errorf("sessions after the reset = %d, want %d", got, sessions)
 	}
 }

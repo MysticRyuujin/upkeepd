@@ -7,9 +7,18 @@ RETURNING *;
 -- Resolves a feed URL. Runs unscoped by necessity: the token is what
 -- determines the household, so no scope can be set before this lookup. It
 -- matches on the hash of a 256-bit secret, so it cannot be used to enumerate.
+--
+-- A feed answers as unknown while the account that made it, or the account it
+-- is scoped to, is disabled. Nothing is revoked, so the feed answers again
+-- when the account is enabled.
 -- name: GetFeedByLookup :one
 SELECT * FROM ics_feeds
-WHERE lookup = $1 AND revoked_at IS NULL;
+WHERE lookup = $1 AND revoked_at IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM users
+      WHERE users.id IN (ics_feeds.created_by, ics_feeds.user_id)
+        AND users.disabled_at IS NOT NULL
+  );
 
 -- name: ListFeeds :many
 SELECT * FROM ics_feeds

@@ -36,9 +36,17 @@ own risk.
   gives up after its retries and deletes the stored credentials anyway.
   Deleting an account as an instance administrator does the same in every
   household the account belongs to.
+- Disabling an account does not revoke anything. Its feeds stop answering and
+  its calendar accounts stop syncing until the account is enabled. The
+  completion links it already holds stay valid, because a link belongs to the
+  household and not to a feed. Remove the member to withdraw them.
 - Set `UPKEEPD_TRUSTED_PROXIES` only to your reverse proxy's network. A wider
   range lets clients forge their address and get around the per-address login
-  throttle.
+  throttle. The throttle allows 10 wrong passwords in 15 minutes for one
+  account from one address, 50 from one address for all accounts, and 100 for
+  one account from all addresses. A client that forges addresses is thus
+  held only by the limit of 100, and it can use that limit to block password
+  sign-in for an account.
 - `UPKEEPD_REGISTRATION=open` lets anyone who can reach the server create an
   account. With a public OpenID Connect issuer such as Google, that means
   anyone with an account there.

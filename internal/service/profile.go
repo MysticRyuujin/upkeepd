@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MysticRyuujin/upkeepd/internal/domain"
 	"github.com/MysticRyuujin/upkeepd/internal/notify"
 	"github.com/MysticRyuujin/upkeepd/internal/store"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
@@ -35,8 +36,9 @@ var avatarTypes = map[string]string{
 // Profiles owns a user's own account: their name, their address, their
 // picture. Distinct from Admin, which is about other people's accounts.
 type Profiles struct {
-	db   *store.Pool
-	root string
+	db    *store.Pool
+	clock domain.Clock
+	root  string
 	// client fetches a picture from an identity provider. The SSRF guard is
 	// not optional here: a provider that lets its users edit their own profile
 	// lets them put an internal URL in the picture claim, and a plain client
@@ -58,12 +60,16 @@ func (p *Profiles) WithConfiguredAdmin(email string) (*Profiles, error) {
 }
 
 // NewProfiles builds the service, rooted where avatars are written.
-func NewProfiles(db *store.Pool, dir string) (*Profiles, error) {
+func NewProfiles(db *store.Pool, clock domain.Clock, dir string) (*Profiles, error) {
+	if clock == nil {
+		clock = domain.SystemClock()
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("avatar directory %s: %w", dir, err)
 	}
 	return &Profiles{
 		db:     db,
+		clock:  clock,
 		root:   dir,
 		client: notify.NewSafeClient(10*time.Second, false),
 	}, nil
@@ -83,6 +89,9 @@ var (
 // address is only recorded as pending, and the account keeps its current
 // address until the link is followed: an address nobody has proved reachable
 // must not become the one a password reset or an SSO sign-in matches on.
+//
+// A link is mailed at most once in LinkResendInterval. A change that needs a
+// second link inside that interval is refused with ErrLinkJustSent.
 //
 // When no link can be sent the change applies at once and starts unverified,
 // whatever the old address was. Carrying the old flag across would let a typo
@@ -141,6 +150,9 @@ func (p *Profiles) Update(
 			// Naming the current address withdraws a change that is waiting.
 			out, err = q.SetPendingEmail(ctx, dbgen.SetPendingEmailParams{ID: user.ID})
 		case confirm:
+			if err := linkJustSent(ctx, q, user.ID, p.clock.Now()); err != nil {
+				return err
+			}
 			// A pending address is not unique, so the index cannot refuse one
 			// that another account already holds.
 			if _, err := q.GetUserByEmail(ctx, email); err == nil {
@@ -165,7 +177,21 @@ func (p *Profiles) Update(
 		// earlier request proves nothing about this one, and a password reset
 		// sent to an address the account no longer uses should not still
 		// open it.
-		purposes := []dbgen.TokenPurpose{dbgen.TokenPurposeEmailVerify}
+		var purposes []dbgen.TokenPurpose
+		// A withdrawal keeps a link that was just sent, because the age of
+		// that link is what limits the next message. The link itself is dead:
+		// the account no longer carries its address.
+		justSent := false
+		if unchanged {
+			err := linkJustSent(ctx, q, user.ID, p.clock.Now())
+			if err != nil && !errors.Is(err, ErrLinkJustSent) {
+				return err
+			}
+			justSent = err != nil
+		}
+		if !justSent {
+			purposes = append(purposes, dbgen.TokenPurposeEmailVerify)
+		}
 		if !unchanged && !confirm {
 			purposes = append(purposes, dbgen.TokenPurposePasswordReset)
 		}

@@ -138,15 +138,25 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 	}
 
 	var account dbgen.CalendarAccount
+	var ownerDisabled bool
 	if err := s.db.InHousehold(ctx, payload.HouseholdID, func(tx pgx.Tx) error {
 		var err error
-		account, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
+		q := dbgen.New(tx)
+		account, err = q.GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
 			HouseholdID: payload.HouseholdID, ID: payload.AccountID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return PermanentError(errors.New("calendar account no longer exists"))
 		}
-		return err
+		if err != nil || account.UserID == nil {
+			return err
+		}
+		owner, err := q.GetUserByID(ctx, *account.UserID)
+		if err != nil {
+			return err
+		}
+		ownerDisabled = owner.DisabledAt.Valid
+		return nil
 	}); err != nil {
 		return err
 	}
@@ -159,6 +169,13 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 		// Waiting for the user to reconnect. Retrying would fail identically
 		// until the attempt budget ran out.
 		return PermanentError(service.ErrAccountDisconnected)
+	}
+
+	if ownerDisabled {
+		// Not an error and nothing is stored: the scheduled sync runs again
+		// when the user is enabled.
+		s.log.Info("skipped the sync of a disabled user's calendar account", "account", account.ID)
+		return nil
 	}
 
 	// A change from the provider that cannot be applied holds the sync

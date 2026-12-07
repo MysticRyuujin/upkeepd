@@ -92,19 +92,30 @@ func TestTOTPToleratesClockSkew(t *testing.T) {
 func TestThrottle(t *testing.T) {
 	th := DefaultThrottle()
 
-	if err := th.Allow(0, 0); err != nil {
+	if err := th.Allow(0, 0, 0); err != nil {
 		t.Errorf("a fresh login was throttled: %v", err)
 	}
-	if err := th.Allow(th.MaxPerAccount, 0); !errors.Is(err, ErrThrottled) {
+	if err := th.Allow(th.MaxPerAccountAddress, 0, 0); !errors.Is(err, ErrThrottled) {
+		t.Error("account and address budget was not enforced")
+	}
+	if err := th.Allow(0, th.MaxPerAccount, 0); !errors.Is(err, ErrThrottled) {
 		t.Error("account budget was not enforced")
 	}
-	if err := th.Allow(0, th.MaxPerAddress); !errors.Is(err, ErrThrottled) {
+	if err := th.Allow(0, 0, th.MaxPerAddress); !errors.Is(err, ErrThrottled) {
 		t.Error("address budget was not enforced")
 	}
-	// The address budget must exceed the account budget, or one person
-	// fumbling a password locks out everyone sharing the household address.
-	if th.MaxPerAddress <= th.MaxPerAccount {
-		t.Error("address budget is not looser than the account budget")
+	// Failures from other addresses must not spend the budget of this one.
+	if err := th.Allow(0, th.MaxPerAccountAddress, 0); err != nil {
+		t.Errorf("failures from other addresses blocked the account: %v", err)
+	}
+	// The address budget must exceed the budget of one account from that
+	// address, or one person fumbling a password locks out everyone sharing
+	// the household address.
+	if th.MaxPerAddress <= th.MaxPerAccountAddress {
+		t.Error("address budget is not looser than the account and address budget")
+	}
+	if th.MaxPerAccount <= th.MaxPerAccountAddress {
+		t.Error("account budget is not looser than the account and address budget")
 	}
 }
 

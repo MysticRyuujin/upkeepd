@@ -264,14 +264,33 @@ somebody tries.
 
 With a relay, a user who changes their address keeps the current one until
 they follow the link sent to the new one. The link works only while they are
-signed in to the account that asked for it. Without a relay the change applies
-at once and the address stays unconfirmed.
+signed in to the account that asked for it. An account gets at most one
+confirmation link in 2 minutes, so a second change inside that time is
+refused. Without a relay the change applies at once and the address stays
+unconfirmed.
 
 An unconfirmed address proves nothing about who owns the account. When a
 password reset link for such an account is followed, every credential the
 account had is revoked, not only the password: sessions, API tokens, passkeys,
 the two-factor enrolment, and linked sign-on identities. A reset on a confirmed
 account revokes its sessions and API tokens.
+
+Wrong passwords block password sign-in while a count is at its limit. Three
+counts apply, each over the last 15 minutes:
+
+- 10 wrong passwords for one account from one source address block that
+  account from that address. Other addresses can still sign in to it.
+- 50 wrong passwords from one source address block that address for all
+  accounts.
+- 100 wrong passwords for one account from all addresses block that account
+  from all addresses.
+
+A person who knows an email address thus blocks only their own address, unless
+they send 100 wrong passwords from more than 10 addresses. Passkey and
+single sign-on are not affected. The source address comes from
+`UPKEEPD_TRUSTED_PROXIES`, as "Reverse proxies" below describes. Behind a
+proxy that is not listed there, all users share the address of the proxy and
+so share its counts.
 
 Five wrong two-factor codes inside 15 minutes lock app codes for that account
 until 15 minutes after the last wrong one. Recovery codes and emailed codes
@@ -482,6 +501,13 @@ Four guards stop an instance locking itself out, each returning 409:
 Disabling an account revokes its live sessions as well as barring login.
 Leaving them running would mean a disabled account keeps working until its
 cookie expires.
+
+While an account is disabled, the feeds it created and the feeds scoped to it
+answer 404, and the calendar accounts it connected do not sync. Nothing is
+revoked or deleted. Enabling the account restores the feeds at once and the
+sync at the next scheduled run. Completion links that the account already has
+stay valid, and so do the events already written to its calendars. To withdraw
+them, remove the member from the household.
 
 ## CalDAV
 

@@ -715,3 +715,64 @@ func TestRemovedMemberLosesFeedAndLinks(t *testing.T) {
 		t.Errorf("POST a link the removed member read = %d, want 410", status)
 	}
 }
+
+// Disabling an account is reversible, so its feeds are not revoked. They stop
+// answering while the account is disabled and answer again after.
+func TestDisabledAccountsFeedsAreNotServed(t *testing.T) {
+	c := newTestServer(t)
+	c.grantAdmin(c.register())
+	hh := c.createHousehold()
+	c.seedTask(hh, "Shown in the feed")
+
+	feedPath := func(url string) string { return url[strings.Index(url, "/feed/"):] }
+	member := c.joinAs(hh, "member")
+	memberID := member.me()["id"].(string)
+	made := feedPath(member.feedFor(hh, false))
+
+	resp, body := c.do(http.MethodPost, "/api/v1/households/"+hh+"/feeds", map[string]any{
+		"name": "For the member", "scope": "user", "visibility": "private", "user_id": memberID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create a feed scoped to the member: %d %v", resp.StatusCode, body)
+	}
+	scoped := feedPath(body["url"].(string))
+	owners := feedPath(c.feedFor(hh, false))
+
+	other := c.secondClient()
+	other.register()
+	otherHH := other.createHousehold()
+	others := feedPath(other.feedFor(otherHH, false))
+
+	setDisabled := func(disabled bool) {
+		t.Helper()
+		if resp, body := c.do(http.MethodPatch, "/api/v1/admin/accounts/"+memberID,
+			map[string]any{"disabled": disabled}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("set disabled %v = %d %v", disabled, resp.StatusCode, body)
+		}
+	}
+	anon := c.secondClient()
+	expect := func(when string, want map[string]int) {
+		t.Helper()
+		for name, path := range map[string]string{
+			"made by the member": made, "scoped to the member": scoped,
+			"made by the owner": owners, "of another household": others,
+		} {
+			if resp, _ := anon.fetch(http.MethodGet, path); resp.StatusCode != want[name] {
+				t.Errorf("%s, the feed %s = %d, want %d", when, name, resp.StatusCode, want[name])
+			}
+		}
+	}
+	all := map[string]int{
+		"made by the member": http.StatusOK, "scoped to the member": http.StatusOK,
+		"made by the owner": http.StatusOK, "of another household": http.StatusOK,
+	}
+
+	expect("before the account is disabled", all)
+	setDisabled(true)
+	expect("while the account is disabled", map[string]int{
+		"made by the member": http.StatusNotFound, "scoped to the member": http.StatusNotFound,
+		"made by the owner": http.StatusOK, "of another household": http.StatusOK,
+	})
+	setDisabled(false)
+	expect("after the account is enabled", all)
+}

@@ -274,7 +274,7 @@ func (a *Accounts) Login(ctx context.Context, in LoginInput) (LoginResult, error
 		if err != nil {
 			return fmt.Errorf("count recent failures: %w", err)
 		}
-		if err := a.throttle.Allow(failures.ByEmail, failures.ByIp); err != nil {
+		if err := a.throttle.Allow(failures.ByEmailAndIp, failures.ByEmail, failures.ByIp); err != nil {
 			// Not recorded as an attempt: a refused request never reached the
 			// password, and counting it would let a throttled caller extend
 			// their own lockout indefinitely.

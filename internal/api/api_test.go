@@ -105,7 +105,7 @@ func newTestServerWithAccess(t *testing.T, access config.AccessEnv) *client {
 	// A zero SMTP config and a zero OIDC config are the ordinary unconfigured
 	// state, so the tests exercise exactly what a fresh instance does.
 	mailer := mail.Static(config.SMTP{})
-	profiles, err := service.NewProfiles(db, cfg.AvatarDir())
+	profiles, err := service.NewProfiles(db, clock, cfg.AvatarDir())
 	if err != nil {
 		t.Fatalf("NewProfiles: %v", err)
 	}

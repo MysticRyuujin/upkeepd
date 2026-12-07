@@ -232,7 +232,9 @@ func (q *Queries) CountOIDCIdentities(ctx context.Context, userID uuid.UUID) (in
 const countRecentFailures = `-- name: CountRecentFailures :one
 SELECT
     count(*) FILTER (WHERE email_norm = lower(btrim($1::text)))::bigint AS by_email,
-    count(*) FILTER (WHERE ip = $2)::bigint AS by_ip
+    count(*) FILTER (WHERE ip IS NOT DISTINCT FROM $2)::bigint AS by_ip,
+    count(*) FILTER (WHERE email_norm = lower(btrim($1::text))
+                       AND ip IS NOT DISTINCT FROM $2)::bigint AS by_email_and_ip
 FROM login_attempts
 WHERE NOT succeeded AND attempted_at > now() - $3::interval
 `
@@ -244,14 +246,17 @@ type CountRecentFailuresParams struct {
 }
 
 type CountRecentFailuresRow struct {
-	ByEmail int64 `json:"by_email"`
-	ByIp    int64 `json:"by_ip"`
+	ByEmail      int64 `json:"by_email"`
+	ByIp         int64 `json:"by_ip"`
+	ByEmailAndIp int64 `json:"by_email_and_ip"`
 }
 
+// An attempt with no known address has a NULL ip. IS NOT DISTINCT FROM puts
+// all of those in one group, so they are counted and not exempt.
 func (q *Queries) CountRecentFailures(ctx context.Context, arg CountRecentFailuresParams) (CountRecentFailuresRow, error) {
 	row := q.db.QueryRow(ctx, countRecentFailures, arg.Column1, arg.Ip, arg.Column3)
 	var i CountRecentFailuresRow
-	err := row.Scan(&i.ByEmail, &i.ByIp)
+	err := row.Scan(&i.ByEmail, &i.ByIp, &i.ByEmailAndIp)
 	return i, err
 }
 

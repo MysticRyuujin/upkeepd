@@ -10,12 +10,21 @@ var ErrThrottled = errors.New("too many failed attempts, try again later")
 
 // Throttle bounds password guessing.
 //
-// Two counters, deliberately. Limiting by account alone lets anyone lock out a
-// user whose email address they know, which turns a defense into a denial of
-// service. Limiting by address alone lets a botnet spread guesses thinly
-// across many hosts. Neither is sufficient on its own.
+// Three counters. The small budget is for one account from one source
+// address, so a stranger who knows an email address blocks only their own
+// address and not the owner. The budget for one source address across all
+// accounts stops one host that tries many accounts. The budget for one
+// account across all addresses is much larger: it bounds a guess that is
+// spread over many hosts, and a stranger needs that many failures to block
+// the owner.
+//
+// An attempt with no known source address counts as one shared address.
 type Throttle struct {
-	// MaxPerAccount is the failure budget for one account in Window.
+	// MaxPerAccountAddress is the failure budget for one account from one
+	// source address in Window.
+	MaxPerAccountAddress int64
+	// MaxPerAccount is the failure budget for one account from all source
+	// addresses in Window.
 	MaxPerAccount int64
 	// MaxPerAddress is the failure budget for one source address in Window,
 	// set higher because a household shares one public address and several
@@ -29,15 +38,18 @@ type Throttle struct {
 // sharing one address does not lock itself out.
 func DefaultThrottle() Throttle {
 	return Throttle{
-		MaxPerAccount: 10,
-		MaxPerAddress: 50,
-		Window:        15 * time.Minute,
+		MaxPerAccountAddress: 10,
+		MaxPerAccount:        100,
+		MaxPerAddress:        50,
+		Window:               15 * time.Minute,
 	}
 }
 
 // Allow reports whether another attempt may proceed.
-func (t Throttle) Allow(failuresForAccount, failuresForAddress int64) error {
-	if failuresForAccount >= t.MaxPerAccount || failuresForAddress >= t.MaxPerAddress {
+func (t Throttle) Allow(failuresForAccountAddress, failuresForAccount, failuresForAddress int64) error {
+	if failuresForAccountAddress >= t.MaxPerAccountAddress ||
+		failuresForAccount >= t.MaxPerAccount ||
+		failuresForAddress >= t.MaxPerAddress {
 		return ErrThrottled
 	}
 	return nil

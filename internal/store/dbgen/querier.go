@@ -66,6 +66,8 @@ type Querier interface {
 	CountOIDCIdentities(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountOpenOccurrences(ctx context.Context, arg CountOpenOccurrencesParams) (int64, error)
 	CountOwners(ctx context.Context, householdID uuid.UUID) (int64, error)
+	// An attempt with no known address has a NULL ip. IS NOT DISTINCT FROM puts
+	// all of those in one group, so they are counted and not exempt.
 	CountRecentFailures(ctx context.Context, arg CountRecentFailuresParams) (CountRecentFailuresRow, error)
 	CountRecoveryCodes(ctx context.Context, userID uuid.UUID) (int64, error)
 	// Households where this user is the only owner. Deleting the account would
@@ -198,6 +200,10 @@ type Querier interface {
 	// Resolves a feed URL. Runs unscoped by necessity: the token is what
 	// determines the household, so no scope can be set before this lookup. It
 	// matches on the hash of a 256-bit secret, so it cannot be used to enumerate.
+	//
+	// A feed answers as unknown while the account that made it, or the account it
+	// is scoped to, is disabled. Nothing is revoked, so the feed answers again
+	// when the account is enabled.
 	GetFeedByLookup(ctx context.Context, lookup string) (IcsFeed, error)
 	GetHousehold(ctx context.Context, id uuid.UUID) (Household, error)
 	GetInstanceSetting(ctx context.Context, name string) (InstanceSetting, error)

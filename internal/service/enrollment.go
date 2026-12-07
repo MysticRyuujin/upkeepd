@@ -619,6 +619,24 @@ func (e *Enrollment) ResetPassword(ctx context.Context, secret, password string)
 	})
 }
 
+// linkJustSent returns ErrLinkJustSent when a confirmation link was issued to
+// the account inside LinkResendInterval. The caller holds the user row lock.
+func linkJustSent(ctx context.Context, q *dbgen.Queries, userID uuid.UUID, now time.Time) error {
+	existing, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
+		UserID: &userID, Purpose: dbgen.TokenPurposeEmailVerify,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if now.Sub(existing.CreatedAt.Time) < LinkResendInterval {
+		return ErrLinkJustSent
+	}
+	return nil
+}
+
 // SendVerification emails an address-confirmation link.
 //
 // The link goes to the pending address when a change is waiting, and to the
@@ -645,14 +663,7 @@ func (e *Enrollment) SendVerification(ctx context.Context, user dbgen.User) erro
 		if err := q.LockUser(ctx, user.ID); err != nil {
 			return err
 		}
-		existing, err := q.GetLiveAuthTokenFor(ctx, dbgen.GetLiveAuthTokenForParams{
-			UserID: &user.ID, Purpose: dbgen.TokenPurposeEmailVerify,
-		})
-		if err == nil {
-			if e.clock.Now().Sub(existing.CreatedAt.Time) < LinkResendInterval {
-				return ErrLinkJustSent
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
+		if err := linkJustSent(ctx, q, user.ID, e.clock.Now()); err != nil {
 			return err
 		}
 		if _, err := q.DeleteAuthTokensFor(ctx, dbgen.DeleteAuthTokensForParams{

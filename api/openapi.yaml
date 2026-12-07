@@ -638,7 +638,9 @@ paths:
         Where mail is configured, a new address is stored as `pending_email`
         and a confirmation link is sent to it. `email` changes only when that
         link is followed through POST /auth/email/verify. Sending the current
-        address withdraws a pending change.
+        address withdraws a pending change. A new address inside 2 minutes of
+        the last confirmation link returns 429 `link_just_sent` and changes
+        nothing.
 
         Where mail is not configured, the address changes at once and its
         verified flag is cleared, whatever it was. Carrying the old flag across
@@ -663,6 +665,13 @@ paths:
             Code `email_taken`: another account already uses that address.
             Code `email_reserved`: the address is the one `UPKEEPD_ADMIN_EMAIL`
             names, which no account may take.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: >
+            Code `link_just_sent`: a confirmation link was sent in the last
+            2 minutes. See `Retry-After`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -2741,7 +2750,10 @@ paths:
       tags: [admin]
       summary: Grant admin, or enable and disable an account
       description: >
-        Disabling revokes live sessions as well as barring login. Three guards
+        Disabling revokes live sessions as well as barring login. While an
+        account is disabled, the feeds it created or that are scoped to it
+        answer 404, and the calendar accounts it connected do not sync.
+        Enabling the account restores both. Three guards
         stop an instance locking itself out, each a 409: you cannot disable
         your own account, remove the last administrator, or delete yourself.
         Both fields apply together: when one is refused, neither changes.

@@ -196,3 +196,125 @@ func TestRevokedAccountIsCleanedUpByItsOwnJob(t *testing.T) {
 		t.Errorf("cleanup of an account already forgotten: %v", err)
 	}
 }
+
+// A disabled user's calendar account is kept, and its sync is skipped until
+// the user is enabled. An account whose user was deleted has no user to check.
+func TestSyncSkipsTheAccountOfADisabledUser(t *testing.T) {
+	queue, db := newQueue(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		var inner string
+		switch r.URL.Path {
+		case "/":
+			inner = `<d:href>/</d:href><d:propstat><d:prop><d:current-user-principal><d:href>/p/</d:href></d:current-user-principal></d:prop>`
+		case "/p/":
+			inner = `<d:href>/p/</d:href><d:propstat><d:prop><c:calendar-home-set><d:href>/cal/</d:href></c:calendar-home-set></d:prop>`
+		default:
+			inner = `<d:href>/cal/chores/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/><c:calendar/></d:resourcetype></d:prop>`
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprintf(w, `<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+  <d:response>%s<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`, inner)
+	}))
+	t.Cleanup(server.Close)
+	seen := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return requests
+	}
+
+	var owner uuid.UUID
+	if err := db.Unscoped(ctx, func(tx pgx.Tx) error {
+		u, err := dbgen.New(tx).CreateUser(ctx, dbgen.CreateUserParams{
+			Email: uuid.NewString() + "@example.com", DisplayName: "Test",
+		})
+		owner = u.ID
+		return err
+	}); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	setDisabled := func(disabled bool) {
+		t.Helper()
+		if err := db.Unscoped(ctx, func(tx pgx.Tx) error {
+			_, err := dbgen.New(tx).SetUserDisabled(ctx, dbgen.SetUserDisabledParams{ID: owner, Disabled: disabled})
+			return err
+		}); err != nil {
+			t.Fatalf("set disabled %v: %v", disabled, err)
+		}
+	}
+
+	hh, err := service.NewHouseholds(db).Create(ctx, service.NewHouseholdInput{Name: "Sync", Timezone: "UTC", OwnerID: owner})
+	if err != nil {
+		t.Fatalf("create household: %v", err)
+	}
+
+	clock := domain.SystemClock()
+	secret := make([]byte, 32)
+	links := service.NewLinks(db, service.NewTasks(db, clock), clock, secret)
+	google, err := service.NewGoogle(db, links, clock, secret, "https://upkeepd.test")
+	if err != nil {
+		t.Fatalf("NewGoogle: %v", err)
+	}
+	caldav, err := service.NewCalDAV(db, links, clock, secret, "https://upkeepd.test", true)
+	if err != nil {
+		t.Fatalf("NewCalDAV: %v", err)
+	}
+	syncJobs := NewSync(db, queue, google, caldav, clock, discard())
+
+	account, err := caldav.Connect(ctx, service.ConnectInput{
+		HouseholdID: hh.ID, UserID: owner,
+		ServerURL: server.URL + "/", Username: "u", Password: "p", AllowPrivate: true,
+	})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	raw, err := json.Marshal(SyncAccountPayload{HouseholdID: hh.ID, AccountID: account.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := Job{Payload: raw, Attempts: 1, MaxAttempts: 8}
+	// The stub does not answer a sync well, so only the requests are counted.
+	reached := func() bool {
+		t.Helper()
+		before := seen()
+		_ = syncJobs.handleSyncAccount(ctx, job)
+		return seen() > before
+	}
+
+	if !reached() {
+		t.Fatal("the sync of an enabled user's account sent nothing, so this tests nothing")
+	}
+
+	setDisabled(true)
+	before := seen()
+	if err := syncJobs.handleSyncAccount(ctx, job); err != nil {
+		t.Errorf("sync of a disabled user's account = %v, want it skipped with no error", err)
+	}
+	if seen() != before {
+		t.Error("the sync of a disabled user's account reached the server")
+	}
+
+	setDisabled(false)
+	if !reached() {
+		t.Error("the sync did not run again after the user was enabled")
+	}
+
+	setDisabled(true)
+	if err := db.InHousehold(ctx, hh.ID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE calendar_accounts SET user_id = NULL WHERE id = $1`, account.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("clear the account's user: %v", err)
+	}
+	if !reached() {
+		t.Error("the sync of an account with no user did not run")
+	}
+}

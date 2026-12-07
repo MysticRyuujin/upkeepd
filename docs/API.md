@@ -149,12 +149,14 @@ Account routes add these cases:
 - `PATCH /me` with a new `email` stores it as `pending_email` when the instance can send mail. `email` changes when the confirmation link is followed.
 - `PATCH /me` applies `display_name` and `email` together. When the address is refused, the name does not change.
 - `PATCH /admin/accounts/{userID}` applies `is_admin` and `disabled` together. When one is refused, neither changes.
+- While an account is disabled, the feeds it created or that are scoped to it return 404, and the calendar accounts it connected do not sync. Enabling the account restores both. Completion links stay valid.
 - `POST /auth/email/verify` needs a session of the account that asked for the link. Another account gets 403 `wrong_account`.
 - 409 `email_reserved` means the address is the one `UPKEEPD_ADMIN_EMAIL` names. No account can take it.
 - `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.
 - A password reset revokes every API token of the account. Create a new token after one.
 - `POST /auth/password/forgot` returns 202 before it looks the address up. It sends at most one link per account in 2 minutes.
 - `POST /auth/email/send-verification` returns 429 `link_just_sent` when a link was sent in the last 2 minutes.
+- `PATCH /me` with a new `email` returns 429 `link_just_sent` when the instance can send mail and a link was sent in the last 2 minutes. Nothing changes. The current address as `email` is still accepted.
 - `POST /households/{householdID}/invites` returns 400 when the household has 20 invitations waiting. Revoke one, or wait for one to be accepted or to expire.
 
 Task routes add these cases:
