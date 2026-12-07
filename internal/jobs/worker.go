@@ -135,21 +135,16 @@ func (w *Worker) runBatch(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 
-	// One deadline for the batch, taken when the lease was granted. A batch is
-	// larger than the concurrency limit, so the last jobs in it wait for a
-	// slot; giving each a fresh lease-length timeout when it finally starts
-	// would let it run past the lease it actually holds, and another worker
-	// could legitimately claim and run the same job at the same time.
+	// One deadline for the batch, taken when the lease was granted. The lease
+	// runs from the claim, so a job must not outlive it: another worker could
+	// then claim and run the same job at the same time.
 	deadline := time.Now().Add(w.cfg.Lease)
 
-	sem := make(chan struct{}, max(1, w.cfg.Concurrency))
 	var wg sync.WaitGroup
 	for _, job := range claimed {
 		wg.Add(1)
-		sem <- struct{}{}
 		go func() {
 			defer wg.Done()
-			defer func() { <-sem }()
 			w.runOne(ctx, job, deadline)
 		}()
 	}

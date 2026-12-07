@@ -130,3 +130,50 @@ func TestRunWaitsForARunningJobAtShutdown(t *testing.T) {
 		t.Errorf("job state after shutdown = %s, want succeeded", state)
 	}
 }
+
+// A batch claims no more jobs than can run at once, so no claimed job waits
+// for a slot while its lease runs.
+func TestBatchClaimsNoMoreThanConcurrency(t *testing.T) {
+	q, db := newQueue(t)
+	ctx := context.Background()
+	ref := uuid.NewString()
+
+	cfg := DefaultConfig()
+	cfg.Concurrency, cfg.BatchSize = 2, 5
+
+	var mu sync.Mutex
+	ran := 0
+	w := NewWorker(q, db.Raw(), cfg, discard())
+	w.Register("test.batch", func(ctx context.Context, job Job) error {
+		var p payload
+		if err := job.Decode(&p); err != nil || p.Ref != ref {
+			return nil
+		}
+		mu.Lock()
+		ran++
+		mu.Unlock()
+		return nil
+	})
+
+	for range 3 {
+		if err := q.EnqueueNow(ctx, "test.batch", payload{Ref: ref}, EnqueueOptions{
+			Priority: firstInLine,
+		}); err != nil {
+			t.Fatalf("EnqueueNow: %v", err)
+		}
+	}
+	n, err := w.runBatch(ctx)
+	if err != nil {
+		t.Fatalf("runBatch: %v", err)
+	}
+	if n != cfg.Concurrency || ran != cfg.Concurrency {
+		t.Errorf("one batch claimed %d jobs and ran %d of this test, want %d", n, ran, cfg.Concurrency)
+	}
+
+	if _, err := w.runBatch(ctx); err != nil {
+		t.Fatalf("runBatch: %v", err)
+	}
+	if ran != 3 {
+		t.Errorf("after a second batch, ran %d jobs of this test, want 3", ran)
+	}
+}
