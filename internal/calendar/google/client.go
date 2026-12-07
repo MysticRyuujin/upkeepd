@@ -38,11 +38,6 @@ func (e *APIError) Error() string {
 // whenever an instance is off for a while.
 func (e *APIError) SyncTokenInvalid() bool { return e.Status == http.StatusGone }
 
-// RateLimited reports a response worth retrying later.
-func (e *APIError) RateLimited() bool {
-	return e.Status == http.StatusTooManyRequests || e.Status >= 500
-}
-
 // AuthFailed reports a credential the user must fix. Retrying cannot help.
 //
 // A 401 always is one. Google also answers 403 for a spent quota and for an
@@ -363,11 +358,6 @@ type CalendarListEntry struct {
 	Primary    bool   `json:"primary"`
 	AccessRole string `json:"accessRole"`
 	TimeZone   string `json:"timeZone"`
-}
-
-// Writable reports whether Upkeepd could write into this calendar.
-func (c CalendarListEntry) Writable() bool {
-	return c.AccessRole == "owner" || c.AccessRole == "writer"
 }
 
 // ListCalendars returns the calendars an account can see.

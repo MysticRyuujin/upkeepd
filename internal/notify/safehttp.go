@@ -1,5 +1,4 @@
-// Package notify delivers reminders over SMTP, ntfy, Gotify, webhooks, and
-// web push.
+// Package notify holds the guarded HTTP client for user-supplied URLs.
 package notify
 
 import (
@@ -20,10 +19,10 @@ var ErrBlockedAddress = errors.New("destination address is not allowed")
 
 // SafeClient makes outbound requests to user-supplied URLs.
 //
-// Webhook and ntfy targets are typed in by users, which turns the server into
-// a request proxy for whatever they name. Without a guard that reaches cloud
-// metadata endpoints, databases on the host network, and other services inside
-// the deployment that were never meant to face the internet.
+// CalDAV servers and avatar URLs are typed in by users, which turns the server
+// into a request proxy for whatever they name. Without a guard that reaches
+// cloud metadata endpoints, databases on the host network, and other services
+// inside the deployment that were never meant to face the internet.
 //
 // The check runs in DialContext rather than on the URL, because a hostname can
 // resolve to a private address, and checking before the dial leaves a window

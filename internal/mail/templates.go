@@ -72,7 +72,7 @@ func VerifyEmail(displayName, verifyURL string, expiresInHours int) Message {
 	subject := "Confirm your email address"
 	text := fmt.Sprintf(`Hello %s,
 
-Confirm this address so Upkeepd can send you reminders and account mail:
+Confirm this address so Upkeepd can send you account mail:
 %s
 
 This link works once and expires in %d hours.`, displayName, verifyURL, expiresInHours)
@@ -82,7 +82,7 @@ This link works once and expires in %d hours.`, displayName, verifyURL, expiresI
 		Text:    text,
 		HTML: layout(subject, fmt.Sprintf(
 			`<p>Hello %s,</p>
-<p>Confirm this address so Upkeepd can send you reminders and account mail.</p>
+<p>Confirm this address so Upkeepd can send you account mail.</p>
 %s
 <p class="muted">This link works once and expires in %d hours.</p>`,
 			html.EscapeString(displayName), button(verifyURL, "Confirm this address"), expiresInHours)),
@@ -120,39 +120,21 @@ to your account.</p>`,
 	}
 }
 
-// Reminder is a due or overdue chore, sent to the address on the account.
-func Reminder(title, body, taskURL string, overdue bool) Message {
-	subject := title
-	if overdue {
-		subject = "Overdue: " + title
-	}
-	text := body
-	if taskURL != "" {
-		text += "\n\n" + taskURL
-	}
-
-	content := fmt.Sprintf("<p>%s</p>", html.EscapeString(body))
-	if taskURL != "" {
-		content += button(taskURL, "Open in Upkeepd")
-	}
-	return Message{Subject: subject, Text: text, HTML: layout(subject, content)}
-}
-
 // Test is what the admin settings screen sends to prove the relay works.
 func Test(instanceURL string) Message {
 	subject := "Upkeepd test message"
 	text := fmt.Sprintf(`This is a test from your Upkeepd instance at %s.
 
-If you are reading it, invites, password resets, and reminders by email will
-all work.`, instanceURL)
+If you are reading it, invites and password resets by email will
+work.`, instanceURL)
 
 	return Message{
 		Subject: subject,
 		Text:    text,
 		HTML: layout(subject, fmt.Sprintf(
 			`<p>This is a test from your Upkeepd instance at <strong>%s</strong>.</p>
-<p>If you are reading it, invites, password resets, and reminders by email
-will all work.</p>`, html.EscapeString(instanceURL))),
+<p>If you are reading it, invites and password resets by email
+will work.</p>`, html.EscapeString(instanceURL))),
 	}
 }
 

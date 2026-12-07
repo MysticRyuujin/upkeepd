@@ -32,9 +32,6 @@ func TestAPIErrorClassification(t *testing.T) {
 		// not a fault, and the answer is a full resync.
 		"410 invalidates the sync token": {410, "", (*APIError).SyncTokenInvalid, true},
 		"404 does not":                   {404, "", (*APIError).SyncTokenInvalid, false},
-		"429 is worth retrying":          {429, "", (*APIError).RateLimited, true},
-		"503 is worth retrying":          {503, "", (*APIError).RateLimited, true},
-		"400 is not":                     {400, "", (*APIError).RateLimited, false},
 		"401 needs the user":             {401, "", (*APIError).AuthFailed, true},
 		"403 for a missing scope does":   {403, "insufficientPermissions", (*APIError).AuthFailed, true},
 		"403 for a permission does":      {403, "forbidden", (*APIError).AuthFailed, true},

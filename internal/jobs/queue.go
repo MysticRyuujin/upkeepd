@@ -264,17 +264,3 @@ func (q *Queue) DeadJobs(ctx context.Context, limit int32) ([]Job, error) {
 	})
 	return out, err
 }
-
-// Retry returns a dead job to the queue with a fresh attempt budget.
-func (q *Queue) Retry(ctx context.Context, id int64) error {
-	return q.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		n, err := dbgen.New(tx).RetryDeadJob(ctx, id)
-		if err != nil {
-			return err
-		}
-		if n == 0 {
-			return fmt.Errorf("job %d is not dead", id)
-		}
-		return nil
-	})
-}

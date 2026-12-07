@@ -42,7 +42,7 @@ func pruneUser(t *testing.T, db *store.Pool) uuid.UUID {
 
 func runPrune(t *testing.T, db *store.Pool) {
 	t.Helper()
-	r := NewReminders(db, NewQueue(db), domain.SystemClock(), discard(), "https://upkeepd.test")
+	r := NewReminders(db, NewQueue(db), domain.SystemClock(), discard())
 	if err := r.handlePrune(context.Background(), Job{}); err != nil {
 		t.Fatalf("handlePrune: %v", err)
 	}
@@ -242,7 +242,6 @@ func TestPruneRemovesOldRowsOfInstanceTables(t *testing.T) {
 	db := store.OpenTestPool(t)
 	ctx := context.Background()
 	user := pruneUser(t, db)
-	_, occurrenceID := seedOccurrence(t, db, time.Now().Add(time.Hour))
 	oldSession, liveSession := randomHash(t), randomHash(t)
 	email := uuid.NewString() + "@example.com"
 	var oldJob, liveJob int64
@@ -259,12 +258,6 @@ func TestPruneRemovesOldRowsOfInstanceTables(t *testing.T) {
 			`INSERT INTO login_attempts (email_norm, succeeded, attempted_at) VALUES
 			     ($1, false, now() - interval '8 days'),
 			     ($1, false, now())`, email); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx,
-			`INSERT INTO reminder_log (occurrence_id, user_id, kind, sent_at) VALUES
-			     ($1, $2, 'old', now() - interval '91 days'),
-			     ($1, $2, 'live', now())`, occurrenceID, user); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx,
@@ -284,14 +277,13 @@ func TestPruneRemovesOldRowsOfInstanceTables(t *testing.T) {
 		for what, query := range map[string]string{
 			"sessions":       `SELECT count(*) FROM sessions WHERE token_hash = ANY ($1)`,
 			"login attempts": `SELECT count(*) FROM login_attempts WHERE email_norm = $2`,
-			"reminder log":   `SELECT count(*) FROM reminder_log WHERE user_id = $3`,
-			"finished jobs":  `SELECT count(*) FROM jobs WHERE id = ANY ($4)`,
+			"finished jobs":  `SELECT count(*) FROM jobs WHERE id = ANY ($3)`,
 		} {
 			var n int
-			// Every statement names all four, so each is given a use.
-			query += ` AND ($1::bytea[], $2::text, $3::uuid, $4::bigint[]) IS NOT NULL`
+			// Every statement names all three, so each is given a use.
+			query += ` AND ($1::bytea[], $2::text, $3::bigint[]) IS NOT NULL`
 			if err := tx.QueryRow(ctx, query,
-				[][]byte{oldSession, liveSession}, email, user, []int64{oldJob, liveJob}).Scan(&n); err != nil {
+				[][]byte{oldSession, liveSession}, email, []int64{oldJob, liveJob}).Scan(&n); err != nil {
 				return err
 			}
 			if n != 1 {
@@ -301,13 +293,12 @@ func TestPruneRemovesOldRowsOfInstanceTables(t *testing.T) {
 		var live bool
 		if err := tx.QueryRow(ctx,
 			`SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1)
-			    AND EXISTS (SELECT 1 FROM jobs WHERE id = $2)
-			    AND EXISTS (SELECT 1 FROM reminder_log WHERE user_id = $3 AND kind = 'live')`,
-			liveSession, liveJob, user).Scan(&live); err != nil {
+			    AND EXISTS (SELECT 1 FROM jobs WHERE id = $2)`,
+			liveSession, liveJob).Scan(&live); err != nil {
 			return err
 		}
 		if !live {
-			t.Error("a live session, job, or reminder log row was pruned")
+			t.Error("a live session or job was pruned")
 		}
 		return nil
 	}); err != nil {

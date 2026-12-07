@@ -262,15 +262,6 @@ func revokeMember(
 	if n == 0 {
 		return ErrNotFound
 	}
-	// Membership is what entitles somebody to hear about this household's
-	// chores, and notification_settings is keyed on the pair rather than
-	// on the membership row, so nothing else would stop the reminders.
-	if _, err := q.DeleteNotificationSettings(ctx, dbgen.DeleteNotificationSettingsParams{
-		UserID: userID, HouseholdID: householdID,
-	}); err != nil {
-		return err
-	}
-
 	if err := q.RevokeFeedsForUser(ctx, dbgen.RevokeFeedsForUserParams{
 		HouseholdID: householdID, UserID: userID,
 	}); err != nil {

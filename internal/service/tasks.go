@@ -31,8 +31,6 @@ const projectionWindow = 180 * 24 * time.Hour
 // about 180 rows; anything far beyond that is a pathological RRULE.
 const maxProjected = 400
 
-var ErrNoSchedule = errors.New("task has no schedule")
-
 // Tasks owns tasks, their schedule revisions, and occurrence projection.
 type Tasks struct {
 	db    *store.Pool

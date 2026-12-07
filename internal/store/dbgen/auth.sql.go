@@ -609,23 +609,6 @@ func (q *Queries) DeleteInstanceSetting(ctx context.Context, name string) (int64
 	return result.RowsAffected(), nil
 }
 
-const deleteOIDCIdentity = `-- name: DeleteOIDCIdentity :execrows
-DELETE FROM oidc_identities WHERE user_id = $1 AND id = $2
-`
-
-type DeleteOIDCIdentityParams struct {
-	UserID uuid.UUID `json:"user_id"`
-	ID     uuid.UUID `json:"id"`
-}
-
-func (q *Queries) DeleteOIDCIdentity(ctx context.Context, arg DeleteOIDCIdentityParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOIDCIdentity, arg.UserID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteOldLoginAttempts = `-- name: DeleteOldLoginAttempts :execrows
 DELETE FROM login_attempts WHERE attempted_at < now() - interval '7 days'
 `
@@ -1044,32 +1027,6 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 	return i, err
 }
 
-const getWebAuthnCredential = `-- name: GetWebAuthnCredential :one
-SELECT id, user_id, credential_id, public_key, sign_count, name, transports, aaguid, attestation_type, backup_eligible, backup_state, discoverable, created_at, last_used_at FROM webauthn_credentials WHERE credential_id = $1
-`
-
-func (q *Queries) GetWebAuthnCredential(ctx context.Context, credentialID []byte) (WebauthnCredential, error) {
-	row := q.db.QueryRow(ctx, getWebAuthnCredential, credentialID)
-	var i WebauthnCredential
-	err := row.Scan(
-		&i.ID,
-		&i.UserID,
-		&i.CredentialID,
-		&i.PublicKey,
-		&i.SignCount,
-		&i.Name,
-		&i.Transports,
-		&i.Aaguid,
-		&i.AttestationType,
-		&i.BackupEligible,
-		&i.BackupState,
-		&i.Discoverable,
-		&i.CreatedAt,
-		&i.LastUsedAt,
-	)
-	return i, err
-}
-
 const incrementAuthTokenAttempts = `-- name: IncrementAuthTokenAttempts :exec
 UPDATE auth_tokens SET attempts = attempts + 1 WHERE token_hash = $1
 `
@@ -1178,80 +1135,6 @@ func (q *Queries) ListHouseholdInvites(ctx context.Context, householdID *uuid.UU
 			&i.ConsumedAt,
 			&i.CreatedBy,
 			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOIDCIdentities = `-- name: ListOIDCIdentities :many
-SELECT id, user_id, issuer, subject, email, created_at, last_login_at FROM oidc_identities WHERE user_id = $1 ORDER BY created_at
-`
-
-func (q *Queries) ListOIDCIdentities(ctx context.Context, userID uuid.UUID) ([]OidcIdentity, error) {
-	rows, err := q.db.Query(ctx, listOIDCIdentities, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []OidcIdentity{}
-	for rows.Next() {
-		var i OidcIdentity
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.Issuer,
-			&i.Subject,
-			&i.Email,
-			&i.CreatedAt,
-			&i.LastLoginAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listUserSessions = `-- name: ListUserSessions :many
-SELECT token_hash, user_id, created_at, last_seen_at, expires_at, revoked_at, user_agent, ip, mfa_satisfied FROM sessions
-WHERE user_id = $1 AND revoked_at IS NULL
-  AND expires_at > $2::timestamptz
-ORDER BY last_seen_at DESC
-`
-
-type ListUserSessionsParams struct {
-	UserID uuid.UUID          `json:"user_id"`
-	Now    pgtype.Timestamptz `json:"now"`
-}
-
-func (q *Queries) ListUserSessions(ctx context.Context, arg ListUserSessionsParams) ([]Session, error) {
-	rows, err := q.db.Query(ctx, listUserSessions, arg.UserID, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Session{}
-	for rows.Next() {
-		var i Session
-		if err := rows.Scan(
-			&i.TokenHash,
-			&i.UserID,
-			&i.CreatedAt,
-			&i.LastSeenAt,
-			&i.ExpiresAt,
-			&i.RevokedAt,
-			&i.UserAgent,
-			&i.Ip,
-			&i.MfaSatisfied,
 		); err != nil {
 			return nil, err
 		}

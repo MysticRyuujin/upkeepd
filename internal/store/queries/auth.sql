@@ -103,12 +103,6 @@ UPDATE sessions
 SET revoked_at = now()
 WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2 AND revoked_at IS NULL;
 
--- name: ListUserSessions :many
-SELECT * FROM sessions
-WHERE user_id = sqlc.arg(user_id) AND revoked_at IS NULL
-  AND expires_at > sqlc.arg(now)::timestamptz
-ORDER BY last_seen_at DESC;
-
 -- name: DeleteExpiredSessions :execrows
 DELETE FROM sessions WHERE expires_at < now() - interval '30 days';
 
@@ -218,9 +212,6 @@ INSERT INTO webauthn_credentials
      aaguid, attestation_type, backup_eligible, backup_state, discoverable)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 RETURNING *;
-
--- name: GetWebAuthnCredential :one
-SELECT * FROM webauthn_credentials WHERE credential_id = $1;
 
 -- name: ListWebAuthnCredentials :many
 SELECT * FROM webauthn_credentials WHERE user_id = $1 ORDER BY created_at;
@@ -378,14 +369,8 @@ RETURNING *;
 -- name: DeleteExpiredAuthChallenges :execrows
 DELETE FROM auth_challenges WHERE expires_at < now();
 
--- name: ListOIDCIdentities :many
-SELECT * FROM oidc_identities WHERE user_id = $1 ORDER BY created_at;
-
 -- name: CountOIDCIdentities :one
 SELECT count(*) FROM oidc_identities WHERE user_id = $1;
-
--- name: DeleteOIDCIdentity :execrows
-DELETE FROM oidc_identities WHERE user_id = $1 AND id = $2;
 
 -- name: DeleteUserOIDCIdentities :exec
 DELETE FROM oidc_identities WHERE user_id = $1;

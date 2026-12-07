@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -68,7 +69,7 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 	case errors.Is(err, auth.ErrThrottled):
 		status, code = http.StatusTooManyRequests, "throttled"
 		message = "Too many attempts. Try again later."
-		w.Header().Set("Retry-After", "900")
+		w.Header().Set("Retry-After", strconv.Itoa(int(auth.DefaultThrottle().RetryAfter().Seconds())))
 
 	case errors.Is(err, service.ErrEmailFactorDisabled):
 		status, code = http.StatusConflict, "email_factor_disabled"

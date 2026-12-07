@@ -290,9 +290,6 @@ SELECT EXISTS (
     HAVING count(*) = 1 AND bool_and(c.meter_id = sqlc.arg(meter_id))
 );
 
--- name: GetCompletionForOccurrence :one
-SELECT * FROM completions WHERE household_id = $1 AND occurrence_id = $2;
-
 -- Anchors the next due date for an after-completion schedule. Ordered by when
 -- the work was performed, not when it was recorded, so a backdated entry moves
 -- the schedule to where it actually belongs.
@@ -364,11 +361,6 @@ ORDER BY name;
 SELECT * FROM task_categories
 WHERE household_id = ANY (sqlc.arg(household_ids)::uuid[])
 ORDER BY sort_order, name;
-
--- name: ListAssetTypesAcross :many
-SELECT * FROM asset_types
-WHERE household_id = ANY (sqlc.arg(household_ids)::uuid[])
-ORDER BY name;
 
 -- name: ListHouseholdsByID :many
 SELECT * FROM households WHERE id = ANY (sqlc.arg(household_ids)::uuid[]) ORDER BY name;

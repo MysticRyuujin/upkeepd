@@ -304,7 +304,7 @@ func serve() error {
 	// The worker runs in-process. A self-hosted deployment stays one container
 	// and one database; there is no separate worker to forget to start.
 	worker := jobs.NewWorker(queue, db.Raw(), jobs.DefaultConfig(), log)
-	reminders := jobs.NewReminders(db, queue, clock, log, cfg.BaseURL.String())
+	reminders := jobs.NewReminders(db, queue, clock, log)
 	// A fixed schedule is materialized ahead and only re-run when it is
 	// touched, so the tick tops up the ones nobody has completed lately.
 	reminders.Projector = tasks
@@ -319,8 +319,8 @@ func serve() error {
 			log.Error("job worker stopped", "error", err)
 		}
 	}()
-	// A minute is fine: reminders are for chores, and the tick is idempotent,
-	// so an instance that was down simply catches up on its next pass.
+	// A minute is fine: the tick is idempotent, so an instance that was down
+	// simply catches up on its next pass.
 	go reminders.Scheduler(ctx, time.Minute, 6*time.Hour)
 	// Polling runs whether or not push is working: Google drops notifications
 	// for a channel nobody is listening on, and a LAN-only instance cannot

@@ -127,20 +127,6 @@ func (t Token) Scopes() []string {
 	return strings.Fields(t.Scope)
 }
 
-// HasScope reports whether a scope was actually granted.
-//
-// Worth checking rather than assuming: Google lets a user untick individual
-// permissions on the consent screen, so an account can come back connected but
-// unable to do what the integration needs.
-func (t Token) HasScope(want string) bool {
-	for _, s := range t.Scopes() {
-		if s == want {
-			return true
-		}
-	}
-	return false
-}
-
 // StateLifetime is how long a started authorization stays valid.
 func StateLifetime() time.Duration { return stateLifetime }
 

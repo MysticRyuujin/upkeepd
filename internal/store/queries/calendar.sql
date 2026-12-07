@@ -16,9 +16,6 @@ RETURNING *;
 -- name: GetProviderCredentials :one
 SELECT * FROM provider_credentials WHERE provider = $1;
 
--- name: DeleteProviderCredentials :exec
-DELETE FROM provider_credentials WHERE provider = $1;
-
 -- name: CreateOAuthState :exec
 INSERT INTO oauth_states
     (state_hash, household_id, user_id, provider, code_verifier, redirect_uri,
@@ -81,11 +78,6 @@ SELECT * FROM calendar_accounts WHERE household_id = $1 AND id = $2;
 SELECT * FROM calendar_accounts
 WHERE household_id = $1 AND revoked_at IS NULL
 ORDER BY provider, display_name;
-
--- name: ListActiveAccountsForProvider :many
-SELECT * FROM calendar_accounts
-WHERE household_id = $1 AND provider = $2 AND disconnected_at IS NULL
-  AND revoked_at IS NULL;
 
 -- name: UpdateAccountTokens :exec
 UPDATE calendar_accounts
@@ -251,11 +243,6 @@ WHERE e.household_id = $1
 -- name: ClearExternalEventPayloadHash :exec
 UPDATE external_events SET payload_hash = NULL, updated_at = now()
 WHERE household_id = $1 AND id = $2;
-
--- name: ListEventsForAccount :many
-SELECT * FROM external_events
-WHERE account_id = $1 AND tombstoned_at IS NULL
-ORDER BY created_at;
 
 -- name: UpsertSyncCursor :one
 INSERT INTO sync_cursors

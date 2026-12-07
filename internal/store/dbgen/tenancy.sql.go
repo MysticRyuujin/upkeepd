@@ -230,22 +230,6 @@ func (q *Queries) CountAssetsOfType(ctx context.Context, arg CountAssetsOfTypePa
 	return count, err
 }
 
-const countChildAssets = `-- name: CountChildAssets :one
-SELECT count(*) FROM assets WHERE household_id = $1 AND parent_id = $2
-`
-
-type CountChildAssetsParams struct {
-	HouseholdID uuid.UUID  `json:"household_id"`
-	ParentID    *uuid.UUID `json:"parent_id"`
-}
-
-func (q *Queries) CountChildAssets(ctx context.Context, arg CountChildAssetsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countChildAssets, arg.HouseholdID, arg.ParentID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countOwners = `-- name: CountOwners :one
 SELECT count(*)::bigint FROM household_members
 WHERE household_id = $1 AND role = 'owner'
@@ -782,28 +766,6 @@ func (q *Queries) GetAdminGrant(ctx context.Context, arg GetAdminGrantParams) (A
 	return i, err
 }
 
-const getAdminHousehold = `-- name: GetAdminHousehold :one
-SELECT id, name, timezone, locale, unit_system, week_start, created_at, updated_at, roll_overdue_events, link_epoch FROM households WHERE id = $1
-`
-
-func (q *Queries) GetAdminHousehold(ctx context.Context, id uuid.UUID) (Household, error) {
-	row := q.db.QueryRow(ctx, getAdminHousehold, id)
-	var i Household
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Timezone,
-		&i.Locale,
-		&i.UnitSystem,
-		&i.WeekStart,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.RollOverdueEvents,
-		&i.LinkEpoch,
-	)
-	return i, err
-}
-
 const getAsset = `-- name: GetAsset :one
 SELECT id, household_id, asset_type_id, parent_id, name, notes, attributes, archived_at, created_at, updated_at FROM assets WHERE household_id = $1 AND id = $2
 `
@@ -952,57 +914,6 @@ func (q *Queries) GetMembership(ctx context.Context, arg GetMembershipParams) (H
 		&i.UserID,
 		&i.Role,
 		&i.JoinedAt,
-	)
-	return i, err
-}
-
-const getMeter = `-- name: GetMeter :one
-SELECT id, household_id, asset_id, name, unit, cumulative, created_at, updated_at FROM meters WHERE household_id = $1 AND id = $2
-`
-
-type GetMeterParams struct {
-	HouseholdID uuid.UUID `json:"household_id"`
-	ID          uuid.UUID `json:"id"`
-}
-
-func (q *Queries) GetMeter(ctx context.Context, arg GetMeterParams) (Meter, error) {
-	row := q.db.QueryRow(ctx, getMeter, arg.HouseholdID, arg.ID)
-	var i Meter
-	err := row.Scan(
-		&i.ID,
-		&i.HouseholdID,
-		&i.AssetID,
-		&i.Name,
-		&i.Unit,
-		&i.Cumulative,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const getTaskCategory = `-- name: GetTaskCategory :one
-SELECT id, household_id, name, icon, color, seeded_slug, sort_order, created_at, updated_at FROM task_categories WHERE household_id = $1 AND id = $2
-`
-
-type GetTaskCategoryParams struct {
-	HouseholdID uuid.UUID `json:"household_id"`
-	ID          uuid.UUID `json:"id"`
-}
-
-func (q *Queries) GetTaskCategory(ctx context.Context, arg GetTaskCategoryParams) (TaskCategory, error) {
-	row := q.db.QueryRow(ctx, getTaskCategory, arg.HouseholdID, arg.ID)
-	var i TaskCategory
-	err := row.Scan(
-		&i.ID,
-		&i.HouseholdID,
-		&i.Name,
-		&i.Icon,
-		&i.Color,
-		&i.SeededSlug,
-		&i.SortOrder,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -1907,53 +1818,6 @@ func (q *Queries) ListTaskAttachmentKeys(ctx context.Context, arg ListTaskAttach
 			return nil, err
 		}
 		items = append(items, storage_key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listTaskAttachments = `-- name: ListTaskAttachments :many
-SELECT id, household_id, asset_id, task_id, filename, content_type, byte_size, checksum, storage_key, link_url, title, note, uploaded_by, created_at, updated_at FROM attachments
-WHERE household_id = $1 AND task_id = $2
-ORDER BY created_at
-`
-
-type ListTaskAttachmentsParams struct {
-	HouseholdID uuid.UUID  `json:"household_id"`
-	TaskID      *uuid.UUID `json:"task_id"`
-}
-
-func (q *Queries) ListTaskAttachments(ctx context.Context, arg ListTaskAttachmentsParams) ([]Attachment, error) {
-	rows, err := q.db.Query(ctx, listTaskAttachments, arg.HouseholdID, arg.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Attachment{}
-	for rows.Next() {
-		var i Attachment
-		if err := rows.Scan(
-			&i.ID,
-			&i.HouseholdID,
-			&i.AssetID,
-			&i.TaskID,
-			&i.Filename,
-			&i.ContentType,
-			&i.ByteSize,
-			&i.Checksum,
-			&i.StorageKey,
-			&i.LinkUrl,
-			&i.Title,
-			&i.Note,
-			&i.UploadedBy,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

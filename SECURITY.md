@@ -18,8 +18,8 @@ own risk.
 
 ## Trust boundaries operators must preserve
 
-- `instance.key` in the data directory decrypts every stored calendar and
-  notification credential. Protect it like a password, and back it up apart
+- `instance.key` in the data directory decrypts every stored calendar
+  credential. Protect it like a password, and back it up apart
   from the database.
 - Published feed URLs and completion links are bearer credentials. Anyone who
   has one can read the feed or complete the chore. Revoke a feed to take its
@@ -47,8 +47,7 @@ own risk.
   account is taken over, with all its earlier credentials revoked, by the
   first person who proves the address through single sign-on. Configure a
   relay on an instance where users do not trust each other.
-- Notification channels refuse private network addresses unless a user turns
-  on `allow_private`. CalDAV accounts refuse them unless the operator sets
+- CalDAV accounts refuse private network addresses unless the operator sets
   `UPKEEPD_CALDAV_ALLOW_PRIVATE=true` and a household administrator also turns
   on `allow_private` for the account. With the setting on, every household
   administrator can make Upkeepd send requests to hosts on its own network.

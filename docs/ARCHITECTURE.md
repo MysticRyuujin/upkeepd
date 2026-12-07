@@ -15,12 +15,12 @@ The schema is a goose migration. Until the first release it is one file, edited 
 | `internal/store` | Transactions, tenant scope, schema checks, and migrations. |
 | `internal/store/queries` | SQL input for sqlc. |
 | `internal/store/dbgen` | Generated query code. |
-| `internal/jobs` | PostgreSQL queue, reminders, sync, and attachment cleanup. |
+| `internal/jobs` | PostgreSQL queue, the occurrence tick, prune, sync, and attachment cleanup. |
 | `internal/calendar` | Google, CalDAV, and ICS clients and formats. |
 | `internal/auth` | Passwords, sessions, API tokens, TOTP, passkeys, and OIDC primitives. |
 | `internal/config` | Environment settings, the instance secret, and the startup administrator. |
-| `internal/mail` | SMTP delivery and templates for account, invitation, and reminder email. |
-| `internal/notify` | Email, web push, ntfy, Gotify, and webhook reminders, behind an SSRF guard. |
+| `internal/mail` | SMTP delivery and templates for account and invitation email. |
+| `internal/notify` | HTTP client with an SSRF guard for user-supplied URLs. |
 | `internal/mcpbridge` | MCP tools that call the public HTTP API with a user token. |
 | `internal/web` | Embedded frontend files and static serving. |
 | `web` | React application and separate Swagger UI entry point. |

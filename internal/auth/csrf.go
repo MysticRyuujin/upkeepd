@@ -54,16 +54,3 @@ func CheckOrigin(r *http.Request, baseURL *url.URL) error {
 	}
 	return nil
 }
-
-// RequireSameOrigin wraps a handler with CheckOrigin.
-func RequireSameOrigin(baseURL *url.URL, onReject http.HandlerFunc) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if err := CheckOrigin(r, baseURL); err != nil {
-				onReject(w, r)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}

@@ -16,7 +16,6 @@ type Querier interface {
 	// Returns no row for somebody already in the household, so their role stays.
 	AddMemberIfAbsent(ctx context.Context, arg AddMemberIfAbsentParams) (HouseholdMember, error)
 	AddMeterReading(ctx context.Context, arg AddMeterReadingParams) (MeterReading, error)
-	AddPushSubscription(ctx context.Context, arg AddPushSubscriptionParams) (PushSubscription, error)
 	AddWebAuthnCredential(ctx context.Context, arg AddWebAuthnCredentialParams) (WebauthnCredential, error)
 	ApplyAssetTypeCatalogDefinition(ctx context.Context, arg ApplyAssetTypeCatalogDefinitionParams) (AssetType, error)
 	// Everything an asset delete will touch, in one round trip, so the
@@ -48,7 +47,6 @@ type Querier interface {
 	// meter.
 	CompletionMeasuredMeter(ctx context.Context, arg CompletionMeasuredMeterParams) (bool, error)
 	ConfirmPendingEmail(ctx context.Context, id uuid.UUID) error
-	ConfirmReminder(ctx context.Context, arg ConfirmReminderParams) error
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
 	ConsumeAuthChallenge(ctx context.Context, arg ConsumeAuthChallengeParams) (AuthChallenge, error)
 	ConsumeAuthToken(ctx context.Context, tokenHash []byte) (AuthToken, error)
@@ -62,8 +60,6 @@ type Querier interface {
 	CountAdmins(ctx context.Context) (int64, error)
 	CountAssetTypes(ctx context.Context, householdID uuid.UUID) (int64, error)
 	CountAssetsOfType(ctx context.Context, arg CountAssetsOfTypeParams) (int64, error)
-	CountChildAssets(ctx context.Context, arg CountChildAssetsParams) (int64, error)
-	CountJobsByState(ctx context.Context) ([]CountJobsByStateRow, error)
 	// Invitations that could still be accepted. ListHouseholdInvites also returns
 	// expired rows, which must not count against the limit.
 	CountLiveHouseholdInvites(ctx context.Context, householdID *uuid.UUID) (int64, error)
@@ -141,15 +137,7 @@ type Querier interface {
 	DeleteHousehold(ctx context.Context, id uuid.UUID) (int64, error)
 	DeleteInstanceSetting(ctx context.Context, name string) (int64, error)
 	DeleteMeter(ctx context.Context, arg DeleteMeterParams) (int64, error)
-	// Drops one person's notification settings for one household. Called when they
-	// leave it: membership is what entitles somebody to be told about a household's
-	// chores, and the settings row is not covered by the membership cascade, so a
-	// former member would otherwise keep receiving reminders.
-	DeleteNotificationSettings(ctx context.Context, arg DeleteNotificationSettingsParams) (int64, error)
-	DeleteOIDCIdentity(ctx context.Context, arg DeleteOIDCIdentityParams) (int64, error)
 	DeleteOldLoginAttempts(ctx context.Context) (int64, error)
-	DeleteOldReminderLog(ctx context.Context) (int64, error)
-	DeleteProviderCredentials(ctx context.Context, provider CalendarProvider) error
 	DeleteRecoveryCodes(ctx context.Context, userID uuid.UUID) error
 	// Only a revoked row, so a reconnect that lands while the cleanup runs keeps
 	// the account it just restored.
@@ -165,31 +153,9 @@ type Querier interface {
 	// Marks an account as needing reconnection. The UI shows it rather than the
 	// integration going quietly silent.
 	DisconnectAccount(ctx context.Context, arg DisconnectAccountParams) error
-	// Occurrences that have come due and still have somebody to tell.
-	//
-	// The anti-join against reminder_log is what makes a second worker run
-	// harmless. It is per recipient, not per occurrence: claims are recorded per
-	// user, so excluding an occurrence as soon as any one row existed meant a
-	// member who joined after the first send was never told about work that was
-	// already due.
-	//
-	// Assignment is part of the target set, because delivery skips everybody but
-	// the assignee. Without it here, an assigned chore would look like it still
-	// had people to tell for ever, and the tick would enqueue a job for it every
-	// time round.
-	//
-	// An unconfirmed claim older than stale_after does not exclude the row. A job
-	// that ran out of attempts leaves its claim behind, and only a new job can
-	// take it over through RecordReminder.
-	//
-	// Ids only: the tick turns each row into one deduplicated job and the worker
-	// reads the occurrence again when it runs, so joining the task and the
-	// household here would carry columns nothing looks at.
-	DueForReminder(ctx context.Context, arg DueForReminderParams) ([]DueForReminderRow, error)
 	// The partial unique index covers only pending and running rows, so a job
 	// that has already finished can be enqueued again under the same key.
 	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Job, error)
-	ExpirePushSubscription(ctx context.Context, endpoint string) error
 	// Returns a job to the queue with backoff, or buries it once the attempt
 	// budget is spent. A dead job is kept rather than deleted so an operator can
 	// see what failed and why.
@@ -215,14 +181,12 @@ type Querier interface {
 	// one deadline is how a grant expires at a moment nothing in the application
 	// agrees with, and it makes the window untestable.
 	GetAdminGrant(ctx context.Context, arg GetAdminGrantParams) (AdminHouseholdGrant, error)
-	GetAdminHousehold(ctx context.Context, id uuid.UUID) (Household, error)
 	GetAsset(ctx context.Context, arg GetAssetParams) (Asset, error)
 	GetAssetType(ctx context.Context, arg GetAssetTypeParams) (AssetType, error)
 	GetAssetTypeByCatalogSlug(ctx context.Context, arg GetAssetTypeByCatalogSlugParams) (AssetType, error)
 	GetAttachment(ctx context.Context, arg GetAttachmentParams) (Attachment, error)
 	GetAuthToken(ctx context.Context, tokenHash []byte) (AuthToken, error)
 	GetCalendarAccount(ctx context.Context, arg GetCalendarAccountParams) (CalendarAccount, error)
-	GetCompletionForOccurrence(ctx context.Context, arg GetCompletionForOccurrenceParams) (Completion, error)
 	// Looks a token up without a household scope, because the token is what
 	// identifies the household. Row-level security is bypassed for this one read
 	// by running it unscoped; it matches on a hash, so it cannot enumerate.
@@ -244,8 +208,6 @@ type Querier interface {
 	// stored value unpredictable, so it cannot be its own lookup key.
 	GetLiveAuthTokenFor(ctx context.Context, arg GetLiveAuthTokenForParams) (AuthToken, error)
 	GetMembership(ctx context.Context, arg GetMembershipParams) (HouseholdMember, error)
-	GetMeter(ctx context.Context, arg GetMeterParams) (Meter, error)
-	GetNotificationSettings(ctx context.Context, arg GetNotificationSettingsParams) (NotificationSetting, error)
 	GetOIDCIdentity(ctx context.Context, arg GetOIDCIdentityParams) (GetOIDCIdentityRow, error)
 	GetOccurrence(ctx context.Context, arg GetOccurrenceParams) (TaskOccurrence, error)
 	// The same row, locked for the rest of the transaction. Every state change
@@ -267,13 +229,10 @@ type Querier interface {
 	GetSyncCursor(ctx context.Context, arg GetSyncCursorParams) (SyncCursor, error)
 	GetTOTPSecret(ctx context.Context, userID uuid.UUID) (TotpSecret, error)
 	GetTask(ctx context.Context, arg GetTaskParams) (Task, error)
-	GetTaskCategory(ctx context.Context, arg GetTaskCategoryParams) (TaskCategory, error)
-	GetTombstone(ctx context.Context, occurrenceID uuid.UUID) (OccurrenceTombstone, error)
 	GetUserByEmail(ctx context.Context, dollar_1 string) (User, error)
 	GetUserByID(ctx context.Context, id uuid.UUID) (User, error)
 	// A webhook arrives with only the channel id, before any household is known.
 	GetWatchChannel(ctx context.Context, channelID string) (WatchChannel, error)
-	GetWebAuthnCredential(ctx context.Context, credentialID []byte) (WebauthnCredential, error)
 	// What deleting a whole household destroys. Unlike an asset delete, nothing
 	// here survives: every row in every table hanging off the household is
 	// cascaded by the foreign keys. The counts exist to be shown to the person
@@ -313,7 +272,6 @@ type Querier interface {
 	LatestSkippedOccurrence(ctx context.Context, arg LatestSkippedOccurrenceParams) (TaskOccurrence, error)
 	LinkOIDCIdentity(ctx context.Context, arg LinkOIDCIdentityParams) (OidcIdentity, error)
 	ListAPITokens(ctx context.Context, userID uuid.UUID) ([]ApiToken, error)
-	ListActiveAccountsForProvider(ctx context.Context, arg ListActiveAccountsForProviderParams) ([]CalendarAccount, error)
 	// What administration did, newest first. The policy admits only rows written
 	// with by_instance_admin, so this cannot reach a household's own history.
 	ListAdminAuditEntries(ctx context.Context, maxRows int32) ([]ListAdminAuditEntriesRow, error)
@@ -335,7 +293,6 @@ type Querier interface {
 	// General sorts first because the create form preselects it. Ordering by name
 	// alone would bury the default between Building and HVAC.
 	ListAssetTypes(ctx context.Context, householdID uuid.UUID) ([]AssetType, error)
-	ListAssetTypesAcross(ctx context.Context, householdIds []uuid.UUID) ([]AssetType, error)
 	ListAssets(ctx context.Context, arg ListAssetsParams) ([]Asset, error)
 	ListAssetsAcross(ctx context.Context, householdIds []uuid.UUID) ([]Asset, error)
 	ListCalendarAccounts(ctx context.Context, householdID uuid.UUID) ([]CalendarAccount, error)
@@ -350,7 +307,6 @@ type Querier interface {
 	// title the event was written with.
 	ListCompletionsToPush(ctx context.Context, arg ListCompletionsToPushParams) ([]ListCompletionsToPushRow, error)
 	ListDeadJobs(ctx context.Context, maxRows int32) ([]Job, error)
-	ListEventsForAccount(ctx context.Context, accountID uuid.UUID) ([]ExternalEvent, error)
 	// Renewal is driven by the expiration Google returned, never by an assumed
 	// interval: the default TTL is seven days and the value is authoritative.
 	ListExpiringWatchChannels(ctx context.Context, arg ListExpiringWatchChannelsParams) ([]WatchChannel, error)
@@ -376,7 +332,6 @@ type Querier interface {
 	// authenticated user, not by a household the caller named.
 	ListHouseholdIDsForUser(ctx context.Context, userID uuid.UUID) ([]ListHouseholdIDsForUserRow, error)
 	ListHouseholdInvites(ctx context.Context, householdID *uuid.UUID) ([]AuthToken, error)
-	ListHouseholdNotificationTargets(ctx context.Context, householdID uuid.UUID) ([]ListHouseholdNotificationTargetsRow, error)
 	ListHouseholdsByID(ctx context.Context, householdIds []uuid.UUID) ([]Household, error)
 	// Every household on the instance, for the administration screen.
 	//
@@ -398,11 +353,8 @@ type Querier interface {
 	ListMeterReadings(ctx context.Context, arg ListMeterReadingsParams) ([]MeterReading, error)
 	ListMeters(ctx context.Context, householdID uuid.UUID) ([]Meter, error)
 	ListMetersForAsset(ctx context.Context, arg ListMetersForAssetParams) ([]Meter, error)
-	ListOIDCIdentities(ctx context.Context, userID uuid.UUID) ([]OidcIdentity, error)
 	ListOccurrencesForTask(ctx context.Context, arg ListOccurrencesForTaskParams) ([]TaskOccurrence, error)
-	ListPushSubscriptions(ctx context.Context, userID uuid.UUID) ([]PushSubscription, error)
 	ListTaskAttachmentKeys(ctx context.Context, arg ListTaskAttachmentKeysParams) ([]string, error)
-	ListTaskAttachments(ctx context.Context, arg ListTaskAttachmentsParams) ([]Attachment, error)
 	ListTaskCategories(ctx context.Context, householdID uuid.UUID) ([]TaskCategory, error)
 	ListTaskCategoriesAcross(ctx context.Context, householdIds []uuid.UUID) ([]TaskCategory, error)
 	ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, error)
@@ -411,7 +363,6 @@ type Querier interface {
 	ListTasksWatchingMeter(ctx context.Context, arg ListTasksWatchingMeterParams) ([]uuid.UUID, error)
 	ListTombstonedEvents(ctx context.Context, arg ListTombstonedEventsParams) ([]ExternalEvent, error)
 	ListUnscheduledTasksAcross(ctx context.Context, householdIds []uuid.UUID) ([]Task, error)
-	ListUserSessions(ctx context.Context, arg ListUserSessionsParams) ([]Session, error)
 	ListUsers(ctx context.Context) ([]ListUsersRow, error)
 	ListWebAuthnCredentials(ctx context.Context, userID uuid.UUID) ([]WebauthnCredential, error)
 	// Serializes the administrator decision. Two processes starting against one
@@ -500,14 +451,6 @@ type Querier interface {
 	ReapExpiredLeases(ctx context.Context) (int64, error)
 	RecordCompletion(ctx context.Context, arg RecordCompletionParams) (Completion, error)
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
-	// Claims one reminder for one person, or takes over a claim nobody finished.
-	//
-	// The insert is the lock: a second worker gets no rows and stops. The conflict
-	// branch exists because a worker can die between claiming and sending, and a
-	// claim that stands for ever with no confirmation means that reminder is never
-	// delivered by anyone. Only an unconfirmed claim older than the grace period
-	// can be taken, so a send still in flight is left alone.
-	RecordReminder(ctx context.Context, arg RecordReminderParams) (int64, error)
 	// The count restarts when the previous failure is older than the window.
 	RecordTOTPFailure(ctx context.Context, arg RecordTOTPFailureParams) error
 	// Records the step a code belonged to, which is what makes a code single use.
@@ -520,7 +463,6 @@ type Querier interface {
 	// Records the validators a CalDAV server reported on a pull. An object the
 	// server lists is there, so a deletion recorded earlier no longer holds.
 	RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error
-	ReleaseReminder(ctx context.Context, arg ReleaseReminderParams) error
 	RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error)
 	RenameWebAuthnCredential(ctx context.Context, arg RenameWebAuthnCredentialParams) (int64, error)
 	RescheduleOccurrence(ctx context.Context, arg RescheduleOccurrenceParams) (TaskOccurrence, error)
@@ -544,7 +486,6 @@ type Querier interface {
 	// occurrence is kept on the row, because it is what says which task the
 	// completion belongs to when the older ones are swept.
 	RetainCompletedExternalEvent(ctx context.Context, arg RetainCompletedExternalEventParams) (int64, error)
-	RetryDeadJob(ctx context.Context, id int64) (int64, error)
 	// Whether this revision has an occurrence the user closed. A one-time
 	// schedule asks this of its own revision, not of the task: a task rescheduled
 	// to a new date has history, and that history must not close the new date.
@@ -672,7 +613,6 @@ type Querier interface {
 	// Returns no row when keep_secret is asked for and nothing is stored: there is
 	// no secret to keep, and inserting would save the setting without one.
 	UpsertInstanceSetting(ctx context.Context, arg UpsertInstanceSettingParams) (InstanceSetting, error)
-	UpsertNotificationSettings(ctx context.Context, arg UpsertNotificationSettingsParams) (NotificationSetting, error)
 	// Idempotent among live occurrences, so re-running the projector cannot create
 	// a second pending occurrence for the same instant. The index is partial, so a
 	// completed row does not block a new occurrence landing on the same date,

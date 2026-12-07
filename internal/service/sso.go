@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"sync"
@@ -308,18 +307,4 @@ func (s *SSO) Complete(
 		return CallbackResult{}, err
 	}
 	return CallbackResult{Login: login, Created: created, Invite: payload.Invite}, nil
-}
-
-// PruneChallenges clears abandoned sign-ins. Called from the maintenance job.
-func (s *SSO) PruneChallenges(ctx context.Context) (int64, error) {
-	var n int64
-	err := s.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		var err error
-		n, err = dbgen.New(tx).DeleteExpiredAuthChallenges(ctx)
-		return err
-	})
-	if err != nil {
-		return 0, fmt.Errorf("prune sso challenges: %w", err)
-	}
-	return n, nil
 }

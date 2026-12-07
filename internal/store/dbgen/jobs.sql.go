@@ -95,35 +95,6 @@ func (q *Queries) CompleteJob(ctx context.Context, arg CompleteJobParams) (int64
 	return result.RowsAffected(), nil
 }
 
-const countJobsByState = `-- name: CountJobsByState :many
-SELECT state, count(*)::bigint AS total FROM jobs GROUP BY state
-`
-
-type CountJobsByStateRow struct {
-	State JobState `json:"state"`
-	Total int64    `json:"total"`
-}
-
-func (q *Queries) CountJobsByState(ctx context.Context) ([]CountJobsByStateRow, error) {
-	rows, err := q.db.Query(ctx, countJobsByState)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CountJobsByStateRow{}
-	for rows.Next() {
-		var i CountJobsByStateRow
-		if err := rows.Scan(&i.State, &i.Total); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const deleteFinishedJobs = `-- name: DeleteFinishedJobs :execrows
 DELETE FROM jobs
 WHERE state = 'succeeded' AND updated_at < now() - $1::interval
@@ -339,19 +310,6 @@ WHERE state = 'running' AND lease_expires_at < now()
 // claimed again for ever.
 func (q *Queries) ReapExpiredLeases(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, reapExpiredLeases)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const retryDeadJob = `-- name: RetryDeadJob :execrows
-UPDATE jobs SET state = 'pending', attempts = 0, run_at = now(), updated_at = now()
-WHERE id = $1 AND state = 'dead'
-`
-
-func (q *Queries) RetryDeadJob(ctx context.Context, id int64) (int64, error) {
-	result, err := q.db.Exec(ctx, retryDeadJob, id)
 	if err != nil {
 		return 0, err
 	}

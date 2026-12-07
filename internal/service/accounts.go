@@ -509,14 +509,6 @@ func (a *Accounts) Logout(ctx context.Context, secret string) error {
 	})
 }
 
-// LogoutEverywhere revokes every session for a user, for the "sign out all
-// devices" control and after a password change.
-func (a *Accounts) LogoutEverywhere(ctx context.Context, userID uuid.UUID) error {
-	return a.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		return dbgen.New(tx).RevokeUserSessions(ctx, userID)
-	})
-}
-
 // resetCredentials revokes every way into an account.
 //
 // For an account whose address was never confirmed, at the moment somebody

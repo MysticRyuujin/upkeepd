@@ -188,15 +188,6 @@ func (q *Queries) DeleteExternalEvent(ctx context.Context, arg DeleteExternalEve
 	return err
 }
 
-const deleteProviderCredentials = `-- name: DeleteProviderCredentials :exec
-DELETE FROM provider_credentials WHERE provider = $1
-`
-
-func (q *Queries) DeleteProviderCredentials(ctx context.Context, provider CalendarProvider) error {
-	_, err := q.db.Exec(ctx, deleteProviderCredentials, provider)
-	return err
-}
-
 const deleteRevokedCalendarAccount = `-- name: DeleteRevokedCalendarAccount :one
 DELETE FROM calendar_accounts
 WHERE household_id = $1 AND id = $2 AND revoked_at IS NOT NULL
@@ -444,57 +435,6 @@ func (q *Queries) GetWatchChannel(ctx context.Context, channelID string) (WatchC
 	return i, err
 }
 
-const listActiveAccountsForProvider = `-- name: ListActiveAccountsForProvider :many
-SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin FROM calendar_accounts
-WHERE household_id = $1 AND provider = $2 AND disconnected_at IS NULL
-  AND revoked_at IS NULL
-`
-
-type ListActiveAccountsForProviderParams struct {
-	HouseholdID uuid.UUID        `json:"household_id"`
-	Provider    CalendarProvider `json:"provider"`
-}
-
-func (q *Queries) ListActiveAccountsForProvider(ctx context.Context, arg ListActiveAccountsForProviderParams) ([]CalendarAccount, error) {
-	rows, err := q.db.Query(ctx, listActiveAccountsForProvider, arg.HouseholdID, arg.Provider)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []CalendarAccount{}
-	for rows.Next() {
-		var i CalendarAccount
-		if err := rows.Scan(
-			&i.ID,
-			&i.HouseholdID,
-			&i.UserID,
-			&i.Provider,
-			&i.ExternalID,
-			&i.DisplayName,
-			&i.RefreshToken,
-			&i.AccessToken,
-			&i.TokenExpiresAt,
-			&i.Scopes,
-			&i.TargetCalendarID,
-			&i.Surfaces,
-			&i.AllowPrivate,
-			&i.DisconnectedAt,
-			&i.LastError,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.RevokedAt,
-			&i.HomeOrigin,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listCalendarAccounts = `-- name: ListCalendarAccounts :many
 SELECT id, household_id, user_id, provider, external_id, display_name, refresh_token, access_token, token_expires_at, scopes, target_calendar_id, surfaces, allow_private, disconnected_at, last_error, created_at, updated_at, revoked_at, home_origin FROM calendar_accounts
 WHERE household_id = $1 AND revoked_at IS NULL
@@ -613,51 +553,6 @@ func (q *Queries) ListCompletionsToPush(ctx context.Context, arg ListCompletions
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.TaskTitle,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listEventsForAccount = `-- name: ListEventsForAccount :many
-SELECT id, household_id, account_id, occurrence_id, external_id, calendar_id, ical_uid, recurrence_id, etag, remote_updated_at, payload_hash, local_revision, remote_deleted_at, tombstoned_at, completed_at, completion_pushed_at, created_at, updated_at FROM external_events
-WHERE account_id = $1 AND tombstoned_at IS NULL
-ORDER BY created_at
-`
-
-func (q *Queries) ListEventsForAccount(ctx context.Context, accountID uuid.UUID) ([]ExternalEvent, error) {
-	rows, err := q.db.Query(ctx, listEventsForAccount, accountID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ExternalEvent{}
-	for rows.Next() {
-		var i ExternalEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.HouseholdID,
-			&i.AccountID,
-			&i.OccurrenceID,
-			&i.ExternalID,
-			&i.CalendarID,
-			&i.IcalUid,
-			&i.RecurrenceID,
-			&i.Etag,
-			&i.RemoteUpdatedAt,
-			&i.PayloadHash,
-			&i.LocalRevision,
-			&i.RemoteDeletedAt,
-			&i.TombstonedAt,
-			&i.CompletedAt,
-			&i.CompletionPushedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

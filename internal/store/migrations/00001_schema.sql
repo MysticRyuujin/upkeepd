@@ -146,7 +146,7 @@ COMMENT ON FUNCTION current_token_lookup() IS
     'True inside a deliberate credential lookup. Set with SET LOCAL upkeepd.token_lookup.';
 
 -- Background work has to enumerate tenants to do anything across them: the
--- reminder tick promotes due occurrences in every household. Maintenance mode
+-- tick promotes due occurrences in every household. Maintenance mode
 -- admits listing households and nothing else; every mutation still happens
 -- inside a real household scope.
 -- +goose StatementBegin
@@ -1125,7 +1125,7 @@ CREATE INDEX auth_challenges_expiry_idx ON auth_challenges (expires_at);
 
 
 -- ---------------------------------------------------------------------------
--- Published feeds, completion links, and notifications
+-- Published feeds and completion links
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE ics_feeds (
@@ -1230,74 +1230,6 @@ CREATE TABLE occurrence_tombstones (
 );
 
 CREATE INDEX occurrence_tombstones_expiry_idx ON occurrence_tombstones (expires_at);
-
--- Per-user delivery settings. Reminders are the timely channel, because a
--- subscribed calendar feed can lag by many hours.
-CREATE TABLE notification_settings (
-    user_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    household_id  uuid NOT NULL REFERENCES households (id) ON DELETE CASCADE,
-
-    email_enabled boolean NOT NULL DEFAULT true,
-    push_enabled  boolean NOT NULL DEFAULT true,
-
-    -- Extra channels, each a URL plus optional credential, encrypted at rest.
-    ntfy_topic    text,
-    gotify_url    text,
-    webhook_url   text,
-    channel_secrets bytea,
-
-    -- Whether a destination on a private network is permitted. Home lab users
-    -- run ntfy and Gotify on their own LAN, so the SSRF guard has to be
-    -- relaxable per household rather than globally.
-    allow_private boolean NOT NULL DEFAULT false,
-
-    -- Minutes before the due time to send the first reminder.
-    lead_minutes  integer NOT NULL DEFAULT 0 CHECK (lead_minutes >= 0),
-    -- Local hour to send all-day reminders, so a task due "today" does not
-    -- wake anyone at midnight.
-    digest_hour   smallint NOT NULL DEFAULT 8 CHECK (digest_hour BETWEEN 0 AND 23),
-
-    updated_at    timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (user_id, household_id)
-);
-
-CREATE TABLE push_subscriptions (
-    id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id    uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    endpoint   text NOT NULL,
-    p256dh     text NOT NULL,
-    auth       text NOT NULL,
-    user_agent text,
-    created_at timestamptz NOT NULL DEFAULT now(),
-    -- Set when the push service reports the subscription gone, so a dead
-    -- endpoint is not retried forever.
-    expired_at timestamptz,
-
-    UNIQUE (endpoint)
-);
-
-CREATE INDEX push_subscriptions_user_idx ON push_subscriptions (user_id) WHERE expired_at IS NULL;
-
--- Records what has already been sent, so a worker that runs twice does not
--- send the same reminder twice.
-CREATE TABLE reminder_log (
-    occurrence_id uuid NOT NULL,
-    user_id       uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-    kind          text NOT NULL,
-
-    -- When the claim was taken. The row is written before the send, because
-    -- the insert is what stops two workers reminding the same person twice.
-    sent_at       timestamptz NOT NULL DEFAULT now(),
-
-    -- When the send actually finished. A claim that never gets one is a
-    -- worker that died holding it, and without this the row would stand for
-    -- ever and that reminder would never be delivered by anyone.
-    confirmed_at  timestamptz,
-
-    PRIMARY KEY (occurrence_id, user_id, kind)
-);
-
-CREATE INDEX reminder_log_sent_idx ON reminder_log (sent_at);
 
 
 -- ---------------------------------------------------------------------------
@@ -1575,8 +1507,7 @@ BEGIN
         'task_categories', 'asset_types', 'assets', 'meters', 'meter_readings',
         'tasks', 'schedule_revisions', 'meter_conditions', 'task_dependencies',
         'task_occurrences', 'completions', 'attachments',
-        'notification_settings', 'calendar_accounts', 'external_events',
-        'sync_cursors'
+        'calendar_accounts', 'external_events', 'sync_cursors'
     ] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);
@@ -1746,9 +1677,6 @@ DROP TABLE sync_cursors;
 DROP TABLE external_events;
 DROP TABLE calendar_accounts;
 DROP TABLE provider_credentials;
-DROP TABLE reminder_log;
-DROP TABLE push_subscriptions;
-DROP TABLE notification_settings;
 DROP TABLE occurrence_tombstones;
 DROP TABLE completion_tokens;
 DROP TABLE ics_feeds;

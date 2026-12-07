@@ -87,9 +87,6 @@ reader can confirm rather than assume.
   runs in a savepoint. `TestASavepointKeepsTheTransactionUsable`.
 - **Queued jobs could outlive their lease.** The claim is capped to the
   concurrency limit and the whole batch shares one deadline. No test.
-- **A queued reminder ignored a later snooze.** Snooze state and due time are
-  rechecked immediately before delivery.
-  `TestAQueuedReminderRespectsALaterChange`.
 - **A transient OIDC discovery failure disabled SSO indefinitely.**
   `discoveryRetryAfter` bounds a cached failure, and success is still cached
   separately. `TestFailedDiscoveryIsRetriedAfterAWhile`,
@@ -114,10 +111,6 @@ reader can confirm rather than assume.
   in `google.Endpoints`, and the service holds one, so a test can use a stub.
   `TestTombstonedItemsAreDeletedThroughTheirOwnAPI`,
   `TestUnchangedTaskIsNotSentAgain`.
-- **A reminder job that ran out of attempts lost its reminder.** Its claim
-  stayed unconfirmed, and the tick skipped any occurrence with a claim. The
-  tick now skips only a confirmed or fresh claim, so a new job takes over the
-  stale one. `TestAnAbandonedClaimIsSeenByTheTick`.
 
 - **Whoever registered first owned the server.** `is_admin` was derived from
   the users table being empty, so on a public URL the administrator was
@@ -221,10 +214,6 @@ reader can confirm rather than assume.
 - **The Google Tasks push rewrote every task on every pass.** The payload is
   hashed and unchanged tasks are skipped.
   `TestTaskPayloadHashTracksWhatGoogleCanSee`.
-- **A member added after a reminder went out was never told.** Eligibility is
-  per recipient and takes assignment into account.
-  `TestAMemberAddedLaterStillGetsTheReminder`,
-  `TestAnAssignedChoreStopsWhenItsAssigneeIsTold`.
 - **`oauth_states` admitted every operation in token-lookup mode.** Lookup mode
   admits the consuming delete and nothing else.
 - **A backup taken while the app was writing could archive a row without its

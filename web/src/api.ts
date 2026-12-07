@@ -218,14 +218,6 @@ export interface Meter {
   cumulative: boolean;
 }
 
-export interface MeterReading {
-  id: string;
-  value: number;
-  observed_at: string;
-  source: string;
-  note: string | null;
-}
-
 /** A stored file or a link to one somewhere else. The file columns are null
  *  on a link, which is what `is_link` says without checking each of them. */
 export interface Attachment {
@@ -243,12 +235,6 @@ export interface Attachment {
   title: string | null;
   note: string | null;
   created_at: string;
-}
-
-export interface AttachmentLimits {
-  max_bytes: number;
-  quota_bytes: number;
-  accepted_types: string[];
 }
 
 export interface Task {
@@ -1088,9 +1074,6 @@ export const api = {
       { revision },
     ),
 
-  attachmentLimits: () =>
-    request<AttachmentLimits>("GET", "/attachments/limits"),
-
   attachments: (id: string) =>
     request<Attachment[]>("GET", `/households/${id}/attachments`),
 
@@ -1152,20 +1135,8 @@ export const api = {
     },
   ) => request<Meter>("POST", `/households/${id}/meters`, body),
 
-  updateMeter: (
-    id: string,
-    meterID: string,
-    body: { name: string; unit: string; cumulative: boolean },
-  ) => request<Meter>("PUT", `/households/${id}/meters/${meterID}`, body),
-
   deleteMeter: (id: string, meterID: string) =>
     request<void>("DELETE", `/households/${id}/meters/${meterID}`),
-
-  meterReadings: (id: string, meterID: string) =>
-    request<MeterReading[]>(
-      "GET",
-      `/households/${id}/meters/${meterID}/readings`,
-    ),
 
   addReading: (
     id: string,
@@ -1228,9 +1199,6 @@ export const api = {
       `/households/${id}/tasks/${taskID}/schedule`,
       schedule,
     ),
-
-  agenda: (id: string, days = 30) =>
-    request<AgendaEntry[]>("GET", `/households/${id}/agenda?days=${days}`),
 
   /** The whole agenda, every household. A household is who you share with,
    *  not where a thing is, so this is the view that matches how people
@@ -1322,9 +1290,6 @@ export const api = {
 
   adminHousehold: (householdID: string) =>
     request<AdminHouseholdDetail>("GET", `/admin/households/${householdID}`),
-
-  adminHouseholdMembers: (householdID: string) =>
-    request<AdminMember[]>("GET", `/admin/households/${householdID}/members`),
 
   adminAddHouseholdMember: (
     householdID: string,

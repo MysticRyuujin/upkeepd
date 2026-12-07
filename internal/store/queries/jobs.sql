@@ -70,19 +70,12 @@ UPDATE jobs SET
     updated_at = now()
 WHERE state = 'running' AND lease_expires_at < now();
 
--- name: CountJobsByState :many
-SELECT state, count(*)::bigint AS total FROM jobs GROUP BY state;
-
 -- name: DeleteFinishedJobs :execrows
 DELETE FROM jobs
 WHERE state = 'succeeded' AND updated_at < now() - sqlc.arg(older_than)::interval;
 
 -- name: ListDeadJobs :many
 SELECT * FROM jobs WHERE state = 'dead' ORDER BY updated_at DESC LIMIT sqlc.arg(max_rows);
-
--- name: RetryDeadJob :execrows
-UPDATE jobs SET state = 'pending', attempts = 0, run_at = now(), updated_at = now()
-WHERE id = $1 AND state = 'dead';
 
 -- Lists tenants for instance-wide background work. Runs in maintenance mode,
 -- which admits reading household rows and nothing else.

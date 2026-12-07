@@ -291,33 +291,6 @@ func (q *Queries) DeleteTask(ctx context.Context, arg DeleteTaskParams) (int64, 
 	return result.RowsAffected(), nil
 }
 
-const getCompletionForOccurrence = `-- name: GetCompletionForOccurrence :one
-SELECT id, household_id, occurrence_id, task_id, performed_at, recorded_at, actor_user_id, source, note, meter_value FROM completions WHERE household_id = $1 AND occurrence_id = $2
-`
-
-type GetCompletionForOccurrenceParams struct {
-	HouseholdID  uuid.UUID `json:"household_id"`
-	OccurrenceID uuid.UUID `json:"occurrence_id"`
-}
-
-func (q *Queries) GetCompletionForOccurrence(ctx context.Context, arg GetCompletionForOccurrenceParams) (Completion, error) {
-	row := q.db.QueryRow(ctx, getCompletionForOccurrence, arg.HouseholdID, arg.OccurrenceID)
-	var i Completion
-	err := row.Scan(
-		&i.ID,
-		&i.HouseholdID,
-		&i.OccurrenceID,
-		&i.TaskID,
-		&i.PerformedAt,
-		&i.RecordedAt,
-		&i.ActorUserID,
-		&i.Source,
-		&i.Note,
-		&i.MeterValue,
-	)
-	return i, err
-}
-
 const getCurrentSchedule = `-- name: GetCurrentSchedule :one
 SELECT r.id, r.household_id, r.task_id, r.revision, r.kind, r.timezone, r.tzdb_version, r.all_day, r.local_time, r.rrule, r.due_on, r.interval_days, r.window_days, r.shift, r.season_start, r.season_end, r.created_at, r.superseded_at FROM schedule_revisions r
 JOIN tasks t ON t.current_revision_id = r.id
@@ -798,41 +771,6 @@ func (q *Queries) ListAgendaAcross(ctx context.Context, arg ListAgendaAcrossPara
 			&i.Task.ArchivedAt,
 			&i.Task.CreatedAt,
 			&i.Task.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAssetTypesAcross = `-- name: ListAssetTypesAcross :many
-SELECT id, household_id, name, fields, catalog_slug, catalog_revision, created_at, updated_at FROM asset_types
-WHERE household_id = ANY ($1::uuid[])
-ORDER BY name
-`
-
-func (q *Queries) ListAssetTypesAcross(ctx context.Context, householdIds []uuid.UUID) ([]AssetType, error) {
-	rows, err := q.db.Query(ctx, listAssetTypesAcross, householdIds)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []AssetType{}
-	for rows.Next() {
-		var i AssetType
-		if err := rows.Scan(
-			&i.ID,
-			&i.HouseholdID,
-			&i.Name,
-			&i.Fields,
-			&i.CatalogSlug,
-			&i.CatalogRevision,
-			&i.CreatedAt,
-			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}

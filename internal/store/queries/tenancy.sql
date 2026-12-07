@@ -95,7 +95,6 @@ WHERE household_id = $1 AND role = 'owner';
 -- name: LockHouseholdOwners :exec
 SELECT pg_advisory_xact_lock(hashtext('upkeepd.household_owners'), hashtext($1::text));
 
-
 -- Every household on the instance, for the administration screen.
 --
 -- Deliberately counts nothing but members. An asset or task count would read
@@ -126,9 +125,6 @@ FROM household_members
 JOIN users ON users.id = household_members.user_id
 WHERE household_members.household_id = $1
 ORDER BY household_members.role, household_members.joined_at;
-
--- name: GetAdminHousehold :one
-SELECT * FROM households WHERE id = $1;
 
 -- An administrator's live entry into one household, or no row.
 --
@@ -196,9 +192,6 @@ RETURNING *;
 -- name: ListTaskCategories :many
 SELECT * FROM task_categories WHERE household_id = $1 ORDER BY sort_order, name;
 
--- name: GetTaskCategory :one
-SELECT * FROM task_categories WHERE household_id = $1 AND id = $2;
-
 -- name: UpdateTaskCategory :one
 UPDATE task_categories
 SET name = $3, icon = $4, color = $5, sort_order = $6, updated_at = now()
@@ -237,9 +230,6 @@ SET asset_type_id = $3, parent_id = $4, name = $5,
 WHERE household_id = $1 AND id = $2
 RETURNING *;
 
--- name: CountChildAssets :one
-SELECT count(*) FROM assets WHERE household_id = $1 AND parent_id = $2;
-
 -- name: DeleteAsset :execrows
 DELETE FROM assets WHERE household_id = $1 AND id = $2;
 
@@ -253,9 +243,6 @@ SELECT * FROM meters WHERE household_id = $1 ORDER BY name;
 
 -- name: ListMetersForAsset :many
 SELECT * FROM meters WHERE household_id = $1 AND asset_id = $2 ORDER BY name;
-
--- name: GetMeter :one
-SELECT * FROM meters WHERE household_id = $1 AND id = $2;
 
 -- The meter, locked until the transaction ends. A reading is checked against
 -- the one before it and then written, and the tasks watching the meter are
@@ -489,11 +476,6 @@ ORDER BY created_at;
 -- name: ListHouseholdAttachmentKeys :many
 SELECT storage_key::text FROM attachments
 WHERE household_id = $1 AND storage_key IS NOT NULL;
-
--- name: ListTaskAttachments :many
-SELECT * FROM attachments
-WHERE household_id = $1 AND task_id = $2
-ORDER BY created_at;
 
 -- name: ListHouseholdAttachments :many
 SELECT * FROM attachments WHERE household_id = $1 ORDER BY created_at;

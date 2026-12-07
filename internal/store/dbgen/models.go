@@ -777,21 +777,6 @@ type MeterReading struct {
 	ResetFrom    pgtype.Numeric     `json:"reset_from"`
 }
 
-type NotificationSetting struct {
-	UserID         uuid.UUID          `json:"user_id"`
-	HouseholdID    uuid.UUID          `json:"household_id"`
-	EmailEnabled   bool               `json:"email_enabled"`
-	PushEnabled    bool               `json:"push_enabled"`
-	NtfyTopic      *string            `json:"ntfy_topic"`
-	GotifyUrl      *string            `json:"gotify_url"`
-	WebhookUrl     *string            `json:"webhook_url"`
-	ChannelSecrets []byte             `json:"channel_secrets"`
-	AllowPrivate   bool               `json:"allow_private"`
-	LeadMinutes    int32              `json:"lead_minutes"`
-	DigestHour     int16              `json:"digest_hour"`
-	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
-}
-
 type OauthState struct {
 	StateHash    []byte             `json:"state_hash"`
 	HouseholdID  uuid.UUID          `json:"household_id"`
@@ -847,31 +832,12 @@ type ProviderCredential struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
-type PushSubscription struct {
-	ID        uuid.UUID          `json:"id"`
-	UserID    uuid.UUID          `json:"user_id"`
-	Endpoint  string             `json:"endpoint"`
-	P256dh    string             `json:"p256dh"`
-	Auth      string             `json:"auth"`
-	UserAgent *string            `json:"user_agent"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	ExpiredAt pgtype.Timestamptz `json:"expired_at"`
-}
-
 type RecoveryCode struct {
 	ID        uuid.UUID          `json:"id"`
 	UserID    uuid.UUID          `json:"user_id"`
 	CodeHash  []byte             `json:"code_hash"`
 	UsedAt    pgtype.Timestamptz `json:"used_at"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
-}
-
-type ReminderLog struct {
-	OccurrenceID uuid.UUID          `json:"occurrence_id"`
-	UserID       uuid.UUID          `json:"user_id"`
-	Kind         string             `json:"kind"`
-	SentAt       pgtype.Timestamptz `json:"sent_at"`
-	ConfirmedAt  pgtype.Timestamptz `json:"confirmed_at"`
 }
 
 type ScheduleRevision struct {

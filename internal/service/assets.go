@@ -320,9 +320,6 @@ func MissingDetails(fields []AssetTypeField, attrs map[string]any) []string {
 	return missing
 }
 
-// GeneralAssetTypeSlug is the seeded fallback every household starts with.
-const GeneralAssetTypeSlug = "general"
-
 func seedAssetTypes(ctx context.Context, q *dbgen.Queries, householdID uuid.UUID) error {
 	for _, t := range DefaultAssetTypes {
 		// validateFields rather than a plain marshal: a type with no fields
@@ -566,25 +563,6 @@ type DeleteImpact struct {
 
 // Destructive reports whether the delete removes anything unrecoverable.
 func (d DeleteImpact) Destructive() bool { return d.Meters > 0 || d.Attachments > 0 }
-
-// Impact counts what deleting one asset would touch.
-func (a *Assets) Impact(ctx context.Context, householdID, assetID uuid.UUID) (DeleteImpact, error) {
-	var out DeleteImpact
-	err := a.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
-		row, err := dbgen.New(tx).AssetDeleteImpact(ctx, dbgen.AssetDeleteImpactParams{
-			HouseholdID: householdID, ParentID: &assetID,
-		})
-		if err != nil {
-			return err
-		}
-		out = DeleteImpact{
-			Children: row.Children, Tasks: row.Tasks, Meters: row.Meters,
-			Readings: row.Readings, Attachments: row.Attachments,
-		}
-		return nil
-	})
-	return out, err
-}
 
 // Delete removes an asset.
 //
