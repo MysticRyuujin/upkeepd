@@ -1,11 +1,11 @@
 # shellcheck shell=bash
-# Database helpers shared by backup.sh and restore.sh. Both set ADMIN_URL and
-# APP_ROLE before calling them.
+# Helpers shared by backup.sh and restore.sh. Both set ADMIN_URL and APP_ROLE
+# before calling the database helpers.
 
 # A command line is readable by every user on the host through ps, so the
 # password leaves ADMIN_URL and reaches libpq through the environment. The user
 # info ends at the first @ before any path or query, so a URL with an @ only in
-# its query keeps its form.
+# its query keeps its form. $1 names the caller.
 pg_split_password() {
     if [[ "$ADMIN_URL" =~ ^([a-zA-Z]+://[^:/@?#]*):([^@/?#]*)@(.*)$ ]]; then
         local encoded=${BASH_REMATCH[2]//\\/\\\\}
@@ -13,6 +13,24 @@ pg_split_password() {
         export PGPASSWORD
         ADMIN_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
     fi
+    # libpq also reads a password parameter, in a URI query or a key=value
+    # string, with its key percent-encoded or not. That copy would stay on
+    # every command line and in RECOVERY.txt.
+    local decoded=${ADMIN_URL//\\/\\\\} pattern='(^|[?&[:space:]])password[[:space:]]*='
+    decoded=$(printf '%b' "${decoded//%/\\x}")
+    if [[ "$decoded" =~ $pattern ]]; then
+        echo "$1: UPKEEPD_ADMIN_DATABASE_URL has a password parameter. Put the" >&2
+        echo "    password in the URL's user information, or in PGPASSWORD." >&2
+        exit 1
+    fi
+}
+
+# Upkeepd refuses to start unless instance.key holds the base64 of 32 bytes
+# (internal/config/secret.go), so a backup or restore of any other file gives
+# an instance that cannot run.
+valid_instance_key() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ $(($(wc -c < "$1"))) -le 128 ] &&
+        [[ "$(tr -d ' \t\r\n' < "$1")" =~ ^[A-Za-z0-9+/]{43}=$ ]]
 }
 
 # Fails when a session other than this one is connected to the target database

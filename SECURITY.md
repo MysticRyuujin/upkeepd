@@ -50,10 +50,10 @@ own risk.
   one account from all addresses. A client that forges addresses is thus
   held only by the limit of 100, and it can use that limit to block password
   sign-in for an account.
-- A reverse proxy's access log must not record request URIs that contain
-  `/d/` or `/feed/`, or a `token=` or `invite=` query parameter. These carry
-  completion links, feed URLs, and invite tokens. Upkeepd redacts them from
-  its own log, but a proxy logs the original URI.
+- A reverse proxy's access log must not record query strings, the Referer
+  header, or paths that contain `/d/` or `/feed/`. These carry completion
+  links, feed URLs, invite tokens, and sign-in callback codes. Upkeepd redacts
+  them from its own log, but a proxy logs the original URI.
   [`deploy/nginx/upkeepd.conf`](deploy/nginx/upkeepd.conf) shows how to leave
   them out. nginx and Caddy also write the request URI to their error logs
   when the upstream fails, and Upkeepd cannot change that. Treat proxy error

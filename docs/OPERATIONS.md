@@ -22,6 +22,8 @@ so a database-only backup restores rows whose files are missing. `backup.sh`
 takes all three. The secret and the files live under `UPKEEPD_DATA_DIR`. The
 script refuses to run unless that directory holds `instance.key`,
 `attachments/` and `avatars/`, so a wrong directory fails and writes nothing.
+It also refuses an `instance.key` that Upkeepd could not start with: the
+file must hold the base64 of 32 bytes.
 
 With the bundled compose stack, the data directory is the `upkeepd-data`
 volume, and the database is reachable only on the stack network. Run the
@@ -63,7 +65,9 @@ database.
 
 The script takes the password out of `UPKEEPD_ADMIN_DATABASE_URL` and gives it
 to `pg_dump` and `psql` as `PGPASSWORD`, so it does not show in the process
-list. Set `UPKEEPD_DB_USER` when the application role is not `upkeepd`.
+list. It refuses a URL with a `password` parameter, because that copy would
+stay on the command line. Set `UPKEEPD_DB_USER` when the application role is
+not `upkeepd`.
 
 ### Stop the app first
 
@@ -141,8 +145,8 @@ current state:
 
 1. It copies the files and the instance secret from the archive into a
    `.restore-*` directory in the data directory. An archive from an older
-   `backup.sh` can lack some of them. The script then keeps the current one
-   and prints a warning.
+   `backup.sh` can lack `attachments/` or `avatars/`. The script then keeps
+   the current one and prints a warning.
 2. It dumps the current database into a `.pre-restore-*` directory in the
    data directory. Beside the dump it writes `rollback.sh`, `finish.sh` and
    `RECOVERY.txt`, which explains them.
@@ -153,6 +157,13 @@ current state:
 
 The data directory needs free space for a second copy of the files and a dump
 of the current database.
+
+The instance secret must match the database, because the database holds
+credentials encrypted with it. The script refuses a key that is not the
+base64 of 32 bytes. When an archive has no `instance.key`, set
+`UPKEEPD_INSTANCE_KEY` to the `instance.key` of the instance that the backup
+came from. Without it, the script refuses, because the current key, such as
+one a fresh instance made, cannot decrypt the restored credentials.
 
 `restore.sh` restores only a database whose one schema is `public`, which is
 the layout Upkeepd creates. It refuses a database or an archive with another
@@ -171,7 +182,9 @@ container that mounts the volume.
 
 As in `backup.sh`, the script takes the password out of
 `UPKEEPD_ADMIN_DATABASE_URL` and gives it to the PostgreSQL client tools as
-`PGPASSWORD`, so it does not show in the process list.
+`PGPASSWORD`, so it does not show in the process list. It refuses a URL with
+a `password` parameter, so `RECOVERY.txt` and `rollback.sh` hold no
+password.
 
 The restore drops the ownership recorded in the dump. It makes the application
 role, `UPKEEPD_DB_USER` or `upkeepd`, the owner of every object, so a dump from
@@ -252,9 +265,11 @@ from a database that still has them.
   disabled by an older version does not get its tokens back when it is
   enabled. The user creates new tokens.
 - The address in `UPKEEPD_ADMIN_EMAIL` is reserved. See [first run](#first-run).
-- The service worker cache has a new name. An installed app drops its old
-  cache and downloads the app again at its next start, which needs a
-  connection to the server.
+- The service worker cache has a new name for each mount path. An installed
+  app builds this cache and downloads the app again at its next start, which
+  needs a connection to the server. The worker keeps the old shared cache,
+  `upkeepd-shell-v2`, because another installation on the same origin can
+  still use it.
 - Upkeepd does not send reminders by email or push.
 
 ### CalDAV servers on a private network

@@ -25,7 +25,7 @@ fi
 
 # shellcheck source=scripts/lib/pg.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/pg.sh"
-pg_split_password
+pg_split_password restore.sh
 
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
 APP_ROLE=${UPKEEPD_DB_USER:-upkeepd}
@@ -59,6 +59,24 @@ if [ -z "$SRC" ] || [ ! -f "$SRC/upkeepd.dump" ]; then
     exit 1
 fi
 
+# The database holds credentials encrypted with the key of the instance it came
+# from. Any other key, such as the one a fresh instance generated, cannot read
+# them, so an archive without a key needs the matching one named.
+KEY_SOURCE="$SRC/instance.key"
+if [ ! -e "$KEY_SOURCE" ] && [ ! -L "$KEY_SOURCE" ]; then
+    if [ -z "${UPKEEPD_INSTANCE_KEY:-}" ]; then
+        echo "restore.sh: the archive has no instance.key. Set UPKEEPD_INSTANCE_KEY to the" >&2
+        echo "            instance.key of the instance this backup came from." >&2
+        exit 1
+    fi
+    KEY_SOURCE=$UPKEEPD_INSTANCE_KEY
+fi
+if ! valid_instance_key "$KEY_SOURCE"; then
+    echo "restore.sh: $KEY_SOURCE is not a valid instance key. Upkeepd needs a regular" >&2
+    echo "            file that holds the base64 of 32 bytes." >&2
+    exit 1
+fi
+
 # A rollback empties public and loads the saved dump, which is exact only when
 # public is the one schema on both sides. Refuse any other layout here, before
 # anything changes.
@@ -79,12 +97,14 @@ mkdir -p "$DATA_DIR"
 STAGE=$(mktemp -d "$DATA_DIR/.restore-$STAMP-XXXXXX")
 STAGED=()
 for item in "${ITEMS[@]}"; do
-    if [ ! -e "$SRC/$item" ]; then
+    from="$SRC/$item"
+    [ "$item" = instance.key ] && from=$KEY_SOURCE
+    if [ ! -e "$from" ]; then
         echo "WARNING: backup has no $item. Keeping the current one." >&2
         continue
     fi
     echo "staging $item..."
-    cp -a "$SRC/$item" "$STAGE/$item"
+    cp -a "$from" "$STAGE/$item"
     STAGED+=("$item")
 done
 chmod -R u=rwX,go= "$STAGE"

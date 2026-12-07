@@ -55,15 +55,15 @@ fi
 
 # shellcheck source=scripts/lib/pg.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/pg.sh"
-pg_split_password
+pg_split_password backup.sh
 
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
 
 # A wrong data directory would otherwise give a database-only archive that
 # looks like a good backup. Upkeepd creates all three at first start.
-if [ ! -r "$DATA_DIR/instance.key" ] || [ ! -d "$DATA_DIR/attachments" ] ||
+if ! valid_instance_key "$DATA_DIR/instance.key" || [ ! -d "$DATA_DIR/attachments" ] ||
     [ ! -d "$DATA_DIR/avatars" ]; then
-    echo "backup.sh: $DATA_DIR must hold a readable instance.key, attachments/ and avatars/." >&2
+    echo "backup.sh: $DATA_DIR must hold a valid instance.key, attachments/ and avatars/." >&2
     echo "           Set UPKEEPD_DATA_DIR to Upkeepd's data directory." >&2
     exit 1
 fi

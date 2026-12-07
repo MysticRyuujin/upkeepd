@@ -118,6 +118,16 @@ fi
 if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
     fail "backup.sh left files in $BACKUP_DIR after it failed"
 fi
+BAD_DATA="$WORK/bad-key-data"
+mkdir -p "$BAD_DATA/attachments" "$BAD_DATA/avatars"
+echo key > "$BAD_DATA/instance.key"
+if UPKEEPD_DATA_DIR="$BAD_DATA" UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" \
+    ./scripts/backup.sh "$BACKUP_DIR" >/dev/null 2>&1; then
+    fail "backup.sh succeeded with an instance key that is not 32 bytes of base64"
+fi
+if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
+    fail "backup.sh left files in $BACKUP_DIR after it refused the key"
+fi
 echo "refused, nothing published"
 
 echo "== backing up =="
@@ -217,6 +227,31 @@ grep -q "archive has 1\." "$WORK/schema.err" || fail "refused for another reason
 expect_unchanged "an archive with another schema"
 echo "refused, files, key and database unchanged"
 
+# repack <name> <command run in the unpacked backup directory>
+repack() {
+    local dir="$WORK/repack-$1" name
+    mkdir -p "$dir"
+    tar -xzf "$ARCHIVE" -C "$dir"
+    name=$(basename "$(find "$dir" -maxdepth 1 -name 'upkeepd-*')")
+    (cd "$dir/$name" && eval "$2")
+    tar -czf "$WORK/$1.tar.gz" -C "$dir" "$name"
+}
+
+echo "== an archive with an unusable key is refused before anything changes =="
+repack bad-key 'echo key > instance.key'
+if restore "$WORK/bad-key.tar.gz" >/dev/null 2>"$WORK/key.err"; then
+    fail "restore.sh accepted an instance key that is not 32 bytes of base64"
+fi
+grep -q "not a valid instance key" "$WORK/key.err" || fail "refused for another reason: $(cat "$WORK/key.err")"
+expect_unchanged "an archive with an unusable key"
+repack no-key 'rm instance.key'
+if restore "$WORK/no-key.tar.gz" >/dev/null 2>"$WORK/key.err"; then
+    fail "restore.sh accepted an archive without a key and kept the current one"
+fi
+grep -q "UPKEEPD_INSTANCE_KEY" "$WORK/key.err" || fail "refused for another reason: $(cat "$WORK/key.err")"
+expect_unchanged "an archive without a key"
+echo "refused, files, key and database unchanged"
+
 echo "== restoring =="
 restore "$ARCHIVE" >/dev/null
 
@@ -270,6 +305,9 @@ SAVED=$(find "$DATA" -maxdepth 1 -name '.pre-restore-*' | head -1)
 [ "$(cat "$SAVED/instance.key")" = "$SECRET_CURRENT" ] || fail "the replaced instance secret was not kept"
 [ -s "$SAVED/upkeepd.dump" ] || fail "no dump of the replaced database"
 [ -f "$SAVED/RECOVERY.txt" ] || fail "no recovery steps"
+if grep -qF "$ADMIN_PASSWORD" "$SAVED/RECOVERY.txt" "$SAVED/rollback.sh" "$SAVED/finish.sh"; then
+    fail "the recovery files hold the admin password"
+fi
 [ -z "$(find "$DATA" -maxdepth 1 -name '.restore-*')" ] || fail "staging left behind"
 echo "archived files in place, previous state in $(basename "$SAVED")"
 
@@ -315,6 +353,16 @@ fi
 grep -q "no avatars" "$WORK/old.err" || fail "no warning about the missing avatars"
 echo "restored, current avatars kept, warned"
 
+echo "== an archive without a key restores with the key that is named =="
+head -c 32 /dev/urandom | base64 > "$WORK/named.key"
+if ! UPKEEPD_INSTANCE_KEY="$WORK/named.key" restore "$WORK/no-key.tar.gz" >/dev/null 2>"$WORK/key.err"; then
+    cat "$WORK/key.err" >&2
+    fail "an archive without a key did not restore with UPKEEPD_INSTANCE_KEY"
+fi
+[ "$(cat "$DATA/instance.key")" = "$(cat "$WORK/named.key")" ] || fail "the named key is not in place"
+[ "$(mode "$DATA/instance.key")" = 600 ] || fail "the named key was restored with mode $(mode "$DATA/instance.key")"
+echo "restored with the named key"
+
 echo "== rollback over an empty database leaves it empty =="
 admin_sql "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION upkeepd;"
 rm -f "$DATA/instance.key"
@@ -333,7 +381,7 @@ echo "database empty and no instance secret, as before the restore"
 echo "== verifying the admin password stays off the command line =="
 ARG_DATA="$WORK/args-data"
 mkdir -p "$ARG_DATA/attachments" "$ARG_DATA/avatars"
-echo key > "$ARG_DATA/instance.key"
+head -c 32 /dev/urandom | base64 > "$ARG_DATA/instance.key"
 for tool in pg_dump pg_restore psql; do
     cat > "$STUB_DIR/$tool" <<STUB
 #!/bin/sh
@@ -383,6 +431,21 @@ check_args "postgres://postgres:p%40ss%3Aw%2Fd@127.0.0.1:${PORT}/upkeepd" "p@ss:
 check_args "postgres://postgres@127.0.0.1:${PORT}/upkeepd" unset \
     "postgres://postgres@127.0.0.1:${PORT}/upkeepd"
 check_args "postgres://h:5432/db?user=a@b" unset "postgres://h:5432/db?user=a@b"
+for url in "postgres://postgres@127.0.0.1:${PORT}/upkeepd?sslmode=disable&password=query-secret" \
+    "postgres://postgres@127.0.0.1:${PORT}/upkeepd?%70assword=query-secret" \
+    "host=127.0.0.1 port=${PORT} dbname=upkeepd password=query-secret"; do
+    for script in backup.sh restore.sh; do
+        RUN=$((RUN + 1))
+        : > "$STUB_DIR/args"
+        if env -u PGPASSWORD PATH="$STUB_DIR:$PATH" UPKEEPD_DATA_DIR="$ARG_DATA" \
+            UPKEEPD_ADMIN_DATABASE_URL="$url" "./scripts/$script" "$WORK/args-out-$RUN" \
+            >/dev/null 2>"$WORK/query.err"; then
+            fail "$script accepted a password parameter in $url"
+        fi
+        grep -q "password parameter" "$WORK/query.err" || fail "$script refused $url for another reason: $(cat "$WORK/query.err")"
+        [ ! -s "$STUB_DIR/args" ] || fail "$script started a client before it refused $url"
+    done
+done
 echo "both scripts keep the password in the environment"
 
 echo
