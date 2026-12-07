@@ -76,8 +76,25 @@ See [API usage](docs/API.md) and [LLM workflows and MCP setup](docs/LLM_GUIDE.md
 The [documentation index](docs/README.md) links to development, operations, and known issues.
 
 One container plus a database. `docker compose up` bundles Postgres, so a
-fresh install needs no database setup. If you already run Postgres, or use a
-managed service, delete the `db` service and point `DATABASE_URL` at yours.
+fresh install needs no database setup. Compose needs an `.env` file first.
+Copy `.env.example` to `.env`, and set `UPKEEPD_BASE_URL` to your external
+URL. Set `POSTGRES_ADMIN_PASSWORD` and `UPKEEPD_DB_PASSWORD` to two different
+values from `openssl rand -hex 24`. Then start the stack:
+
+```sh
+cp .env.example .env
+openssl rand -hex 24   # run once for each password
+docker compose up -d
+```
+
+If you already run Postgres, or use a managed service, edit
+`docker-compose.yml`. Delete the `db` service and the `depends_on` block of the
+`upkeepd` service. Replace the bundled connection string in `DATABASE_URL` with
+one for your server. That role must not be a superuser and must not have
+`BYPASSRLS`, because Postgres exempts both from row-level security. Upkeepd's
+isolation check fails for such a role. See
+[`deploy/postgres/init/10-app-role.sh`](deploy/postgres/init/10-app-role.sh)
+for the role it expects.
 
 The administrator account is created at startup when the instance has no
 enabled administrator, not by whoever registers first. Set
