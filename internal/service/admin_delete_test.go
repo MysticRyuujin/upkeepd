@@ -83,18 +83,18 @@ func TestConfiguredAdminCannotBeRetiredInTheApp(t *testing.T) {
 		t.Fatalf("WithConfiguredAdmin: %v", err)
 	}
 
-	if _, err := admin.SetAdmin(ctx, other.ID, configured.ID, false); !errors.Is(err, ErrConfiguredAdmin) {
-		t.Errorf("SetAdmin(false) error = %v, want ErrConfiguredAdmin", err)
+	if err := admin.UpdateAccount(ctx, other.ID, configured.ID, new(false), nil); !errors.Is(err, ErrConfiguredAdmin) {
+		t.Errorf("demote error = %v, want ErrConfiguredAdmin", err)
 	}
-	if _, err := admin.SetDisabled(ctx, other.ID, configured.ID, true); !errors.Is(err, ErrConfiguredAdmin) {
-		t.Errorf("SetDisabled(true) error = %v, want ErrConfiguredAdmin", err)
+	if err := admin.UpdateAccount(ctx, other.ID, configured.ID, nil, new(true)); !errors.Is(err, ErrConfiguredAdmin) {
+		t.Errorf("disable error = %v, want ErrConfiguredAdmin", err)
 	}
 	if err := admin.DeleteAccount(ctx, other.ID, configured.ID, nil); !errors.Is(err, ErrConfiguredAdmin) {
 		t.Errorf("DeleteAccount error = %v, want ErrConfiguredAdmin", err)
 	}
 
 	// The other administrator is still an ordinary account.
-	if _, err := admin.SetAdmin(ctx, configured.ID, other.ID, false); err != nil {
+	if err := admin.UpdateAccount(ctx, configured.ID, other.ID, new(false), nil); err != nil {
 		t.Errorf("demoting the other administrator: %v", err)
 	}
 

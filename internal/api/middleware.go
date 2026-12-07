@@ -107,6 +107,27 @@ func SecurityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// transferTimeout bounds one upload, download, import, or export.
+const transferTimeout = 15 * time.Minute
+
+// transferDeadline gives a route that moves a file longer than the server's
+// read and write timeouts, which would otherwise close the connection under a
+// slow client whatever the handler's own context allows.
+func transferDeadline(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline := time.Now().Add(transferTimeout)
+		// Not every writer has a connection to set a deadline on. A test
+		// recorder does not, and then there is no server timeout to extend.
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+
+		ctx, cancel := context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // RequestLogger logs one line per request. It never logs the query string or
 // the path of a completion link, because both can carry a bearer token.
 func RequestLogger(log *slog.Logger) func(http.Handler) http.Handler {

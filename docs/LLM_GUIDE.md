@@ -181,7 +181,8 @@ A lower cumulative reading can require `confirm_reset`. Confirm a reset only whe
 ## Results, retries, and limits
 
 Success returns JSON or an empty HTTP 204 response. Re-read affected records to verify the result.
-HTTP 404 can mean missing data or missing household access.
+HTTP 404 can mean missing data or missing household access. A write that refers to a record that does not exist also returns 404.
+An unknown API path returns 404 and a wrong method returns 405, both in the JSON error envelope.
 HTTP 409 needs conflict handling. Read the message and any impact fields.
 HTTP 401 requires a working token. HTTP 403 can mean insufficient token scope.
 For HTTP 429, respect `Retry-After` when present.

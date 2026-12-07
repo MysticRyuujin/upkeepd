@@ -32,26 +32,17 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	user := sess.User
-	var err error
-	if body.DisplayName != nil {
-		if user, err = s.profiles.UpdateName(r.Context(), sess.User.ID, *body.DisplayName); err != nil {
-			writeError(w, r, s.log, err)
-			return
-		}
+	mail := s.enrollment.MailConfigured()
+	user, err := s.profiles.Update(r.Context(), sess.User, body.DisplayName, body.Email, mail)
+	if err != nil {
+		writeError(w, r, s.log, err)
+		return
 	}
-	if body.Email != nil {
-		mail := s.enrollment.MailConfigured()
-		if user, err = s.profiles.UpdateEmail(r.Context(), sess.User, *body.Email, mail); err != nil {
-			writeError(w, r, s.log, err)
-			return
-		}
-		// The change waits for the link mailed here. Nothing is pending when
-		// the request withdrew a change by naming the current address.
-		if mail && user.PendingEmail != nil {
-			if err := s.enrollment.SendVerification(r.Context(), user); err != nil {
-				s.log.WarnContext(r.Context(), "could not send the confirmation for a changed address", "error", err)
-			}
+	// The change waits for the link mailed here, after the commit. Nothing is
+	// pending when the request withdrew a change by naming the current address.
+	if body.Email != nil && mail && user.PendingEmail != nil {
+		if err := s.enrollment.SendVerification(r.Context(), user); err != nil {
+			s.log.WarnContext(r.Context(), "could not send the confirmation for a changed address", "error", err)
 		}
 	}
 	view := userView(user)

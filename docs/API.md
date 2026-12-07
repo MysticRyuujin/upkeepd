@@ -105,6 +105,7 @@ See the OpenAPI contract for exact fields, response shapes, and the remaining en
 Task detail responses contain a stored schedule revision. They are not valid schedule write bodies without conversion.
 Asset PUT replaces writable fields. Read the asset first and preserve values you are not changing.
 Task PATCH retains omitted fields. Re-read the result to verify the intended values.
+Attachment PATCH retains an omitted `title` or `note`. Send `null` or an empty string to clear one.
 
 ## Example: create an unscheduled task
 
@@ -135,14 +136,19 @@ Some conflicts include extra fields such as asset deletion impact.
 | 400 | Correct the payload. Read the error message and schema. |
 | 401 | Replace an invalid, expired, or revoked credential. |
 | 403 | Check the token scope or required authentication step. |
-| 404 | Check the ID and membership. Inaccessible household objects also return 404. |
+| 404 | Check the ID and membership. Inaccessible household objects also return 404. So does a write that refers to a record that does not exist, and a path that names no API route. |
+| 405 | Use a method from the `Allow` header. |
 | 409 | Read the conflict details and current state before trying again. |
 | 429 | Respect `Retry-After` when supplied. |
 | 5xx or network error | Read current state before retrying a write with an unknown outcome. |
 
+Most requests must finish in 30 seconds. An attachment upload or download, a household export, and a household import have 15 minutes.
+
 Account routes add these cases:
 
 - `PATCH /me` with a new `email` stores it as `pending_email` when the instance can send mail. `email` changes when the confirmation link is followed.
+- `PATCH /me` applies `display_name` and `email` together. When the address is refused, the name does not change.
+- `PATCH /admin/accounts/{userID}` applies `is_admin` and `disabled` together. When one is refused, neither changes.
 - `POST /auth/email/verify` needs a session of the account that asked for the link. Another account gets 403 `wrong_account`.
 - 409 `email_reserved` means the address is the one `UPKEEPD_ADMIN_EMAIL` names. No account can take it.
 - `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.

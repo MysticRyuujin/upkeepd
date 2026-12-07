@@ -238,9 +238,9 @@ func (s *Server) handleUpdateAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var body struct {
-		Title string  `json:"title"`
-		Note  string  `json:"note"`
-		URL   *string `json:"url"`
+		Title optional[string] `json:"title"`
+		Note  optional[string] `json:"note"`
+		URL   *string          `json:"url"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, r, s.log, err)
@@ -252,12 +252,25 @@ func (s *Server) handleUpdateAttachment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	row, err := s.attachments.UpdateDetails(r.Context(), householdID, attachmentID, body.Title, body.Note, body.URL)
+	row, err := s.attachments.UpdateDetails(
+		r.Context(), householdID, attachmentID, clearable(body.Title), clearable(body.Note), body.URL)
 	if err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, attachmentView(row))
+}
+
+// clearable maps an optional field to the service's form: nil keeps the
+// stored value, and an empty string clears it, which is what null asks for.
+func clearable(field optional[string]) *string {
+	if !field.Set {
+		return nil
+	}
+	if field.Value == nil {
+		return new(string)
+	}
+	return field.Value
 }
 
 func (s *Server) handleDeleteAttachment(w http.ResponseWriter, r *http.Request) {

@@ -1675,3 +1675,99 @@ func TestAssetArchivedAtIsNullUntilArchived(t *testing.T) {
 		t.Errorf("archived_at after archiving = %v, want a real timestamp", body["archived_at"])
 	}
 }
+
+func TestAttachmentPatchKeepsOmittedFields(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	asset := c.createAsset(hh, map[string]any{"name": "Furnace"})
+
+	resp, body := c.upload(hh, "asset_id", asset, "IMG_4821.txt", "text/plain", "MODEL XR14")
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload = %d %v", resp.StatusCode, body)
+	}
+	path := "/api/v1/households/" + hh + "/attachments/" + body["id"].(string)
+
+	if resp, body := c.do(http.MethodPatch, path, map[string]any{
+		"title": "Model plate", "note": "Left side, behind the panel.",
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("set both = %d %v", resp.StatusCode, body)
+	}
+
+	resp, body = c.do(http.MethodPatch, path, map[string]any{"title": "Serial plate"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("title only = %d %v", resp.StatusCode, body)
+	}
+	if body["title"] != "Serial plate" || body["note"] != "Left side, behind the panel." {
+		t.Errorf("after a title-only patch: title %v, note %v, want the note kept", body["title"], body["note"])
+	}
+
+	resp, body = c.do(http.MethodPatch, path, map[string]any{"note": "Right side."})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("note only = %d %v", resp.StatusCode, body)
+	}
+	if body["title"] != "Serial plate" || body["note"] != "Right side." {
+		t.Errorf("after a note-only patch: title %v, note %v, want the title kept", body["title"], body["note"])
+	}
+
+	// Null and the empty string both clear a field, and only the one named.
+	resp, body = c.do(http.MethodPatch, path, map[string]any{"note": nil})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("null note = %d %v", resp.StatusCode, body)
+	}
+	if body["title"] != "Serial plate" || body["note"] != nil {
+		t.Errorf("after a null note: title %v, note %v, want only the note cleared", body["title"], body["note"])
+	}
+	resp, body = c.do(http.MethodPatch, path, map[string]any{"title": ""})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("empty title = %d %v", resp.StatusCode, body)
+	}
+	if body["title"] != nil {
+		t.Errorf("after an empty title: title %v, want null", body["title"])
+	}
+}
+
+func TestSnoozeErrorsKeepTheirStatus(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+
+	resp, task := c.do(http.MethodPost, "/api/v1/households/"+hh+"/tasks", map[string]any{
+		"title": "Replace the filter",
+		"schedule": map[string]any{
+			"kind": "after_completion", "local_time": "09:00", "interval_days": 90,
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create task = %d %v", resp.StatusCode, task)
+	}
+	occID := c.firstOccurrence(hh, task["id"].(string))
+	base := "/api/v1/households/" + hh + "/occurrences/"
+
+	resp, body := c.do(http.MethodPost, base+uuid.NewString()+"/snooze", map[string]any{"days": 1})
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("snooze an unknown occurrence = %d %v, want 404", resp.StatusCode, body)
+	}
+
+	// The clock is fixed at 2026-09-01.
+	resp, body = c.do(http.MethodPost, base+occID+"/snooze", map[string]any{"until": "2026-08-01T00:00:00Z"})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("snooze into the past = %d %v, want 400", resp.StatusCode, body)
+	}
+	if detail, _ := body["error"].(map[string]any); detail["message"] != "snooze until 2026-08-01T00:00:00Z is not in the future" {
+		t.Errorf("message = %v", detail["message"])
+	}
+
+	resp, body = c.do(http.MethodPost, base+occID+"/snooze", map[string]any{"days": 100000000})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("snooze for a hundred million days = %d %v, want 400", resp.StatusCode, body)
+	}
+
+	if resp, body := c.do(http.MethodPost, base+occID+"/skip", map[string]any{}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("skip = %d %v", resp.StatusCode, body)
+	}
+	resp, body = c.do(http.MethodPost, base+occID+"/snooze", map[string]any{"days": 1})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("snooze a skipped occurrence = %d %v, want 400", resp.StatusCode, body)
+	}
+}

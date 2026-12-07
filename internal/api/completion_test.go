@@ -215,8 +215,10 @@ func TestCompletionPageIsHardened(t *testing.T) {
 	if cc := resp.Header.Get("Cache-Control"); !strings.Contains(cc, "no-store") {
 		t.Errorf("Cache-Control = %q, want no-store", cc)
 	}
-	if rp := resp.Header.Get("Referrer-Policy"); rp != "no-referrer" {
-		t.Errorf("Referrer-Policy = %q, want no-referrer", rp)
+	// same-origin still sends nothing to another origin. no-referrer would
+	// make the form post "Origin: null"; see the plain-http test below.
+	if rp := resp.Header.Get("Referrer-Policy"); rp != "same-origin" {
+		t.Errorf("Referrer-Policy = %q, want same-origin", rp)
 	}
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
 		t.Errorf("CSP = %q, want default-src 'none'", csp)
@@ -273,6 +275,54 @@ func TestPostOnCompletionLinkCompletesAndIsIdempotent(t *testing.T) {
 	}
 	if !strings.Contains(page, "Already done") {
 		t.Errorf("a replayed completion was not reported as already done: %s", page)
+	}
+}
+
+// A browser on plain http sends no Sec-Fetch-Site, so the form's POST is
+// judged by its Origin alone. What Origin a form carries follows the page's
+// referrer policy: the page's own origin under same-origin, and "null" under
+// no-referrer, which no origin check can tell from a cross-site page.
+func TestCompletionFormWorksOverPlainHTTP(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+	c.seedTask(hh, "Bins out")
+
+	url := c.feedFor(hh, true)
+	_, raw := c.fetch(http.MethodGet, url[strings.Index(url, "/feed/"):])
+	token := completionLinkPattern.FindStringSubmatch(unfold(raw))[1]
+
+	page, _ := c.fetch(http.MethodGet, "/d/"+token)
+	if page.StatusCode != http.StatusOK {
+		t.Fatalf("GET page = %d", page.StatusCode)
+	}
+
+	post := func(origin string) (int, string) {
+		req, _ := http.NewRequest(http.MethodPost, c.server.URL+"/d/"+token, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	if status, _ := post("null"); status != http.StatusForbidden {
+		t.Errorf("POST with Origin: null = %d, want 403", status)
+	}
+
+	origins := map[string]string{"same-origin": "http://upkeepd.test", "no-referrer": "null"}
+	origin, ok := origins[page.Header.Get("Referrer-Policy")]
+	if !ok {
+		t.Fatalf("Referrer-Policy = %q, and this test does not know what Origin a form sends under it",
+			page.Header.Get("Referrer-Policy"))
+	}
+	status, body := post(origin)
+	if status != http.StatusOK || !strings.Contains(body, "Done") {
+		t.Errorf("the page's own form over plain http = %d, want 200 Done", status)
 	}
 }
 

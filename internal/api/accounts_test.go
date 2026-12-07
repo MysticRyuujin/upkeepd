@@ -729,6 +729,52 @@ func TestADisabledAdminDoesNotCountAsCover(t *testing.T) {
 	}
 }
 
+// One request that demotes and disables an administrator applies both. As
+// two separate writes the disable would land first, and the demotion would
+// then be refused for leaving one usable administrator.
+func TestAdminPatchAppliesBothChangesTogether(t *testing.T) {
+	c := newTestServer(t)
+	first := c.register()
+	c.grantAdmin(first)
+
+	second := c.secondClient()
+	secondID := second.register()
+	c.grantAdmin(secondID)
+
+	resp, body := c.do(http.MethodPatch, "/api/v1/admin/accounts/"+secondID,
+		map[string]any{"is_admin": false, "disabled": true})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("demote and disable = %d %v", resp.StatusCode, body)
+	}
+	if body["is_admin"] != false || body["disabled"] != true {
+		t.Errorf("is_admin %v, disabled %v, want false and true", body["is_admin"], body["disabled"])
+	}
+
+	// A disabled administrator is not cover, so taking the role from one
+	// while enabling the account leaves the same single usable administrator.
+	c.grantAdmin(secondID)
+	resp, body = c.do(http.MethodPatch, "/api/v1/admin/accounts/"+secondID,
+		map[string]any{"is_admin": false, "disabled": false})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("demote and enable = %d %v", resp.StatusCode, body)
+	}
+	if body["is_admin"] != false || body["disabled"] != false {
+		t.Errorf("is_admin %v, disabled %v, want false and false", body["is_admin"], body["disabled"])
+	}
+}
+
+func TestAdminTestMailAcceptsNoBody(t *testing.T) {
+	c := newTestServer(t)
+	c.grantAdmin(c.register())
+
+	// No relay is configured, so reaching the mailer is a 503. A 400 means
+	// the missing body was refused before that.
+	resp, body := c.do(http.MethodPost, "/api/v1/admin/mail/test", nil)
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("test mail with no body = %d %v, want 503", resp.StatusCode, body)
+	}
+}
+
 // An outage is not a guess. Recording a transient failure as a wrong password
 // lets a database wobble spend an account's whole throttle budget.
 func TestOnlyWrongPasswordsCountAgainstTheThrottle(t *testing.T) {
@@ -1305,7 +1351,7 @@ func TestCredentialWritesAfterAResetAreRefused(t *testing.T) {
 				"a-long-enough-password", "another-long-password")
 		},
 		"email change": func(u dbgen.User) error {
-			_, err := c.srv.profiles.UpdateEmail(ctx, u, "late-"+victim, false)
+			_, err := c.srv.profiles.Update(ctx, u, nil, new("late-"+victim), false)
 			return err
 		},
 	}

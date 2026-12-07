@@ -168,37 +168,58 @@ func (a *Admin) Stats(ctx context.Context) (InstanceStats, error) {
 	return out, err
 }
 
-// SetAdmin grants or revokes instance administration.
-func (a *Admin) SetAdmin(ctx context.Context, actor, target uuid.UUID, admin bool) (dbgen.User, error) {
-	if actor == target && !admin {
-		// Standing down as the only admin is the same mistake as removing the
-		// last one, and it is easier to make.
-		return dbgen.User{}, ErrSelfTarget
+// UpdateAccount grants or revokes instance administration, locks or unlocks
+// the account, or both. A nil field is left alone. Both changes apply in one
+// transaction, so a refused one does not leave the other behind.
+func (a *Admin) UpdateAccount(ctx context.Context, actor, target uuid.UUID, admin, disabled *bool) error {
+	// Standing down as the only admin is the same mistake as removing the
+	// last one, and it is easier to make.
+	if actor == target && (admin != nil && !*admin || disabled != nil && *disabled) {
+		return ErrSelfTarget
 	}
 
-	var out dbgen.User
-	err := a.db.Unscoped(ctx, func(tx pgx.Tx) error {
+	return a.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// The same lock registration takes to decide the first administrator.
 		// Counting admins and then writing are two statements, and without it
 		// two demotions of the last two both see a count of two and both
-		// succeed, leaving an instance nobody can administer.
+		// succeed, leaving an instance nobody can administer. Disabling the
+		// last administrator is the same invariant.
 		if err := q.LockBootstrap(ctx); err != nil {
 			return err
 		}
 
-		if !admin {
-			user, err := q.GetUserByID(ctx, target)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
+		// The demotion first: after it the account no longer counts as an
+		// administrator, so disabling it in the same request is not refused
+		// for leaving one fewer.
+		if admin != nil {
+			if err := a.setAdmin(ctx, q, target, *admin); err != nil {
 				return err
 			}
-			if a.isConfigured(user.Email) {
-				return ErrConfiguredAdmin
-			}
+		}
+		if disabled != nil {
+			return a.setDisabled(ctx, q, target, *disabled)
+		}
+		return nil
+	})
+}
+
+func (a *Admin) setAdmin(ctx context.Context, q *dbgen.Queries, target uuid.UUID, admin bool) error {
+	if !admin {
+		user, err := q.GetUserByID(ctx, target)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if a.isConfigured(user.Email) {
+			return ErrConfiguredAdmin
+		}
+		// A disabled administrator is not one of the counted, so demoting
+		// that account leaves the count where it was.
+		if user.IsAdmin && !user.DisabledAt.Valid {
 			admins, err := q.CountAdmins(ctx)
 			if err != nil {
 				return err
@@ -207,74 +228,54 @@ func (a *Admin) SetAdmin(ctx context.Context, actor, target uuid.UUID, admin boo
 				return ErrLastAdmin
 			}
 		}
+	}
 
-		user, err := q.SetUserAdmin(ctx, dbgen.SetUserAdminParams{ID: target, IsAdmin: admin})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		out = user
-		return err
-	})
-	return out, err
+	_, err := q.SetUserAdmin(ctx, dbgen.SetUserAdminParams{ID: target, IsAdmin: admin})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
 }
 
-// SetDisabled locks or unlocks an account.
+// setDisabled locks or unlocks an account.
 //
 // Disabling revokes live sessions as well as barring login. Leaving them
 // running would mean a disabled account keeps working until its cookie
 // expires, which is not what anyone means by disabled.
-func (a *Admin) SetDisabled(ctx context.Context, actor, target uuid.UUID, disabled bool) (dbgen.User, error) {
-	if actor == target && disabled {
-		return dbgen.User{}, ErrSelfTarget
-	}
-
-	var out dbgen.User
-	err := a.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
-
-		// Disabling the last administrator is the same invariant as demoting
-		// them, so it contends on the same lock.
-		if err := q.LockBootstrap(ctx); err != nil {
-			return err
-		}
-
-		if disabled {
-			target, err := q.GetUserByID(ctx, target)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			if err != nil {
-				return err
-			}
-			if a.isConfigured(target.Email) {
-				return ErrConfiguredAdmin
-			}
-			if target.IsAdmin {
-				admins, err := q.CountAdmins(ctx)
-				if err != nil {
-					return err
-				}
-				if admins <= 1 {
-					return ErrLastAdmin
-				}
-			}
-		}
-
-		user, err := q.SetUserDisabled(ctx, dbgen.SetUserDisabledParams{ID: target, Disabled: disabled})
+func (a *Admin) setDisabled(ctx context.Context, q *dbgen.Queries, target uuid.UUID, disabled bool) error {
+	if disabled {
+		user, err := q.GetUserByID(ctx, target)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		out = user
-
-		if disabled {
-			return q.RevokeUserSessions(ctx, target)
+		if a.isConfigured(user.Email) {
+			return ErrConfiguredAdmin
 		}
-		return nil
-	})
-	return out, err
+		if user.IsAdmin {
+			admins, err := q.CountAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			if admins <= 1 {
+				return ErrLastAdmin
+			}
+		}
+	}
+
+	_, err := q.SetUserDisabled(ctx, dbgen.SetUserDisabledParams{ID: target, Disabled: disabled})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if disabled {
+		return q.RevokeUserSessions(ctx, target)
+	}
+	return nil
 }
 
 // ResetSecondFactor clears an account's two-factor enrolment.

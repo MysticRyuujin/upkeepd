@@ -20,10 +20,15 @@ import (
 func completionHeaders(w http.ResponseWriter) {
 	h := w.Header()
 	// The token is in the URL, so nothing about this page may be stored or
-	// passed on: no-store keeps it out of shared caches, and no-referrer keeps
-	// it out of the Referer of anything the page loads.
+	// passed on: no-store keeps it out of shared caches, and the referrer
+	// policy keeps it out of the Referer of anything on another origin.
+	//
+	// same-origin, not no-referrer: under no-referrer a browser sends the
+	// form's POST with "Origin: null". Over https Sec-Fetch-Site still
+	// identifies the request, but a browser omits that header on plain http,
+	// and then the origin check refused the page's own button.
 	h.Set("Cache-Control", "no-store, no-cache, must-revalidate, private")
-	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Referrer-Policy", "same-origin")
 	// The page loads nothing at all, so the policy can say exactly that. A
 	// third-party asset here would leak the URL to whoever served it.
 	h.Set("Content-Security-Policy",

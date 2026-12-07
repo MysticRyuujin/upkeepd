@@ -469,8 +469,11 @@ RETURNING *;
 
 -- name: UpdateAttachmentDetails :one
 UPDATE attachments
-SET title = $3, note = $4, link_url = COALESCE($5, link_url), updated_at = now()
-WHERE household_id = $1 AND id = $2
+SET title = CASE WHEN sqlc.arg(set_title)::boolean THEN sqlc.narg(title) ELSE title END,
+    note = CASE WHEN sqlc.arg(set_note)::boolean THEN sqlc.narg(note) ELSE note END,
+    link_url = COALESCE(sqlc.narg(link_url), link_url),
+    updated_at = now()
+WHERE household_id = sqlc.arg(household_id) AND id = sqlc.arg(id)
 RETURNING *;
 
 -- name: GetAttachment :one

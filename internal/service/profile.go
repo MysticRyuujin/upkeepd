@@ -75,28 +75,9 @@ var (
 	ErrEmailUnchanged = errors.New("that is already your email address")
 )
 
-// UpdateName renames the account.
-func (p *Profiles) UpdateName(ctx context.Context, userID uuid.UUID, displayName string) (dbgen.User, error) {
-	name, err := requiredText(displayName, "display name", 200)
-	if err != nil {
-		return dbgen.User{}, err
-	}
-
-	var out dbgen.User
-	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
-		var err error
-		out, err = dbgen.New(tx).UpdateProfile(ctx, dbgen.UpdateProfileParams{
-			ID: userID, DisplayName: name,
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	})
-	return out, err
-}
-
-// UpdateEmail changes the address on the account.
+// Update renames the account, changes its address, or both. A nil field is
+// left alone. Both changes apply in one transaction, so a refused address
+// does not leave the new name behind.
 //
 // confirm says whether a confirmation link can be mailed. When it can, the new
 // address is only recorded as pending, and the account keeps its current
@@ -106,20 +87,42 @@ func (p *Profiles) UpdateName(ctx context.Context, userID uuid.UUID, displayName
 // When no link can be sent the change applies at once and starts unverified,
 // whatever the old address was. Carrying the old flag across would let a typo
 // silently become "verified".
-func (p *Profiles) UpdateEmail(
-	ctx context.Context, user dbgen.User, email string, confirm bool,
+func (p *Profiles) Update(
+	ctx context.Context, user dbgen.User, displayName, emailIn *string, confirm bool,
 ) (dbgen.User, error) {
-	email, err := NormalizeEmail(email)
-	if err != nil {
-		return dbgen.User{}, err
+	var name, email string
+	var err error
+	if displayName != nil {
+		if name, err = requiredText(*displayName, "display name", 200); err != nil {
+			return dbgen.User{}, err
+		}
 	}
-	if isReservedEmail(p.configuredEmail, email) {
-		return dbgen.User{}, ErrEmailReserved
+	if emailIn != nil {
+		if email, err = NormalizeEmail(*emailIn); err != nil {
+			return dbgen.User{}, err
+		}
+		if isReservedEmail(p.configuredEmail, email) {
+			return dbgen.User{}, ErrEmailReserved
+		}
 	}
 
 	var out dbgen.User
 	err = p.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
+
+		if displayName != nil {
+			var err error
+			out, err = q.UpdateProfile(ctx, dbgen.UpdateProfileParams{ID: user.ID, DisplayName: name})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+		}
+		if emailIn == nil {
+			return nil
+		}
 
 		// The address is what a reset link and an SSO sign-in match on, so
 		// changing it is a credential write. The user row is locked before

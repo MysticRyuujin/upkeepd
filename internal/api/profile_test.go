@@ -84,6 +84,29 @@ func TestRenameYourself(t *testing.T) {
 	}
 }
 
+func TestRefusedEmailChangeLeavesTheNameAlone(t *testing.T) {
+	c := newTestServer(t)
+	taken := c.registerEmail()
+
+	other := c.secondClient()
+	other.register()
+	_, before := other.do(http.MethodGet, "/api/v1/me", nil)
+	name := before["user"].(map[string]any)["display_name"]
+
+	resp, body := other.do(http.MethodPatch, "/api/v1/me", map[string]any{
+		"display_name": "Renamed Person",
+		"email":        taken,
+	})
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("name and a taken address = %d %v, want 409", resp.StatusCode, body)
+	}
+
+	_, after := other.do(http.MethodGet, "/api/v1/me", nil)
+	if got := after["user"].(map[string]any)["display_name"]; got != name {
+		t.Errorf("display_name = %v after a refused request, want %v", got, name)
+	}
+}
+
 // TestChangingYourEmailUnverifiesIt covers the rule that keeps verification
 // meaningful: an address nobody has proved reachable must not inherit the old
 // one's confirmed flag, or a typo silently becomes "verified".
@@ -547,7 +570,7 @@ func TestRelayAndProviderSettingsRefuseAnAPIToken(t *testing.T) {
 // is configured, and returns the link that would have been mailed.
 func (c *client) requestEmailChange(userID, to string) string {
 	c.t.Helper()
-	user, err := c.srv.profiles.UpdateEmail(context.Background(), c.userRow(userID), to, true)
+	user, err := c.srv.profiles.Update(context.Background(), c.userRow(userID), nil, new(to), true)
 	if err != nil {
 		c.t.Fatalf("UpdateEmail: %v", err)
 	}
@@ -642,12 +665,12 @@ func TestPendingEmailChangeRules(t *testing.T) {
 	other := c.secondClient()
 	other.register()
 	taken := other.me()["email"].(string)
-	if _, err := c.srv.profiles.UpdateEmail(ctx, c.userRow(userID.String()), taken, true); !errors.Is(err, service.ErrEmailTaken) {
+	if _, err := c.srv.profiles.Update(ctx, c.userRow(userID.String()), nil, new(taken), true); !errors.Is(err, service.ErrEmailTaken) {
 		t.Errorf("request an address in use = %v, want ErrEmailTaken", err)
 	}
 
 	c.requestEmailChange(userID.String(), "next-"+uuid.NewString()+"@example.com")
-	user, err := c.srv.profiles.UpdateEmail(ctx, c.userRow(userID.String()), original, true)
+	user, err := c.srv.profiles.Update(ctx, c.userRow(userID.String()), nil, new(original), true)
 	if err != nil {
 		t.Fatalf("withdraw: %v", err)
 	}

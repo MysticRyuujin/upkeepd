@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"net"
+	netmail "net/mail"
 	"net/smtp"
 	"strings"
 	"time"
@@ -40,8 +42,19 @@ type Message struct {
 // a captured copy would keep sending to the old one until a restart.
 type Sender struct {
 	config func() config.SMTP
-	dial   func(cfg config.SMTP, addr string) (*smtp.Client, error)
+	dial   func(cfg config.SMTP, addr string, dialTimeout, sendTimeout time.Duration) (*smtp.Client, error)
+
+	dialTimeout time.Duration
+	sendTimeout time.Duration
 }
+
+// A relay that accepts a connection and then says nothing would otherwise
+// hold the sending goroutine, and whatever slot it occupies, for good.
+const (
+	defaultDialTimeout = 10 * time.Second
+	// For the whole exchange, from the greeting to QUIT.
+	defaultSendTimeout = 60 * time.Second
+)
 
 // New builds a sender from a configuration source. A source returning a zero
 // config produces a sender whose Send always returns ErrNotConfigured, so
@@ -50,7 +63,7 @@ func New(source func() config.SMTP) *Sender {
 	if source == nil {
 		source = func() config.SMTP { return config.SMTP{} }
 	}
-	s := &Sender{config: source}
+	s := &Sender{config: source, dialTimeout: defaultDialTimeout, sendTimeout: defaultSendTimeout}
 	s.dial = dialReal
 	return s
 }
@@ -74,15 +87,24 @@ func tlsConfigFor(cfg config.SMTP) *tls.Config {
 	}
 }
 
-func dialReal(cfg config.SMTP, addr string) (*smtp.Client, error) {
-	if cfg.TLS == config.TLSImplicit {
-		conn, err := tls.Dial("tcp", addr, tlsConfigFor(cfg))
-		if err != nil {
-			return nil, err
-		}
-		return smtp.NewClient(conn, cfg.Host)
+func dialReal(cfg config.SMTP, addr string, dialTimeout, sendTimeout time.Duration) (*smtp.Client, error) {
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).Dial("tcp", addr)
+	if err != nil {
+		return nil, err
 	}
-	return smtp.Dial(addr)
+	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if cfg.TLS == config.TLSImplicit {
+		conn = tls.Client(conn, tlsConfigFor(cfg))
+	}
+	client, err := smtp.NewClient(conn, cfg.Host)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return client, nil
 }
 
 // Send delivers one message. It blocks, so callers on a request path should
@@ -101,8 +123,7 @@ func (s *Sender) Send(ctx context.Context, msg Message) error {
 
 	select {
 	case <-ctx.Done():
-		// The goroutine finishes on its own; abandoning it leaks nothing more
-		// than one connection the relay will time out.
+		// The goroutine finishes on its own: the connection deadline ends it.
 		return ctx.Err()
 	case err := <-done:
 		return err
@@ -110,7 +131,7 @@ func (s *Sender) Send(ctx context.Context, msg Message) error {
 }
 
 func (s *Sender) send(cfg config.SMTP, msg Message) error {
-	client, err := s.dial(cfg, cfg.Addr())
+	client, err := s.dial(cfg, cfg.Addr(), s.dialTimeout, s.sendTimeout)
 	if err != nil {
 		return fmt.Errorf("mail: connect to %s: %w", cfg.Addr(), err)
 	}
@@ -166,7 +187,9 @@ func (s *Sender) compose(cfg config.SMTP, msg Message) []byte {
 
 	from := cfg.From
 	if cfg.FromName != "" {
-		from = fmt.Sprintf("%s <%s>", mime.QEncoding.Encode("utf-8", sanitizeHeader(cfg.FromName)), cfg.From)
+		// Address.String quotes or encodes the name, so a comma or a quote in
+		// it cannot split the header into two addresses.
+		from = (&netmail.Address{Name: sanitizeHeader(cfg.FromName), Address: cfg.From}).String()
 	}
 
 	fmt.Fprintf(&b, "From: %s\r\n", from)

@@ -2337,26 +2337,33 @@ func (q *Queries) UpdateAssetType(ctx context.Context, arg UpdateAssetTypeParams
 
 const updateAttachmentDetails = `-- name: UpdateAttachmentDetails :one
 UPDATE attachments
-SET title = $3, note = $4, link_url = COALESCE($5, link_url), updated_at = now()
-WHERE household_id = $1 AND id = $2
+SET title = CASE WHEN $1::boolean THEN $2 ELSE title END,
+    note = CASE WHEN $3::boolean THEN $4 ELSE note END,
+    link_url = COALESCE($5, link_url),
+    updated_at = now()
+WHERE household_id = $6 AND id = $7
 RETURNING id, household_id, asset_id, task_id, filename, content_type, byte_size, checksum, storage_key, link_url, title, note, uploaded_by, created_at, updated_at
 `
 
 type UpdateAttachmentDetailsParams struct {
-	HouseholdID uuid.UUID `json:"household_id"`
-	ID          uuid.UUID `json:"id"`
+	SetTitle    bool      `json:"set_title"`
 	Title       *string   `json:"title"`
+	SetNote     bool      `json:"set_note"`
 	Note        *string   `json:"note"`
 	LinkUrl     *string   `json:"link_url"`
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
 }
 
 func (q *Queries) UpdateAttachmentDetails(ctx context.Context, arg UpdateAttachmentDetailsParams) (Attachment, error) {
 	row := q.db.QueryRow(ctx, updateAttachmentDetails,
-		arg.HouseholdID,
-		arg.ID,
+		arg.SetTitle,
 		arg.Title,
+		arg.SetNote,
 		arg.Note,
 		arg.LinkUrl,
+		arg.HouseholdID,
+		arg.ID,
 	)
 	var i Attachment
 	err := row.Scan(

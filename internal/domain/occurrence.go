@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -112,12 +113,15 @@ func (o *Occurrence) Transition(to OccurrenceState) error {
 	return nil
 }
 
+// ErrSnoozeNotFuture rejects a snooze that would end at once.
+var ErrSnoozeNotFuture = errors.New("invalid snooze")
+
 // Snooze suppresses reminders until until. It never changes DueAt, because
 // the recurrence anchor must stay where it is: snoozing a bin-day reminder
 // does not move bin day. Rescheduling is a separate, explicit operation.
 func (o *Occurrence) Snooze(until time.Time, now time.Time) error {
 	if !until.After(now) {
-		return fmt.Errorf("snooze until %s is not in the future", until.Format(time.RFC3339))
+		return fmt.Errorf("%w: snooze until %s is not in the future", ErrSnoozeNotFuture, until.Format(time.RFC3339))
 	}
 	if err := o.Transition(StateSnoozed); err != nil {
 		return err

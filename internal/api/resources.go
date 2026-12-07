@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -900,6 +901,9 @@ func (s *Server) handleSkip(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, occ)
 }
 
+// maxSnoozeDays keeps a snooze inside what a timestamp column can hold.
+const maxSnoozeDays = 3650
+
 func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 	householdID, occID, _, err := s.occurrenceFromPath(r)
 	if err != nil {
@@ -920,6 +924,9 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case body.Until != nil:
 		until = *body.Until
+	case body.Days > maxSnoozeDays:
+		writeError(w, r, s.log, badRequest("days must not exceed %d", maxSnoozeDays))
+		return
 	case body.Days > 0:
 		until = s.clock.Now().AddDate(0, 0, body.Days)
 	default:
@@ -934,15 +941,19 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 	}
 
 	occ, err := s.tasks.Snooze(r.Context(), householdID, occID, until)
-	if err != nil {
-		if err.Error() != "" && errors.Is(err, service.ErrNotFound) {
-			writeError(w, r, s.log, err)
-			return
-		}
-		// %v, not %w: writeError tests for *domain.TransitionError before it
-		// tests for errBadRequest, so wrapping the cause here would turn a
-		// snooze on a resolved occurrence from 400 into 409.
-		writeError(w, r, s.log, fmt.Errorf("%w: %v", errBadRequest, err)) //nolint:errorlint
+	var transition *domain.TransitionError
+	switch {
+	case errors.Is(err, domain.ErrSnoozeNotFuture):
+		writeError(w, r, s.log, badRequest("%s",
+			strings.TrimPrefix(err.Error(), domain.ErrSnoozeNotFuture.Error()+": ")))
+		return
+	case errors.As(err, &transition):
+		// A snooze on a resolved occurrence stays a 400 here, not the 409
+		// writeError gives a transition.
+		writeError(w, r, s.log, badRequest("%s", transition.Error()))
+		return
+	case err != nil:
+		writeError(w, r, s.log, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, occ)

@@ -12,6 +12,17 @@ info:
     Every household-scoped path enforces membership. A caller who is not a
     member receives `404`, not `403`: a distinct "forbidden" would confirm that
     the identifier names a real household.
+
+    Errors under `/api/v1` use the `Error` envelope, except on the OAuth and
+    SSO callbacks, which answer a browser with a page. That includes a path
+    that names no route (`404 not_found`) and a method a route does not accept
+    (`405 method_not_allowed`, with an `Allow` header). A write that refers to
+    a record that does not exist returns `404 not_found`. A delete of a
+    record that is still in use returns `409 in_use`. A value the database
+    refuses returns `400 invalid_input`.
+
+    Most requests must finish in 30 seconds. An attachment upload or download,
+    a household export, and a household import have 15 minutes.
   license:
     name: AGPL-3.0-or-later
     identifier: AGPL-3.0-or-later
@@ -621,7 +632,8 @@ paths:
       description: >
         Your name, your address, or both. Distinct from the admin routes,
         which are about other people's accounts: renaming yourself needs no
-        privilege beyond being signed in.
+        privilege beyond being signed in. Both changes apply together: when
+        the address is refused, the name does not change.
 
         Where mail is configured, a new address is stored as `pending_email`
         and a confirmation link is sent to it. `email` changes only when that
@@ -1901,13 +1913,21 @@ paths:
               type: object
               properties:
                 until: { type: string, format: date-time }
-                days: { type: integer, minimum: 1 }
+                days: { type: integer, minimum: 1, maximum: 3650 }
       responses:
         "200":
           description: Snoozed
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Occurrence" }
+        "400":
+          description: >
+            The time is not in the future, `days` is too large, or the
+            occurrence is already resolved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /agenda:
     get:
@@ -2145,8 +2165,9 @@ paths:
       summary: Edit an attachment
       description: >
         Changes the name or note. For a link attachment, it can also change
-        the URL. Stored file bytes stay immutable. An empty title falls back
-        to the filename or URL.
+        the URL. Stored file bytes stay immutable. An omitted field keeps its
+        value. `null` or an empty string clears `title` or `note`. A cleared
+        title falls back to the filename or URL.
       requestBody:
         required: true
         content:
@@ -2154,8 +2175,8 @@ paths:
             schema:
               type: object
               properties:
-                title: { type: string, maxLength: 200 }
-                note: { type: string, maxLength: 2000 }
+                title: { type: string, maxLength: 200, nullable: true }
+                note: { type: string, maxLength: 2000, nullable: true }
                 url:
                   type: string
                   maxLength: 2000
@@ -2723,6 +2744,7 @@ paths:
         Disabling revokes live sessions as well as barring login. Three guards
         stop an instance locking itself out, each a 409: you cannot disable
         your own account, remove the last administrator, or delete yourself.
+        Both fields apply together: when one is refused, neither changes.
       requestBody:
         required: true
         content:
@@ -3253,7 +3275,9 @@ paths:
     post:
       tags: [admin]
       summary: Send a test message
+      description: The body is optional. With no body, the message goes to the caller.
       requestBody:
+        required: false
         content:
           application/json:
             schema:
@@ -3757,7 +3781,7 @@ components:
             code:
               type: string
               description: A stable identifier to branch on, rather than the prose.
-              examples: [not_found, weak_password, invalid_state, throttled]
+              examples: [not_found, weak_password, invalid_state, throttled, method_not_allowed]
             message: { type: string }
             field: { type: string }
 

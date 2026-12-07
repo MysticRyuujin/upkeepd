@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/MysticRyuujin/upkeepd/internal/auth"
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
 	"github.com/MysticRyuujin/upkeepd/internal/mail"
@@ -36,6 +39,7 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 	field := ""
 
 	var transition *domain.TransitionError
+	var pgErr *pgconn.PgError
 
 	switch {
 	case errors.Is(err, service.ErrNotFound):
@@ -264,6 +268,37 @@ func writeError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		// says "the caller can fix this", not a phrase to show them.
 		status, code = http.StatusBadRequest, "bad_request"
 		message = strings.TrimPrefix(err.Error(), errBadRequest.Error()+": ")
+
+	case errors.As(err, &pgErr):
+		// Last, so a service that names the cause keeps its own message. The
+		// messages are fixed: the driver's text carries constraint names.
+		switch {
+		case pgErr.Code == pgRestrictViolation,
+			pgErr.Code == pgForeignKeyViolation && r.Method == http.MethodDelete:
+			// A delete is refused for what still refers to the row, not for
+			// something missing.
+			status, code = http.StatusConflict, "in_use"
+			message = "Something else still uses this, so it cannot be deleted."
+		case pgErr.Code == pgForeignKeyViolation:
+			status, code = http.StatusNotFound, "not_found"
+			message = "Something this request refers to does not exist."
+		case pgErr.Code == pgCheckViolation:
+			status, code = http.StatusBadRequest, "invalid_input"
+			message = "A value in this request is not allowed."
+		case pgErr.Code == pgNumericOutOfRange:
+			status, code = http.StatusBadRequest, "invalid_input"
+			message = "A number in this request is out of range."
+		}
+	}
+
+	if pgErr != nil && status < 500 {
+		// A refused write can also be a server defect, and the response no
+		// longer says which constraint it was.
+		log.WarnContext(r.Context(), "database refused a write",
+			"error", err,
+			"path", RedactPath(r.URL.Path),
+			"method", r.Method,
+		)
 	}
 
 	if status >= 500 {
@@ -296,6 +331,37 @@ func writeJSONError(
 	}
 	writeJSON(w, status, body)
 }
+
+// handleAPINotFound and handleAPIMethodNotAllowed replace the router's
+// plain-text defaults, so a client that parses every API response as the
+// error envelope can parse these too.
+func handleAPINotFound(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusNotFound, errorEnvelope{Error: APIError{Code: "not_found", Message: "Not found."}})
+}
+
+func handleAPIMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	// The router's own handler sets Allow, and a custom one is not told the
+	// methods, so they are found by asking the router again.
+	routes := chi.RouteContext(r.Context()).Routes
+	for _, method := range []string{
+		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+	} {
+		if routes.Match(chi.NewRouteContext(), method, r.URL.Path) {
+			w.Header().Add("Allow", method)
+		}
+	}
+	writeJSON(w, http.StatusMethodNotAllowed, errorEnvelope{
+		Error: APIError{Code: "method_not_allowed", Message: "Method not allowed."},
+	})
+}
+
+// SQLSTATE codes for a write the database refused because of its input.
+const (
+	pgForeignKeyViolation = "23503"
+	pgRestrictViolation   = "23001"
+	pgCheckViolation      = "23514"
+	pgNumericOutOfRange   = "22003"
+)
 
 // errBadRequest marks a client input problem whose message is safe to show.
 var errBadRequest = errors.New("bad request")

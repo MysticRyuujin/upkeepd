@@ -143,10 +143,12 @@ func attachmentLink(value string) (string, error) {
 
 // UpdateDetails changes an attachment's display details. It can also change
 // the URL when the attachment is a link. Stored file bytes remain immutable.
+//
+// A nil title or note keeps the stored value. An empty one clears it.
 func (a *Attachments) UpdateDetails(
-	ctx context.Context, householdID, attachmentID uuid.UUID, titleIn, noteIn string, urlIn *string,
+	ctx context.Context, householdID, attachmentID uuid.UUID, titleIn, noteIn, urlIn *string,
 ) (dbgen.Attachment, error) {
-	title, note, err := details(titleIn, noteIn)
+	title, note, err := details(derefString(titleIn), derefString(noteIn))
 	if err != nil {
 		return dbgen.Attachment{}, err
 	}
@@ -179,7 +181,10 @@ func (a *Attachments) UpdateDetails(
 
 		var err error
 		out, err = q.UpdateAttachmentDetails(ctx, dbgen.UpdateAttachmentDetailsParams{
-			HouseholdID: householdID, ID: attachmentID, Title: title, Note: note, LinkUrl: link,
+			HouseholdID: householdID, ID: attachmentID,
+			SetTitle: titleIn != nil, Title: title,
+			SetNote: noteIn != nil, Note: note,
+			LinkUrl: link,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound

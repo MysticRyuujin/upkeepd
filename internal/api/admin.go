@@ -133,21 +133,12 @@ func (s *Server) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if body.Disabled != nil {
-		if _, err := s.admin.SetDisabled(r.Context(), sess.User.ID, targetID, *body.Disabled); err != nil {
-			writeError(w, r, s.log, err)
-			return
-		}
-	}
-	if body.IsAdmin != nil {
-		if _, err := s.admin.SetAdmin(r.Context(), sess.User.ID, targetID, *body.IsAdmin); err != nil {
-			writeError(w, r, s.log, err)
-			return
-		}
+	if err := s.admin.UpdateAccount(r.Context(), sess.User.ID, targetID, body.IsAdmin, body.Disabled); err != nil {
+		writeError(w, r, s.log, err)
+		return
 	}
 
-	// Re-read rather than returning either write's result, so the response
-	// reflects both changes when both were asked for.
+	// Re-read for the summary fields a user row does not carry.
 	rows, err := s.admin.ListAccounts(r.Context())
 	if err != nil {
 		writeError(w, r, s.log, err)
@@ -209,7 +200,8 @@ func (s *Server) handleAdminTestMail(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		To string `json:"to"`
 	}
-	if err := decodeJSON(w, r, &body); err != nil {
+	// No body means "send it to me", which is what the button asks for.
+	if err := decodeOptionalJSON(w, r, &body); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}
