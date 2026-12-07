@@ -36,7 +36,6 @@ done
 
 OUT_DIR=${ARGS[0]:-./backups}
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-DEST="$OUT_DIR/upkeepd-$STAMP"
 
 ADMIN_URL=${UPKEEPD_ADMIN_DATABASE_URL:-}
 if [ -z "$ADMIN_URL" ]; then
@@ -54,32 +53,29 @@ MSG
     exit 1
 fi
 
-# A command line is readable by every user on the host through ps, so the
-# password leaves the URL and reaches libpq through the environment.
-if [[ "$ADMIN_URL" =~ ^([a-zA-Z]+://[^:/@]*):([^@]*)@(.*)$ ]]; then
-    encoded=${BASH_REMATCH[2]//\\/\\\\}
-    PGPASSWORD=$(printf '%b' "${encoded//%/\\x}")
-    export PGPASSWORD
-    ADMIN_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
-fi
+# shellcheck source=scripts/lib/pg.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/pg.sh"
+pg_split_password
 
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
+
+# A wrong data directory would otherwise give a database-only archive that
+# looks like a good backup. Upkeepd creates all three at first start.
+if [ ! -r "$DATA_DIR/instance.key" ] || [ ! -d "$DATA_DIR/attachments" ] ||
+    [ ! -d "$DATA_DIR/avatars" ]; then
+    echo "backup.sh: $DATA_DIR must hold a readable instance.key, attachments/ and avatars/." >&2
+    echo "           Set UPKEEPD_DATA_DIR to Upkeepd's data directory." >&2
+    exit 1
+fi
 
 # Refuse a live instance unless --live accepts what that costs. The app role is
 # the one Upkeepd serves with, so a connection under it is a writer that can
 # land between the two halves of this backup.
 APP_ROLE=${UPKEEPD_DB_USER:-upkeepd}
-if [ "$LIVE" -eq 0 ]; then
-    writers=$(psql "$ADMIN_URL" -tAX -c \
-        "SELECT count(*) FROM pg_stat_activity
-         WHERE usename = '$APP_ROLE' AND pid <> pg_backend_pid()" 2>/dev/null || echo "")
-    if [ -z "$writers" ]; then
-        echo "backup.sh: could not check for live writers. Use --live to skip the check." >&2
-        exit 1
-    fi
-    if [ "$writers" -gt 0 ]; then
-        cat >&2 <<MSG
-backup.sh: $writers connection(s) are open as "$APP_ROLE".
+if [ "$LIVE" -eq 0 ] &&
+    ! pg_require_no_app_connections backup.sh " Use --live to skip the check."; then
+    cat >&2 <<MSG
+backup.sh: $APP_CONNECTIONS connection(s) are open as "$APP_ROLE".
 
 An upload writes its file and then its row, and a delete removes its row and
 then its file, so a backup taken across a live instance can archive a row whose
@@ -91,14 +87,19 @@ be inconsistent:
 
   $0 --live ${ARGS[0]:-./backups}
 MSG
-        exit 1
-    fi
+    exit 1
 fi
 
-mkdir -p "$DEST"
+# The archive is built under a private name and published only once it reads
+# back, so a scheduler never sees a partial file under a final name.
+mkdir -p "$OUT_DIR"
+STAGING=$(mktemp -d "$OUT_DIR/.upkeepd-XXXXXX")
+trap 'rm -rf "$STAGING"' EXIT
+DEST="$STAGING/upkeepd-$STAMP"
+FINAL="$OUT_DIR/upkeepd-$STAMP.tar.gz"
+mkdir "$DEST"
 
 for dir in attachments avatars; do
-    [ -d "$DATA_DIR/$dir" ] || continue
     echo "copying $dir..."
     # Preserved as directories rather than nested tars so a single missing
     # photo can be recovered without unpacking the whole archive twice.
@@ -120,23 +121,22 @@ done
 echo "dumping database..."
 # Custom format so pg_restore can run in parallel and select objects.
 pg_dump --format=custom --no-owner --no-privileges \
-    --file "$DEST/upkeepd.dump" "$ADMIN_URL"
+    --file "$DEST/upkeepd.dump" --dbname "$ADMIN_URL"
 
-if [ -f "$DATA_DIR/instance.key" ]; then
-    echo "copying instance secret..."
-    cp "$DATA_DIR/instance.key" "$DEST/instance.key"
-    chmod 600 "$DEST/instance.key"
-else
-    echo "WARNING: no instance.key at $DATA_DIR. Provider credentials will" >&2
-    echo "         not be recoverable from this backup." >&2
+echo "copying instance secret..."
+cp "$DATA_DIR/instance.key" "$DEST/instance.key"
+chmod 600 "$DEST/instance.key"
+
+tar -czf "$DEST.tar.gz" -C "$STAGING" "upkeepd-$STAMP"
+tar -tzf "$DEST.tar.gz" >/dev/null
+chmod 600 "$DEST.tar.gz"
+# ln refuses an existing name, where mv would replace another run's archive.
+if ! ln "$DEST.tar.gz" "$FINAL"; then
+    echo "backup.sh: could not publish $FINAL. Another backup may have taken the name." >&2
+    exit 1
 fi
 
-
-tar -czf "$DEST.tar.gz" -C "$OUT_DIR" "upkeepd-$STAMP"
-rm -rf "$DEST"
-chmod 600 "$DEST.tar.gz"
-
-echo "wrote $DEST.tar.gz"
+echo "wrote $FINAL"
 echo
 echo "This archive contains the key that decrypts every stored provider"
 echo "credential. Store it as you would a password database."

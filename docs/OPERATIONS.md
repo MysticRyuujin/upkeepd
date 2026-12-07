@@ -19,17 +19,47 @@ longer exists. Every calendar integration then has to be reconnected by hand.
 
 Attachment metadata is in the database and the bytes are on the data volume,
 so a database-only backup restores rows whose files are missing. `backup.sh`
-takes all three; both live under `UPKEEPD_DATA_DIR`, so pointing it at the
-right directory is the only thing to get right.
+takes all three. The secret and the files live under `UPKEEPD_DATA_DIR`. The
+script refuses to run unless that directory holds `instance.key`,
+`attachments/` and `avatars/`, so a wrong directory fails and writes nothing.
+
+With the bundled compose stack, the data directory is the `upkeepd-data`
+volume, and the database is reachable only on the stack network. Run the
+script in a one-off `postgres:18` container that joins both. Run these
+commands in the directory that holds `docker-compose.yml` and `.env`:
 
 ```sh
-export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@localhost:5432/upkeepd
-export UPKEEPD_DATA_DIR=/var/lib/upkeepd
+docker compose stop upkeepd
+export PGPASSWORD="$(sed -n 's/^POSTGRES_ADMIN_PASSWORD=//p' .env)"
+docker run --rm --network upkeepd_default \
+  -v upkeepd_upkeepd-data:/data \
+  -v "$PWD/scripts:/scripts:ro" \
+  -v "$PWD/backups:/backups" \
+  -e PGPASSWORD \
+  -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
+  postgres:18 /scripts/backup.sh /backups
+docker compose start upkeepd
+```
+
+The names `upkeepd_default` and `upkeepd_upkeepd-data` come from the compose
+project name, `upkeepd`. The container runs as root, so root owns the archive
+in `./backups`.
+
+For any other deployment, run the script on a host with the PostgreSQL 18
+client tools. Give it an admin connection and the directory that Upkeepd uses
+as `UPKEEPD_DATA_DIR`:
+
+```sh
+export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@db.example.internal:5432/upkeepd
+export UPKEEPD_DATA_DIR=/srv/upkeepd/data
 ./scripts/backup.sh /backups
 ```
 
-The archive is written with mode 600. It contains the key to every provider
-credential, so store it as you would a password database.
+The script builds the archive under a hidden name in the output directory and
+reads it back. Only then does it give the archive its final name, so a failed
+run leaves no archive. The archive is written with mode 600. It contains the
+key to every provider credential, so store it as you would a password
+database.
 
 The script takes the password out of `UPKEEPD_ADMIN_DATABASE_URL` and gives it
 to `pg_dump` and `psql` as `PGPASSWORD`, so it does not show in the process
@@ -72,24 +102,73 @@ user and `POSTGRES_ADMIN_PASSWORD`.
 
 ## Restore
 
-Stop the application before restoring. The script replaces database objects and uploaded files.
+Stop the application before restoring. `restore.sh` refuses to run while
+anything is connected to the database as the application role.
+
+With the bundled compose stack, use the same kind of one-off container as for
+a backup:
 
 ```sh
-export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@localhost:5432/upkeepd
-export UPKEEPD_DATA_DIR=/var/lib/upkeepd
+docker compose stop upkeepd
+export PGPASSWORD="$(sed -n 's/^POSTGRES_ADMIN_PASSWORD=//p' .env)"
+docker run --rm --network upkeepd_default \
+  -v upkeepd_upkeepd-data:/data \
+  -v "$PWD/scripts:/scripts:ro" \
+  -v "$PWD/backups:/backups:ro" \
+  -e PGPASSWORD \
+  -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
+  -e UPKEEPD_DATA_OWNER=65532:65532 \
+  postgres:18 /scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz
+docker compose start upkeepd
+```
+
+On a new host, run `docker compose up -d` and then `docker compose stop
+upkeepd` before the restore. This creates the database, its application role
+and the data volume. `UPKEEPD_DATA_OWNER` gives the restored files to the
+user that the Upkeepd image runs as. Without it, a restore that runs as root
+gives them to the owner of the data directory.
+
+For any other deployment:
+
+```sh
+export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@db.example.internal:5432/upkeepd
+export UPKEEPD_DATA_DIR=/srv/upkeepd/data
 ./scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz
 ```
 
-Then start Upkeepd and check `/readyz` before letting anyone in.
+The script changes nothing live until it has staged the backup and saved the
+current state:
+
+1. It copies the files and the instance secret from the archive into a
+   `.restore-*` directory in the data directory. An archive from an older
+   `backup.sh` can lack some of them. The script then keeps the current one
+   and prints a warning.
+2. It dumps the current database into a `.pre-restore-*` directory in the
+   data directory, and writes `RECOVERY.txt` beside the dump.
+3. It restores the database in one transaction. If this step fails, the
+   database, the files and the instance secret are unchanged.
+4. It moves the current files and instance secret into `.pre-restore-*`, and
+   moves the staged ones into their place.
+
+The data directory needs free space for a second copy of the files and a dump
+of the current database.
+
+Then start Upkeepd and check `/readyz` before letting anyone in. When the
+restore is good, delete the `.pre-restore-*` directory. To undo the restore,
+or to finish one that stopped after step 3, follow `RECOVERY.txt` in that
+directory. With the bundled stack, reach the directory through a one-off
+container that mounts the volume.
 
 As in `backup.sh`, the script takes the password out of
-`UPKEEPD_ADMIN_DATABASE_URL` and gives it to `pg_restore` and `psql` as
+`UPKEEPD_ADMIN_DATABASE_URL` and gives it to the PostgreSQL client tools as
 `PGPASSWORD`, so it does not show in the process list.
 
-The restore reasserts table ownership afterwards. Restoring with
-`pg_restore --no-owner` leaves every table owned by the admin role, and the
-application role can then no longer read its own data, so the instance
-restores "successfully" and fails to start.
+The restore drops the ownership recorded in the dump. It makes the application
+role, `UPKEEPD_DB_USER` or `upkeepd`, the owner of every object, so a dump from
+a deployment whose role had another name restores too. It also forces
+row-level security on every tenant table, and rolls back if one of them has no
+policy. If the isolation check fails after a restore, the application role is
+a superuser or has `BYPASSRLS`. See [The isolation check](#the-isolation-check).
 
 ### After a restore, calendars are ahead of you
 

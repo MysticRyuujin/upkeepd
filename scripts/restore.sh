@@ -10,6 +10,10 @@
 # owns, so run Sync for each calendar account before trusting the calendar state.
 set -euo pipefail
 
+# The staging and .pre-restore directories hold the instance secret and full
+# database dumps.
+umask 077
+
 ARCHIVE=${1:?usage: restore.sh <backup.tar.gz>}
 
 ADMIN_URL=${UPKEEPD_ADMIN_DATABASE_URL:-}
@@ -19,73 +23,143 @@ if [ -z "$ADMIN_URL" ]; then
     exit 1
 fi
 
-# A command line is readable by every user on the host through ps, so the
-# password leaves the URL and reaches libpq through the environment.
-if [[ "$ADMIN_URL" =~ ^([a-zA-Z]+://[^:/@]*):([^@]*)@(.*)$ ]]; then
-    encoded=${BASH_REMATCH[2]//\\/\\\\}
-    PGPASSWORD=$(printf '%b' "${encoded//%/\\x}")
-    export PGPASSWORD
-    ADMIN_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
-fi
+# shellcheck source=scripts/lib/pg.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/pg.sh"
+pg_split_password
 
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
 APP_ROLE=${UPKEEPD_DB_USER:-upkeepd}
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+ITEMS=(attachments avatars instance.key)
 
+if ! pg_require_no_app_connections restore.sh ""; then
+    echo "restore.sh: $APP_CONNECTIONS connection(s) are open as \"$APP_ROLE\". Stop Upkeepd first." >&2
+    exit 1
+fi
+
+# Until the database restore starts, a failure has changed nothing, so this
+# run's staging and .pre-restore directories go too. After that they are what
+# RECOVERY.txt points at, so they stay.
 WORK=$(mktemp -d)
-trap 'rm -rf "$WORK"' EXIT
+STAGE=""
+SAVED=""
+LIVE_CHANGE=0
+cleanup() {
+    rm -rf "$WORK"
+    if [ "$LIVE_CHANGE" -eq 0 ]; then
+        rm -rf ${STAGE:+"$STAGE"} ${SAVED:+"$SAVED"}
+    fi
+}
+trap cleanup EXIT
 
 tar -xzf "$ARCHIVE" -C "$WORK"
 SRC=$(find "$WORK" -maxdepth 1 -type d -name 'upkeepd-*' | head -1)
-if [ -z "$SRC" ]; then
+if [ -z "$SRC" ] || [ ! -f "$SRC/upkeepd.dump" ]; then
     echo "restore.sh: archive does not look like an Upkeepd backup" >&2
     exit 1
 fi
 
-for dir in attachments avatars; do
-    [ -d "$SRC/$dir" ] || continue
-    echo "restoring $dir..."
-    mkdir -p "$DATA_DIR"
-    # Replaced wholesale, not merged: a leftover file from the instance being
-    # restored over would have no row pointing at it and would never be seen
-    # again, while still counting against the storage quota.
-    rm -rf "${DATA_DIR:?}/$dir"
-    cp -a "$SRC/$dir" "$DATA_DIR/$dir"
-    chmod -R u=rwX,go= "$DATA_DIR/$dir"
-    echo "  $(find "$DATA_DIR/$dir" -type f | wc -l) file(s)"
+# Staged on the data volume, so the swap below is a rename and a full disk
+# shows up here, before anything live has changed.
+mkdir -p "$DATA_DIR"
+STAGE=$(mktemp -d "$DATA_DIR/.restore-$STAMP-XXXXXX")
+STAGED=()
+for item in "${ITEMS[@]}"; do
+    if [ ! -e "$SRC/$item" ]; then
+        echo "WARNING: backup has no $item. Keeping the current one." >&2
+        continue
+    fi
+    echo "staging $item..."
+    cp -a "$SRC/$item" "$STAGE/$item"
+    STAGED+=("$item")
 done
+chmod -R u=rwX,go= "$STAGE"
+if [ "$(id -u)" -eq 0 ]; then
+    # Upkeepd runs as a non-root user that could not read files left owned by
+    # root. A fresh volume is owned by root itself, so the owner can be given.
+    chown -R "${UPKEEPD_DATA_OWNER:-$(stat -c '%u:%g' "$DATA_DIR")}" "$STAGE"
+fi
+
+echo "saving the current database..."
+SAVED=$(mktemp -d "$DATA_DIR/.pre-restore-$STAMP-XXXXXX")
+pg_dump --format=custom --file "$SAVED/upkeepd.dump" --dbname "$ADMIN_URL"
+
+cat > "$SAVED/RECOVERY.txt" <<TXT
+A restore of $ARCHIVE started at $STAMP.
+
+$SAVED/upkeepd.dump is the database from before the restore.
+The files from the backup are staged in $STAGE.
+When a staged item replaces the current one, the current one moves here.
+
+Stop Upkeepd before either of these. Set PGPASSWORD to the admin password.
+
+To roll back to the state before the restore:
+
+  pg_restore --clean --if-exists --single-transaction --exit-on-error \\
+      --dbname '$ADMIN_URL' '$SAVED/upkeepd.dump'
+  for item in ${ITEMS[*]}; do
+      if [ -e '$SAVED'/\$item ]; then
+          rm -rf '$DATA_DIR'/\$item && mv '$SAVED'/\$item '$DATA_DIR'/\$item
+      fi
+  done
+
+To finish a restore that stopped after the database was restored:
+
+  for item in ${ITEMS[*]}; do
+      if [ -e '$STAGE'/\$item ]; then
+          if [ -e '$DATA_DIR'/\$item ]; then mv '$DATA_DIR'/\$item '$SAVED'/\$item; fi
+          mv '$STAGE'/\$item '$DATA_DIR'/\$item
+      fi
+  done
+TXT
+echo "recovery steps: $SAVED/RECOVERY.txt"
 
 echo "restoring database..."
 # --clean drops existing objects first, so a restore over a live schema does
 # not leave a half-migrated mixture of two versions.
 #
-# Ownership and grants are deliberately restored rather than stripped. A
-# restore run with --no-owner leaves every table owned by the admin role, and
-# the application role then cannot read its own data: the instance restores
-# "successfully" and then fails to start.
-pg_restore --clean --if-exists --dbname "$ADMIN_URL" "$SRC/upkeepd.dump"
+# --no-owner because a custom archive carries ownership even though backup.sh
+# passes --no-owner, and a dump from a differently named role would not
+# restore. Ownership is reasserted for this deployment's role at the end.
+#
+# The SQL is written to a file first, so psql runs one complete script in one
+# transaction and a pg_restore failure cannot commit half of it.
+pg_restore --clean --if-exists --no-owner --file "$WORK/restore.sql" "$SRC/upkeepd.dump"
 
-echo "reasserting ownership for $APP_ROLE..."
-# Belt and braces for dumps taken from an instance whose role had a different
-# name, where the ownership in the dump does not match this deployment.
-psql -v ON_ERROR_STOP=1 --dbname "$ADMIN_URL" <<SQL
+# The dump empties search_path, so every name here is qualified.
+cat >> "$WORK/restore.sql" <<SQL
 DO \$\$
 DECLARE
     obj record;
+    t text;
 BEGIN
     EXECUTE format('ALTER SCHEMA public OWNER TO %I', '$APP_ROLE');
     FOR obj IN
-        SELECT c.relname, c.relkind
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public' AND c.relkind IN ('r','S','v','m','p')
+        SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind IN ('r','p','v','m')
     LOOP
-        EXECUTE format('ALTER TABLE %I OWNER TO %I', obj.relname, '$APP_ROLE');
+        EXECUTE format('ALTER TABLE public.%I OWNER TO %I', obj.relname, '$APP_ROLE');
+    END LOOP;
+    -- A sequence that a table owns, such as an identity column's, moved with
+    -- its table and cannot be changed on its own.
+    FOR obj IN
+        SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'S'
+          AND NOT EXISTS (
+              SELECT 1 FROM pg_depend d
+              WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+                AND d.refclassid = 'pg_class'::regclass AND d.deptype IN ('a','i'))
+    LOOP
+        EXECUTE format('ALTER SEQUENCE public.%I OWNER TO %I', obj.relname, '$APP_ROLE');
     END LOOP;
     FOR obj IN
         SELECT t.typname FROM pg_type t
         JOIN pg_namespace n ON n.oid = t.typnamespace
         WHERE n.nspname = 'public' AND t.typtype = 'e'
     LOOP
-        EXECUTE format('ALTER TYPE %I OWNER TO %I', obj.typname, '$APP_ROLE');
+        EXECUTE format('ALTER TYPE public.%I OWNER TO %I', obj.typname, '$APP_ROLE');
     END LOOP;
     FOR obj IN
         SELECT p.proname, pg_get_function_identity_arguments(p.oid) AS args
@@ -95,20 +169,63 @@ BEGIN
         EXECUTE format('ALTER FUNCTION public.%I(%s) OWNER TO %I',
                        obj.proname, obj.args, '$APP_ROLE');
     END LOOP;
+
+    -- The tenant tables that Upkeepd's startup isolation check requires
+    -- (internal/store/db.go). A dump without their policies rolls back here
+    -- rather than restoring an instance that refuses to start.
+    FOREACH t IN ARRAY ARRAY[
+        'task_categories', 'asset_types', 'assets', 'meters', 'meter_readings',
+        'tasks', 'schedule_revisions', 'meter_conditions', 'task_dependencies',
+        'task_occurrences', 'completions', 'attachments',
+        'calendar_accounts', 'external_events', 'sync_cursors',
+        'audit_log', 'households', 'household_members', 'completion_tokens',
+        'ics_feeds', 'oauth_states', 'occurrence_tombstones', 'watch_channels'
+    ] LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+        EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', t);
+        IF NOT EXISTS (SELECT 1 FROM pg_policies
+                       WHERE schemaname = 'public' AND tablename = t) THEN
+            RAISE EXCEPTION 'table public.% has no row-level security policy', t;
+        END IF;
+    END LOOP;
+    FOR obj IN
+        SELECT c.relname FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relrowsecurity AND NOT c.relforcerowsecurity
+    LOOP
+        EXECUTE format('ALTER TABLE public.%I FORCE ROW LEVEL SECURITY', obj.relname);
+    END LOOP;
 END
 \$\$;
 SQL
 
-if [ -f "$SRC/instance.key" ]; then
-    mkdir -p "$DATA_DIR"
-    cp "$SRC/instance.key" "$DATA_DIR/instance.key"
-    chmod 600 "$DATA_DIR/instance.key"
-    echo "restored instance secret"
-else
-    echo "WARNING: backup had no instance.key. Stored provider credentials" >&2
-    echo "         cannot be decrypted and must be reconnected." >&2
+LIVE_CHANGE=1
+if ! psql -v ON_ERROR_STOP=1 --single-transaction --quiet \
+    --dbname "$ADMIN_URL" --file "$WORK/restore.sql" >/dev/null; then
+    rm -rf "$STAGE" "$SAVED"
+    echo "restore.sh: the database restore failed and was rolled back." >&2
+    echo "            The database, the files and the instance secret are unchanged." >&2
+    exit 1
 fi
 
+# Replaced wholesale, not merged: a leftover file from the instance being
+# restored over would have no row pointing at it and would never be seen again,
+# while still counting against the storage quota.
+for item in ${STAGED[@]+"${STAGED[@]}"}; do
+    if { [ ! -e "$DATA_DIR/$item" ] || mv "$DATA_DIR/$item" "$SAVED/$item"; } &&
+        mv "$STAGE/$item" "$DATA_DIR/$item"; then
+        echo "restored $item"
+        continue
+    fi
+    echo "restore.sh: could not move $item into place after the database was restored." >&2
+    echo "            Follow $SAVED/RECOVERY.txt:" >&2
+    cat "$SAVED/RECOVERY.txt" >&2
+    exit 1
+done
+rmdir "$STAGE"
+
 echo
-echo "Restore complete. Start Upkeepd and check /readyz before use."
-echo "If readyz reports an isolation failure, re-run 'upkeepd migrate'."
+echo "Restore complete. The state from before it is in $SAVED."
+echo "Start Upkeepd and check /readyz, then delete $SAVED."
+echo "An isolation failure now means the app role is a superuser or has"
+echo "BYPASSRLS. See \"The isolation check\" in docs/OPERATIONS.md."

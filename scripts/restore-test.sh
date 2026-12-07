@@ -17,6 +17,7 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 HOUSE_A=11111111-1111-1111-1111-111111111111
 HOUSE_B=22222222-2222-2222-2222-222222222222
+HOUSE_C=33333333-3333-3333-3333-333333333333
 
 cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -35,23 +36,31 @@ for _ in $(seq 1 60); do
     sleep 1
 done
 
+ADMIN_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable"
 export DATABASE_URL="postgres://upkeepd:${APP_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable"
 export UPKEEPD_BASE_URL="https://restore-test.invalid"
-UPKEEPD_DATA_DIR=$(mktemp -d)
-export UPKEEPD_DATA_DIR
-SHIM_DIR=$(mktemp -d)
-trap 'rm -rf "$UPKEEPD_DATA_DIR" "$SHIM_DIR"; cleanup' EXIT
+WORK=$(mktemp -d)
+export UPKEEPD_DATA_DIR="$WORK/data"
+DATA=$UPKEEPD_DATA_DIR
+SHIM_DIR="$WORK/shim"
+mkdir -p "$DATA" "$SHIM_DIR"
+trap 'rm -rf "$WORK"; cleanup' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+mode() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
 
 # The backup scripts call pg_dump and pg_restore. Rather than require the
 # Postgres client on every machine that runs the test, proxy them into a
-# container that mounts the working directories at identical paths, so the
-# --file arguments in the real scripts resolve the same on both sides.
+# container that mounts the temporary directory at the same path, so the
+# --file arguments in the real scripts resolve the same on both sides. The
+# mount is WORK's parent, which also holds the scripts' own temporary files.
+# It runs as the caller, so the files it writes stay removable.
 if ! command -v pg_dump >/dev/null 2>&1 || ! command -v psql >/dev/null 2>&1; then
     for tool in pg_dump pg_restore psql; do
         cat > "$SHIM_DIR/$tool" <<SHIM
 #!/bin/sh
-exec docker run --rm --network host -e PGPASSWORD \
-    -v "\$TMPDIR_MOUNT:\$TMPDIR_MOUNT" \
+exec docker run --rm -i --network host --user "$(id -u):$(id -g)" -e PGPASSWORD \
+    -v "$(dirname "$WORK"):$(dirname "$WORK")" \
     postgres:18-alpine $tool "\$@"
 SHIM
         chmod +x "$SHIM_DIR/$tool"
@@ -60,19 +69,25 @@ SHIM
 fi
 
 cd "$ROOT"
-go build -o "$UPKEEPD_DATA_DIR/upkeepd" ./cmd/upkeepd
-"$UPKEEPD_DATA_DIR/upkeepd" migrate
+go build -o "$WORK/upkeepd" ./cmd/upkeepd
+"$WORK/upkeepd" migrate
 
 run_sql() {
     docker exec -i -e PGPASSWORD="$APP_PASSWORD" "$CONTAINER" \
         psql -U upkeepd -h 127.0.0.1 -d upkeepd -v ON_ERROR_STOP=1 -tAq
 }
 
+restore() {
+    UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" ./scripts/restore.sh "$@"
+}
+
 # The instance secret is half the backup. Losing it makes every stored
 # provider credential undecryptable, so the test must cover it too.
-head -c 32 /dev/urandom | base64 > "$UPKEEPD_DATA_DIR/instance.key"
-chmod 600 "$UPKEEPD_DATA_DIR/instance.key"
-SECRET_BEFORE=$(cat "$UPKEEPD_DATA_DIR/instance.key")
+head -c 32 /dev/urandom | base64 > "$DATA/instance.key"
+chmod 600 "$DATA/instance.key"
+SECRET_BEFORE=$(cat "$DATA/instance.key")
+mkdir -p "$DATA/attachments/$HOUSE_A" "$DATA/avatars"
+echo "archived" > "$DATA/attachments/$HOUSE_A/receipt.txt"
 
 echo "== seeding two households =="
 run_sql <<SQL
@@ -90,28 +105,94 @@ SQL
 )
 echo "tables with FORCE row-level security before backup: $BEFORE"
 if [ "$BEFORE" -lt 10 ]; then
-    echo "FAIL: expected row-level security on the tenant tables" >&2
-    exit 1
+    fail "expected row-level security on the tenant tables"
 fi
 
-echo "== backing up =="
-BACKUP_DIR=$(mktemp -d)
-export TMPDIR_MOUNT="$BACKUP_DIR"
-UPKEEPD_ADMIN_DATABASE_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable" ./scripts/backup.sh "$BACKUP_DIR" >/dev/null
-ARCHIVE=$(find "$BACKUP_DIR" -name '*.tar.gz' | head -1)
+BACKUP_DIR="$WORK/backups"
 
-echo "== destroying data =="
+echo "== a wrong data directory fails the backup =="
+if UPKEEPD_DATA_DIR="$WORK/missing" UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" \
+    ./scripts/backup.sh "$BACKUP_DIR" >/dev/null 2>&1; then
+    fail "backup.sh succeeded without the instance key or uploads"
+fi
+if [ -e "$BACKUP_DIR" ] && [ -n "$(ls -A "$BACKUP_DIR")" ]; then
+    fail "backup.sh left files in $BACKUP_DIR after it failed"
+fi
+echo "refused, nothing published"
+
+echo "== backing up =="
+UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" ./scripts/backup.sh "$BACKUP_DIR" >/dev/null
+ARCHIVE=$(find "$BACKUP_DIR" -name '*.tar.gz' | head -1)
+[ -n "$ARCHIVE" ] || fail "backup.sh published no archive"
+[ "$(find "$BACKUP_DIR" -mindepth 1 | wc -l)" -eq 1 ] || fail "backup.sh left its staging behind"
+
+echo "== replacing the data =="
 run_sql <<SQL
 BEGIN;
-SET LOCAL upkeepd.household_ids = '$HOUSE_A,$HOUSE_B';
+SET LOCAL upkeepd.household_ids = '$HOUSE_A,$HOUSE_B,$HOUSE_C';
 DELETE FROM task_categories;
 DELETE FROM households;
+INSERT INTO households (id, name) VALUES ('$HOUSE_C','House C');
 COMMIT;
 SQL
+head -c 32 /dev/urandom | base64 > "$DATA/instance.key"
+SECRET_CURRENT=$(cat "$DATA/instance.key")
+rm "$DATA/attachments/$HOUSE_A/receipt.txt"
+echo "current" > "$DATA/attachments/$HOUSE_A/current.txt"
+
+house_c_rows() {
+    run_sql <<SQL | tr -d '[:space:]'
+BEGIN;
+SET LOCAL upkeepd.household_ids = '$HOUSE_C';
+SELECT count(*) FROM households WHERE id = '$HOUSE_C';
+COMMIT;
+SQL
+}
+
+expect_unchanged() {
+    [ "$(cat "$DATA/instance.key")" = "$SECRET_CURRENT" ] || fail "$1 changed the instance secret"
+    [ -f "$DATA/attachments/$HOUSE_A/current.txt" ] || fail "$1 removed the current attachment"
+    [ ! -e "$DATA/attachments/$HOUSE_A/receipt.txt" ] || fail "$1 put the archived attachment in place"
+    [ "$(house_c_rows)" = "1" ] || fail "$1 changed the database"
+    [ -z "$(find "$DATA" -maxdepth 1 -name '.*restore-*')" ] || fail "$1 left staging behind"
+}
+
+STUB_DIR="$WORK/stubs"
+mkdir -p "$STUB_DIR"
+
+echo "== a failed pg_restore changes nothing =="
+cat > "$STUB_DIR/pg_restore" <<'STUB'
+#!/bin/sh
+exit 1
+STUB
+chmod +x "$STUB_DIR/pg_restore"
+if PATH="$STUB_DIR:$PATH" restore "$ARCHIVE" >/dev/null 2>&1; then
+    fail "restore.sh succeeded although pg_restore failed"
+fi
+expect_unchanged "a failed pg_restore"
+echo "files, key and database unchanged"
+
+echo "== a failure while the SQL runs changes nothing =="
+cat > "$STUB_DIR/pg_restore" <<'STUB'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    [ "$1" = --file ] && out=$2
+    shift
+done
+echo 'CREATE TABLE public.restore_probe (); SELECT 1/0;' > "$out"
+STUB
+if PATH="$STUB_DIR:$PATH" restore "$ARCHIVE" >/dev/null 2>&1; then
+    fail "restore.sh succeeded although its SQL failed"
+fi
+expect_unchanged "a failed SQL run"
+PROBE=$(docker exec "$CONTAINER" psql -U postgres -d upkeepd -tAc \
+    "SELECT count(*) FROM pg_class WHERE relname = 'restore_probe'")
+[ "$PROBE" = "0" ] || fail "a failed SQL run committed part of the restore"
+echo "rolled back, files, key and database unchanged"
+rm "$STUB_DIR/pg_restore"
 
 echo "== restoring =="
-export TMPDIR_MOUNT="/tmp"
-UPKEEPD_ADMIN_DATABASE_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable" ./scripts/restore.sh "$ARCHIVE" >/dev/null 2>&1
+restore "$ARCHIVE" >/dev/null
 
 echo "== verifying data came back =="
 RESTORED=$(run_sql <<SQL
@@ -123,10 +204,10 @@ SQL
 )
 RESTORED=$(echo "$RESTORED" | tr -d '[:space:]')
 if [ "$RESTORED" != "2" ]; then
-    echo "FAIL: restored $RESTORED categories, want 2" >&2
-    exit 1
+    fail "restored $RESTORED categories, want 2"
 fi
 echo "categories restored: $RESTORED"
+[ "$(house_c_rows)" = "0" ] || fail "the household made after the backup survived the restore"
 
 echo "== verifying isolation survived the restore =="
 AFTER=$(run_sql <<SQL
@@ -150,45 +231,108 @@ SQL
 )
 LEAK=$(echo "$LEAK" | tr -d '[:space:]')
 if [ "$LEAK" != "1" ]; then
-    echo "FAIL: scoped to one household after restore, saw $LEAK rows, want 1" >&2
-    exit 1
+    fail "scoped to one household after restore, saw $LEAK rows, want 1"
 fi
 
+echo "== verifying the files and the state from before the restore =="
+[ "$(cat "$DATA/attachments/$HOUSE_A/receipt.txt" 2>/dev/null)" = "archived" ] \
+    || fail "the archived attachment is not in place"
+[ ! -e "$DATA/attachments/$HOUSE_A/current.txt" ] || fail "the replaced attachment is still live"
+SAVED=$(find "$DATA" -maxdepth 1 -name '.pre-restore-*' | head -1)
+[ -n "$SAVED" ] || fail "no .pre-restore directory"
+[ -f "$SAVED/attachments/$HOUSE_A/current.txt" ] || fail "the replaced attachment was not kept"
+[ "$(cat "$SAVED/instance.key")" = "$SECRET_CURRENT" ] || fail "the replaced instance secret was not kept"
+[ -s "$SAVED/upkeepd.dump" ] || fail "no dump of the replaced database"
+[ -f "$SAVED/RECOVERY.txt" ] || fail "no recovery steps"
+[ -z "$(find "$DATA" -maxdepth 1 -name '.restore-*')" ] || fail "staging left behind"
+echo "archived files in place, previous state in $(basename "$SAVED")"
+
 echo "== verifying the instance secret round-tripped =="
-rm -f "$UPKEEPD_DATA_DIR/instance.key"
-UPKEEPD_ADMIN_DATABASE_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable" \
-    ./scripts/restore.sh "$ARCHIVE" >/dev/null 2>&1
-SECRET_AFTER=$(cat "$UPKEEPD_DATA_DIR/instance.key" 2>/dev/null || echo missing)
+[ "$(cat "$DATA/instance.key")" = "$SECRET_BEFORE" ] || fail "the archived instance secret is not in place"
+rm -f "$DATA/instance.key"
+restore "$ARCHIVE" >/dev/null
+SECRET_AFTER=$(cat "$DATA/instance.key" 2>/dev/null || echo missing)
 if [ "$SECRET_BEFORE" != "$SECRET_AFTER" ]; then
     echo "FAIL: instance secret did not survive the backup." >&2
     echo "      Every stored provider credential would be undecryptable." >&2
     exit 1
 fi
-PERM=$(stat -c '%a' "$UPKEEPD_DATA_DIR/instance.key")
+PERM=$(mode "$DATA/instance.key")
 if [ "$PERM" != "600" ]; then
-    echo "FAIL: restored instance secret has mode $PERM, want 600" >&2
-    exit 1
+    fail "restored instance secret has mode $PERM, want 600"
 fi
 echo "instance secret restored with mode $PERM"
 
+echo "== an archive without avatars keeps the current ones =="
+OLD="$WORK/old"
+mkdir -p "$OLD"
+tar -xzf "$ARCHIVE" -C "$OLD"
+OLD_NAME=$(basename "$(find "$OLD" -maxdepth 1 -name 'upkeepd-*')")
+rm -rf "${OLD:?}/$OLD_NAME/avatars"
+tar -czf "$WORK/old.tar.gz" -C "$OLD" "$OLD_NAME"
+echo "current" > "$DATA/avatars/current.png"
+if ! restore "$WORK/old.tar.gz" >/dev/null 2>"$WORK/old.err"; then
+    cat "$WORK/old.err" >&2
+    fail "an archive without avatars did not restore"
+fi
+[ -f "$DATA/avatars/current.png" ] || fail "the current avatars were not kept"
+grep -q "no avatars" "$WORK/old.err" || fail "no warning about the missing avatars"
+echo "restored, current avatars kept, warned"
+
 echo "== verifying the admin password stays off the command line =="
-STUB_DIR=$(mktemp -d)
-for tool in pg_restore psql; do
+ARG_DATA="$WORK/args-data"
+mkdir -p "$ARG_DATA/attachments" "$ARG_DATA/avatars"
+echo key > "$ARG_DATA/instance.key"
+for tool in pg_dump pg_restore psql; do
     cat > "$STUB_DIR/$tool" <<STUB
 #!/bin/sh
-echo "\$*" >> "$STUB_DIR/args"
+# One line per call, though the SQL in an argument spans several.
+echo "\$*" | tr '\n' ' ' >> "$STUB_DIR/args"
+echo >> "$STUB_DIR/args"
+echo "\${PGPASSWORD-unset}" >> "$STUB_DIR/passwords"
+echo 0
 STUB
     chmod +x "$STUB_DIR/$tool"
 done
-PATH="$STUB_DIR:$PATH" \
-    UPKEEPD_ADMIN_DATABASE_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable" \
-    ./scripts/restore.sh "$ARCHIVE" >/dev/null 2>&1
-if [ "$(wc -l < "$STUB_DIR/args")" -ne 2 ] || grep -q "$ADMIN_PASSWORD" "$STUB_DIR/args"; then
-    echo "FAIL: restore.sh passed the admin password as an argument." >&2
-    exit 1
-fi
-rm -rf "$STUB_DIR"
+RUN=0
+# check_args <url> <password libpq must get, or unset> <url left on the command line>
+check_args() {
+    local url=$1 password=$2 sanitized=$3 script target calls dbnames
+    for script in backup.sh restore.sh; do
+        RUN=$((RUN + 1))
+        if [ "$script" = backup.sh ]; then
+            target="$WORK/args-out-$RUN" calls=2 dbnames=2
+        else
+            target=$ARCHIVE calls=4 dbnames=3
+        fi
+        : > "$STUB_DIR/args"
+        : > "$STUB_DIR/passwords"
+        env -u PGPASSWORD PATH="$STUB_DIR:$PATH" UPKEEPD_DATA_DIR="$ARG_DATA" \
+            UPKEEPD_ADMIN_DATABASE_URL="$url" "./scripts/$script" "$target" >/dev/null 2>&1 \
+            || fail "$script failed with the URL $url"
+        [ "$(wc -l < "$STUB_DIR/args")" -eq "$calls" ] \
+            || fail "$script made $(wc -l < "$STUB_DIR/args") client calls, want $calls"
+        [ "$(grep -cF -- "--dbname $sanitized" "$STUB_DIR/args")" -eq "$dbnames" ] \
+            || fail "$script did not pass $sanitized as --dbname"
+        if [ "$password" != unset ] && grep -qF "$password" "$STUB_DIR/args"; then
+            fail "$script passed the admin password as an argument"
+        fi
+        if [ "$url" != "$sanitized" ] && grep -qF "$url" "$STUB_DIR/args"; then
+            fail "$script passed the URL with its password as an argument"
+        fi
+        if [ "$(sort -u "$STUB_DIR/passwords")" != "$password" ]; then
+            fail "$script gave libpq the password $(sort -u "$STUB_DIR/passwords" | tr '\n' ' '), want $password"
+        fi
+    done
+}
+check_args "$ADMIN_URL" "$ADMIN_PASSWORD" \
+    "postgres://postgres@127.0.0.1:${PORT}/upkeepd?sslmode=disable"
+check_args "postgres://postgres:p%40ss%3Aw%2Fd@127.0.0.1:${PORT}/upkeepd" "p@ss:w/d" \
+    "postgres://postgres@127.0.0.1:${PORT}/upkeepd"
+check_args "postgres://postgres@127.0.0.1:${PORT}/upkeepd" unset \
+    "postgres://postgres@127.0.0.1:${PORT}/upkeepd"
+check_args "postgres://h:5432/db?user=a@b" unset "postgres://h:5432/db?user=a@b"
+echo "both scripts keep the password in the environment"
 
-rm -rf "$BACKUP_DIR"
 echo
-echo "PASS: data, tenant isolation, and the instance secret all survived."
+echo "PASS: data, tenant isolation, files, and the instance secret all survived."
