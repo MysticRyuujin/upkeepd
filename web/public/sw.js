@@ -4,15 +4,19 @@
 // network. It does not cache API responses. Showing a stale chore list is
 // worse than showing none, because a task that looks done might not be.
 
-const SHELL_CACHE = "upkeepd-shell-v2";
+// The app can be mounted under a path, so every check is relative to where
+// this worker is served from.
+const root = new URL("./", self.location.href).pathname;
+
+// Cache storage is shared by the whole origin, so the name carries the mount.
+// A path cannot hold a space, so the suffix of one mount never matches another.
+const SHELL_PREFIX = "upkeepd-shell-";
+const SHELL_SUFFIX = ` ${root}`;
+const SHELL_CACHE = `${SHELL_PREFIX}v3${SHELL_SUFFIX}`;
 // The server redirects index.html to the directory, and a browser refuses a
 // redirected response for a navigation, so the shell is cached as "./".
 const SHELL_URL = "./";
 const SHELL = [SHELL_URL, "./manifest.webmanifest", "./icon.svg"];
-
-// The app can be mounted under a path, so every check is relative to where
-// this worker is served from.
-const root = new URL("./", self.location.href).pathname;
 
 // Paths inside the scope that the server answers itself. The API is never
 // cached. The pages are not the app: a completion page holds one household's
@@ -49,13 +53,21 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   // Drop caches from older versions, or an upgrade leaves clients holding an
-  // index that references asset names which no longer exist.
+  // index that references asset names which no longer exist. Caches of other
+  // mounts, and the unscoped v2 cache they may still use, stay.
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)),
+          keys
+            .filter(
+              (k) =>
+                k !== SHELL_CACHE &&
+                k.startsWith(SHELL_PREFIX) &&
+                k.endsWith(SHELL_SUFFIX),
+            )
+            .map((k) => caches.delete(k)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -82,7 +94,7 @@ self.addEventListener("fetch", (event) => {
           if (res.ok) event.waitUntil(refreshShell());
           return res;
         },
-        () => caches.match(SHELL_URL),
+        () => caches.open(SHELL_CACHE).then((c) => c.match(SHELL_URL)),
       ),
     );
     return;
@@ -91,18 +103,15 @@ self.addEventListener("fetch", (event) => {
   // Hashed assets are immutable, so a cache hit is always correct.
   if (path.startsWith("assets/")) {
     event.respondWith(
-      caches.match(event.request).then(
-        (hit) =>
-          hit ??
-          fetch(event.request).then((res) => {
-            if (res.ok) {
-              const copy = res.clone();
-              event.waitUntil(
-                caches.open(SHELL_CACHE).then((c) => c.put(event.request, copy)),
-              );
-            }
-            return res;
-          }),
+      caches.open(SHELL_CACHE).then((cache) =>
+        cache.match(event.request).then(
+          (hit) =>
+            hit ??
+            fetch(event.request).then((res) => {
+              if (res.ok) event.waitUntil(cache.put(event.request, res.clone()));
+              return res;
+            }),
+        ),
       ),
     );
   }

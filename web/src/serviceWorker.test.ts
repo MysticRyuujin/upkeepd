@@ -29,6 +29,7 @@ function response(body: string, ok = true): FakeResponse {
 function startWorker(mount: string) {
   const listeners = new Map<string, Listener>();
   const stored = new Map<string, FakeResponse>();
+  const named = new Map([[`upkeepd-shell-v3 ${mount}`, stored]]);
   const network = new Map<string, FakeResponse>();
   const resolve = (target: unknown) => {
     const raw =
@@ -36,17 +37,21 @@ function startWorker(mount: string) {
     return new URL(raw, origin + mount + "sw.js").href;
   };
 
-  const cache = {
-    addAll: () => Promise.resolve(),
-    put: (key: unknown, res: FakeResponse) => {
-      stored.set(resolve(key), res);
-      return Promise.resolve();
-    },
-  };
   const caches = {
-    open: () => Promise.resolve(cache),
-    keys: () => Promise.resolve([]),
-    match: (key: unknown) => Promise.resolve(stored.get(resolve(key))),
+    open: (name: string) => {
+      const entries = named.get(name) ?? new Map<string, FakeResponse>();
+      named.set(name, entries);
+      return Promise.resolve({
+        addAll: () => Promise.resolve(),
+        put: (key: unknown, res: FakeResponse) => {
+          entries.set(resolve(key), res);
+          return Promise.resolve();
+        },
+        match: (key: unknown) => Promise.resolve(entries.get(resolve(key))),
+      });
+    },
+    keys: () => Promise.resolve([...named.keys()]),
+    delete: (name: string) => Promise.resolve(named.delete(name)),
   };
   const fetch = (target: unknown) => {
     const res = network.get(resolve(target));
@@ -55,6 +60,7 @@ function startWorker(mount: string) {
   const self = {
     location: { href: origin + mount + "sw.js", origin },
     addEventListener: (type: string, fn: Listener) => listeners.set(type, fn),
+    clients: { claim: () => Promise.resolve() },
   };
   // eslint-disable-next-line @typescript-eslint/no-implied-eval -- the worker is a classic script with no exports, so the test has to evaluate the file it ships
   const run = new Function("self", "caches", "fetch", source) as (
@@ -79,7 +85,19 @@ function startWorker(mount: string) {
     return result;
   }
 
-  return { request, stored, network };
+  async function activate() {
+    const pending: Promise<unknown>[] = [];
+    listeners.get("activate")?.({
+      request: { url: origin + mount, method: "GET", mode: "" },
+      respondWith: () => undefined,
+      waitUntil: (work) => {
+        pending.push(work);
+      },
+    });
+    await Promise.all(pending);
+  }
+
+  return { request, activate, stored, named, network };
 }
 
 describe.each(["/", "/upkeep/"])("service worker mounted at %s", (mount) => {
@@ -133,5 +151,21 @@ describe.each(["/", "/upkeep/"])("service worker mounted at %s", (mount) => {
 
     worker.network.clear();
     expect((await worker.request(good, "no-cors"))?.body).toBe("code");
+  });
+
+  it("deletes only this mount's old caches on activate", async () => {
+    const parent = mount === "/" ? [] : ["upkeepd-shell-v2 /"];
+    const kept = [
+      `upkeepd-shell-v3 ${mount}`,
+      `upkeepd-shell-v2 ${mount}-test/`,
+      ...parent,
+      "other-app",
+      "upkeepd-shell-v2",
+    ];
+    for (const name of [...kept, `upkeepd-shell-v2 ${mount}`]) {
+      worker.named.set(name, new Map());
+    }
+    await worker.activate();
+    expect([...worker.named.keys()].sort()).toEqual([...kept].sort());
   });
 });
