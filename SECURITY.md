@@ -63,6 +63,13 @@ own risk.
   on `allow_private` for the account. With the setting on, every household
   administrator can make Upkeepd send requests to hosts on its own network.
   Leave it off on an instance whose households you do not all trust.
+- A CalDAV server URL must use HTTPS. Plain HTTP is accepted only for an
+  account that may use a private network, and Upkeepd then connects only to a
+  private, loopback, or link-local address. Basic auth sends the password in
+  clear over HTTP.
+- The MCP bridge sends its API token only over HTTPS, or over plain HTTP to a
+  loopback address. Set `UPKEEPD_ALLOW_HTTP=true` to send the token over plain
+  HTTP to another host.
 - Upkeepd sends a CalDAV password only to the scheme, host, and port of the
   server URL the account was connected with. The one exception is a calendar
   home that the server names on another host when the account is connected,

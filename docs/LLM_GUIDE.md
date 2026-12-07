@@ -227,6 +227,9 @@ Configure your MCP client to start it with these values:
 }
 ```
 
+`UPKEEPD_URL` must use HTTPS, because the token travels with every request.
+Plain HTTP is accepted for a loopback address, such as `http://localhost:8080`, and the bridge then connects only to this machine.
+Set `UPKEEPD_ALLOW_HTTP=true` to send the token over plain HTTP to another host.
 The token needs the `read` and `write` scopes, and no more.
 None of the tools reach a route that asks for `admin`.
 The exact secret configuration depends on the MCP client.

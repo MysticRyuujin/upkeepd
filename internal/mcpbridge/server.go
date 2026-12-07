@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -31,14 +33,22 @@ func Run(ctx context.Context, version string) error {
 			return fmt.Errorf("UPKEEPD_MCP_READ_ONLY must be true or false")
 		}
 	}
-	server, err := New(os.Getenv("UPKEEPD_URL"), os.Getenv("UPKEEPD_TOKEN"), version, readOnly)
+	allowHTTP := false
+	if raw := os.Getenv("UPKEEPD_ALLOW_HTTP"); raw != "" {
+		var err error
+		allowHTTP, err = strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("UPKEEPD_ALLOW_HTTP must be true or false")
+		}
+	}
+	server, err := New(os.Getenv("UPKEEPD_URL"), os.Getenv("UPKEEPD_TOKEN"), version, readOnly, allowHTTP)
 	if err != nil {
 		return err
 	}
 	return server.Run(ctx, &mcp.StdioTransport{})
 }
 
-func New(rawURL, token, version string, readOnly bool) (*mcp.Server, error) {
+func New(rawURL, token, version string, readOnly, allowHTTP bool) (*mcp.Server, error) {
 	base, err := url.Parse(rawURL)
 	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") || base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, fmt.Errorf("UPKEEPD_URL must be an HTTP or HTTPS instance URL without credentials, query, or fragment")
@@ -50,6 +60,15 @@ func New(rawURL, token, version string, readOnly bool) (*mcp.Server, error) {
 	client := &http.Client{
 		Timeout:       35 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if base.Scheme == "http" && !allowHTTP {
+		// The token travels in clear over http, so without the opt-in it may
+		// go only to this machine. A name like localhost is checked at dial
+		// time, because it can resolve to another host.
+		if !isLoopbackHost(base.Hostname()) {
+			return nil, fmt.Errorf("UPKEEPD_URL must use HTTPS unless it names a loopback address. Set UPKEEPD_ALLOW_HTTP=true to send the token over plain HTTP")
+		}
+		client.Transport = &http.Transport{DialContext: dialLoopback}
 	}
 	doc, err := apidocs.Document(base.Path)
 	if err != nil {
@@ -92,6 +111,38 @@ func New(rawURL, token, version string, readOnly bool) (*mcp.Server, error) {
 		return &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{URI: "upkeepd://openapi", MIMEType: "application/json", Text: string(spec)}}}, nil
 	})
 	return server, nil
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.IsLoopback()
+}
+
+func dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	lastErr := fmt.Errorf("%s resolved to no loopback address", host)
+	for _, ip := range ips {
+		if !ip.Unmap().IsLoopback() {
+			continue
+		}
+		conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
 }
 
 func result(text string, failed bool) *mcp.CallToolResult {

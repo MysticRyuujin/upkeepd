@@ -14,8 +14,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/MysticRyuujin/upkeepd/internal/calendar/caldav"
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
-	"github.com/MysticRyuujin/upkeepd/internal/notify"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
 
@@ -147,8 +147,8 @@ func TestCalDAVPrivateNetworkNeedsTheInstanceSetting(t *testing.T) {
 
 	// The same stored account, after the operator turns the setting off.
 	_, err = forbidding.Sync(ctx, discardLog(), account, false)
-	if !errors.Is(err, notify.ErrBlockedAddress) {
-		t.Fatalf("sync of a private account on an instance that forbids it = %v, want ErrBlockedAddress", err)
+	if !errors.Is(err, caldav.ErrPlainHTTP) {
+		t.Fatalf("sync of a private account on an instance that forbids it = %v, want ErrPlainHTTP", err)
 	}
 }
 

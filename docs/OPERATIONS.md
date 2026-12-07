@@ -155,6 +155,9 @@ from a database that still has them.
 
 - CalDAV servers on a private network stop syncing until you set
   `UPKEEPD_CALDAV_ALLOW_PRIVATE=true`. See the next section.
+- A CalDAV account with an `http` server URL syncs only when it may use a
+  private network, and only to a private address. Reconnect any other such
+  account with an `https` URL.
 - The address in `UPKEEPD_ADMIN_EMAIL` is reserved. See [first run](#first-run).
 - The service worker cache has a new name. An installed app drops its old
   cache and downloads the app again at its next start, which needs a

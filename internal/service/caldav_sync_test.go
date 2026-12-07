@@ -16,6 +16,7 @@ import (
 
 	"github.com/MysticRyuujin/upkeepd/internal/calendar/caldav"
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
+	"github.com/MysticRyuujin/upkeepd/internal/notify"
 	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
 )
 
@@ -41,7 +42,10 @@ func liveCalDAV(t *testing.T, f *fixture) (*CalDAV, dbgen.CalendarAccount, *cald
 	if err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
-	raw, err := caldav.New(caldav.Config{ServerURL: base, Username: user, Password: password})
+	raw, err := caldav.New(caldav.Config{
+		ServerURL: base, Username: user, Password: password,
+		PlainHTTPClient: notify.NewPrivateOnlyClient(45 * time.Second).HTTPClient(),
+	})
 	if err != nil {
 		t.Fatalf("caldav.New: %v", err)
 	}

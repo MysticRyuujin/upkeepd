@@ -89,6 +89,56 @@ func TestAllowPrivateEnablesLANTargets(t *testing.T) {
 	}
 }
 
+func TestCheckPrivateAddr(t *testing.T) {
+	for addr, allowed := range map[string]bool{
+		"10.0.0.5":         true,
+		"192.168.1.10":     true,
+		"fd00::1":          true,
+		"127.0.0.1":        true,
+		"::1":              true,
+		"169.254.10.1":     true,
+		"fe80::1":          true,
+		"1.1.1.1":          false,
+		"64:ff9b::101:101": false,
+		"100.64.0.1":       false,
+		"0.0.0.0":          false,
+		"224.0.0.1":        false,
+	} {
+		err := checkPrivateAddr(netip.MustParseAddr(addr))
+		if allowed && err != nil {
+			t.Errorf("checkPrivateAddr(%s) = %v, want nil", addr, err)
+		}
+		if !allowed && !errors.Is(err, ErrBlockedAddress) {
+			t.Errorf("checkPrivateAddr(%s) = %v, want ErrBlockedAddress", addr, err)
+		}
+	}
+}
+
+func TestPrivateOnlyClientDialsOnlyPrivateAddresses(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := NewPrivateOnlyClient(5 * time.Second)
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("Do on loopback: %v", err)
+	}
+	resp.Body.Close()
+
+	// The address is refused before a connection is attempted, so this needs
+	// no network.
+	req, _ = http.NewRequestWithContext(context.Background(), http.MethodGet, "http://1.1.1.1/", nil)
+	if resp, err := client.Do(req); !errors.Is(err, ErrBlockedAddress) {
+		if err == nil {
+			resp.Body.Close()
+		}
+		t.Errorf("Do on a public address = %v, want ErrBlockedAddress", err)
+	}
+}
+
 func TestSchemesOtherThanHTTPAreRefused(t *testing.T) {
 	client := NewSafeClient(time.Second, true)
 	for _, raw := range []string{

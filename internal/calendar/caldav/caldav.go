@@ -44,14 +44,18 @@ var (
 	// ErrForeignOrigin reports a redirect or an href that leads away from the
 	// scheme, host, and port the account was connected to.
 	ErrForeignOrigin = errors.New("caldav: the server pointed at another origin")
+	// ErrPlainHTTP reports an http server URL with no client that may carry
+	// the password in clear.
+	ErrPlainHTTP = errors.New("caldav: plain http needs a server on an allowed private network; use https")
 )
 
 // Client speaks CalDAV to one server as one user.
 type Client struct {
 	http *http.Client
-	// unbound is http before the redirect check for base was added, for
-	// building a client bound to another origin.
+	// unbound and plain are the configured clients before the redirect check
+	// for base was added, for building a client bound to another origin.
 	unbound  *http.Client
+	plain    *http.Client
 	base     *url.URL
 	username string
 	password string
@@ -69,6 +73,10 @@ type Config struct {
 	// HTTPClient carries the SSRF guard, so a user-supplied server address
 	// cannot be pointed at the host network or a cloud metadata endpoint.
 	HTTPClient *http.Client
+	// PlainHTTPClient is used for an http server URL. Basic auth sends the
+	// password in clear, so it must refuse any address off the private
+	// network. When nil, an http server URL is refused.
+	PlainHTTPClient *http.Client
 }
 
 // New builds a client.
@@ -85,8 +93,15 @@ func New(cfg Config) (*Client, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 45 * time.Second}
 	}
+	active := httpClient
+	if base.Scheme == "http" {
+		if cfg.PlainHTTPClient == nil {
+			return nil, ErrPlainHTTP
+		}
+		active = cfg.PlainHTTPClient
+	}
 	return &Client{
-		http: boundTo(httpClient, base), unbound: httpClient, base: base,
+		http: boundTo(active, base), unbound: httpClient, plain: cfg.PlainHTTPClient, base: base,
 		username: cfg.Username, password: cfg.Password,
 	}, nil
 }
@@ -156,10 +171,11 @@ func (c *Client) ForHome(home string) (*Client, error) {
 			ErrForeignOrigin, target.Scheme, target.Host)
 	}
 	return New(Config{
-		ServerURL:  target.Scheme + "://" + target.Host,
-		Username:   c.username,
-		Password:   c.password,
-		HTTPClient: c.unbound,
+		ServerURL:       target.Scheme + "://" + target.Host,
+		Username:        c.username,
+		Password:        c.password,
+		HTTPClient:      c.unbound,
+		PlainHTTPClient: c.plain,
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/MysticRyuujin/upkeepd/internal/calendar/ics"
+	"github.com/MysticRyuujin/upkeepd/internal/notify"
 )
 
 // TEST_CALDAV_URL points at a real server, which CI supplies as a Radicale
@@ -25,9 +26,10 @@ func liveClient(t *testing.T) *Client {
 		t.Skip("TEST_CALDAV_URL not set")
 	}
 	c, err := New(Config{
-		ServerURL: base,
-		Username:  envOr("TEST_CALDAV_USER", "upkeepd"),
-		Password:  envOr("TEST_CALDAV_PASSWORD", "upkeepd"),
+		ServerURL:       base,
+		Username:        envOr("TEST_CALDAV_USER", "upkeepd"),
+		Password:        envOr("TEST_CALDAV_PASSWORD", "upkeepd"),
+		PlainHTTPClient: privateOnly(),
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -47,11 +49,35 @@ func stub(t *testing.T, h http.HandlerFunc) *Client {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 
-	c, err := New(Config{ServerURL: srv.URL, Username: "u", Password: "p"})
+	c, err := New(Config{ServerURL: srv.URL, Username: "u", Password: "p", PlainHTTPClient: privateOnly()})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	return c
+}
+
+func privateOnly() *http.Client {
+	return notify.NewPrivateOnlyClient(45 * time.Second).HTTPClient()
+}
+
+func TestPlainHTTPNeedsAPlainHTTPClient(t *testing.T) {
+	// Basic auth sends the password in clear over http.
+	if _, err := New(Config{ServerURL: "http://dav.example.com/"}); !errors.Is(err, ErrPlainHTTP) {
+		t.Errorf("New over http with no plain client = %v, want ErrPlainHTTP", err)
+	}
+	if _, err := New(Config{ServerURL: "https://dav.example.com/"}); err != nil {
+		t.Errorf("New over https: %v", err)
+	}
+}
+
+func TestPlainHTTPToAPublicAddressIsRefusedAtDial(t *testing.T) {
+	c, err := New(Config{ServerURL: "http://1.1.1.1/", Username: "u", Password: "p", PlainHTTPClient: privateOnly()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.Principal(context.Background()); !errors.Is(err, notify.ErrBlockedAddress) {
+		t.Fatalf("Principal on a public address over http = %v, want ErrBlockedAddress", err)
+	}
 }
 
 func TestRejectsNonHTTPSchemes(t *testing.T) {

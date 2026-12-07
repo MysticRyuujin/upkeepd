@@ -16,7 +16,7 @@ func TestMCPManagesAssetsAndTasksWithUserToken(t *testing.T) {
 	userID := c.register()
 	hh := c.createHousehold()
 	_, created := c.do(http.MethodPost, "/api/v1/tokens", map[string]any{"name": "MCP", "scopes": []string{"read", "write"}})
-	server, err := mcpbridge.New(c.server.URL, created["token"].(string), "test", false)
+	server, err := mcpbridge.New(c.server.URL, created["token"].(string), "test", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}

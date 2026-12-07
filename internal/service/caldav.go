@@ -88,6 +88,16 @@ func (c *CalDAV) httpClient(allowPrivate bool) *http.Client {
 	return safe.HTTPClient()
 }
 
+// plainHTTPClient is the client for an http server URL, or nil when the
+// account may not use a private network. Basic auth sends the password in
+// clear, so the client dials only private addresses.
+func (c *CalDAV) plainHTTPClient(allowPrivate bool) *http.Client {
+	if !allowPrivate {
+		return nil
+	}
+	return notify.NewPrivateOnlyClient(45 * time.Second).HTTPClient()
+}
+
 // Connect verifies credentials and stores the account.
 func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAccount, error) {
 	if in.AllowPrivate && !c.allowPrivate {
@@ -100,10 +110,11 @@ func (c *CalDAV) Connect(ctx context.Context, in ConnectInput) (dbgen.CalendarAc
 	}
 
 	client, err := caldav.New(caldav.Config{
-		ServerURL:  in.ServerURL,
-		Username:   in.Username,
-		Password:   in.Password,
-		HTTPClient: c.httpClient(in.AllowPrivate),
+		ServerURL:       in.ServerURL,
+		Username:        in.Username,
+		Password:        in.Password,
+		HTTPClient:      c.httpClient(in.AllowPrivate),
+		PlainHTTPClient: c.plainHTTPClient(in.AllowPrivate),
 	})
 	if err != nil {
 		return dbgen.CalendarAccount{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
@@ -243,12 +254,14 @@ func (c *CalDAV) clientFor(account dbgen.CalendarAccount) (*caldav.Client, error
 	//
 	// And only while the operator still permits it, so turning the instance
 	// setting off stops the accounts already connected.
+	allowPrivate := account.AllowPrivate && c.allowPrivate
 	bind := func(server string) (*caldav.Client, error) {
 		client, err := caldav.New(caldav.Config{
-			ServerURL:  server,
-			Username:   username,
-			Password:   string(password),
-			HTTPClient: c.httpClient(account.AllowPrivate && c.allowPrivate),
+			ServerURL:       server,
+			Username:        username,
+			Password:        string(password),
+			HTTPClient:      c.httpClient(allowPrivate),
+			PlainHTTPClient: c.plainHTTPClient(allowPrivate),
 		})
 		if err != nil || account.TargetCalendarID == nil {
 			return client, err
@@ -261,9 +274,11 @@ func (c *CalDAV) clientFor(account dbgen.CalendarAccount) (*caldav.Client, error
 
 	// The stored calendar is on the server the user typed, or on the calendar
 	// home recorded when they connected. The password goes nowhere else,
-	// whatever URL the row holds.
+	// whatever URL the row holds. A server typed as http may have named an
+	// https home, which then still works without the private network.
 	client, err := bind(server)
-	if errors.Is(err, caldav.ErrForeignOrigin) && account.HomeOrigin != nil {
+	if (errors.Is(err, caldav.ErrForeignOrigin) || errors.Is(err, caldav.ErrPlainHTTP)) &&
+		account.HomeOrigin != nil {
 		return bind(*account.HomeOrigin)
 	}
 	return client, err

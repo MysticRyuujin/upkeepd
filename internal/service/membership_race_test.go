@@ -429,8 +429,8 @@ func TestCalDAVCalendarOnAnotherOriginIsRefused(t *testing.T) {
 	stored := dbgen.CalendarAccount{
 		ID: id, ExternalID: server.srv.URL + "/|u", RefreshToken: sealed, TargetCalendarID: &elsewhere,
 	}
-	if _, err := c.clientFor(stored); !errors.Is(err, caldav.ErrForeignOrigin) {
-		t.Errorf("client for a stored URL on an unrecorded origin = %v, want ErrForeignOrigin", err)
+	if _, err := c.clientFor(stored); !errors.Is(err, caldav.ErrPlainHTTP) {
+		t.Errorf("client for an http server with no private network = %v, want ErrPlainHTTP", err)
 	}
 	stored.HomeOrigin = &home
 	if _, err := c.clientFor(stored); err != nil {
@@ -440,6 +440,10 @@ func TestCalDAVCalendarOnAnotherOriginIsRefused(t *testing.T) {
 	stored.HomeOrigin = &other
 	if _, err := c.clientFor(stored); !errors.Is(err, caldav.ErrForeignOrigin) {
 		t.Errorf("client for a stored URL on neither origin = %v, want ErrForeignOrigin", err)
+	}
+	stored.HomeOrigin, stored.AllowPrivate = nil, true
+	if _, err := c.clientFor(stored); !errors.Is(err, caldav.ErrForeignOrigin) {
+		t.Errorf("client for a stored URL on an unrecorded origin = %v, want ErrForeignOrigin", err)
 	}
 }
 

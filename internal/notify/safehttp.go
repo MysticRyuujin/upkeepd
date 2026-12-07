@@ -34,12 +34,22 @@ type SafeClient struct {
 	// Upkeepd at ntfy or Gotify on their own LAN, so this is opt-in per
 	// destination rather than a global switch.
 	AllowPrivate bool
+	privateOnly  bool
 }
 
 // NewSafeClient builds a client that refuses private destinations.
 func NewSafeClient(timeout time.Duration, allowPrivate bool) *SafeClient {
-	c := &SafeClient{AllowPrivate: allowPrivate}
+	return newSafeClient(timeout, &SafeClient{AllowPrivate: allowPrivate})
+}
 
+// NewPrivateOnlyClient builds a client that reaches only private, loopback,
+// and link-local addresses. It is for plain HTTP, which sends credentials in
+// clear and so must not leave the local network.
+func NewPrivateOnlyClient(timeout time.Duration) *SafeClient {
+	return newSafeClient(timeout, &SafeClient{privateOnly: true})
+}
+
+func newSafeClient(timeout time.Duration, c *SafeClient) *SafeClient {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -83,11 +93,16 @@ func (c *SafeClient) dial(ctx context.Context, dialer *net.Dialer, network, addr
 	var lastErr error
 	for _, ip := range ips {
 		ip = ip.Unmap()
-		if !c.AllowPrivate {
-			if err := checkAddr(ip); err != nil {
-				lastErr = err
-				continue
-			}
+		var err error
+		switch {
+		case c.privateOnly:
+			err = checkPrivateAddr(ip)
+		case !c.AllowPrivate:
+			err = checkAddr(ip)
+		}
+		if err != nil {
+			lastErr = err
+			continue
 		}
 		// Dial the vetted address itself, never the hostname. Passing the name
 		// would re-resolve and could reach a different address than the one
@@ -130,6 +145,16 @@ func checkAddr(ip netip.Addr) error {
 		}
 	}
 	return nil
+}
+
+// checkPrivateAddr refuses addresses that are not on a local network. It is an
+// allow list rather than the inverse of checkAddr, whose deny list holds
+// ranges such as 64:ff9b::/96 that carry public addresses.
+func checkPrivateAddr(ip netip.Addr) error {
+	if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return nil
+	}
+	return fmt.Errorf("%w: %s is not on a private network", ErrBlockedAddress, ip)
 }
 
 var blockedPrefixes = []netip.Prefix{

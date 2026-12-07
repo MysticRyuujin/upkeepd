@@ -3526,7 +3526,13 @@ paths:
               required: [server_url, username, password]
               properties:
                 display_name: { type: string }
-                server_url: { type: string, format: uri }
+                server_url:
+                  type: string
+                  format: uri
+                  description: >
+                    Must use HTTPS. An `http` URL is refused with 400 unless
+                    `allow_private` is true, and then Upkeepd connects only to
+                    a private, loopback, or link-local address.
                 username: { type: string }
                 password: { type: string, writeOnly: true }
                 allow_private:

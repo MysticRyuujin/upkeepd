@@ -20,7 +20,7 @@ func connect(t *testing.T, apiURL string, readOnly bool) (*mcp.ClientSession, co
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	t.Cleanup(cancel)
-	server, err := New(apiURL, testToken, "test", readOnly)
+	server, err := New(apiURL, testToken, "test", readOnly, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,11 +153,34 @@ func TestBridgeReturnsErrorsWithoutToken(t *testing.T) {
 
 func TestConfigurationRejectsCredentialURLs(t *testing.T) {
 	for _, raw := range []string{"", "file:///tmp/data", "https://user:secret@example.com", "https://example.com?token=secret", "https://example.com/#secret"} {
-		if _, err := New(raw, testToken, "test", false); err == nil {
+		if _, err := New(raw, testToken, "test", false, false); err == nil {
 			t.Errorf("accepted invalid URL %q", raw)
 		}
 	}
-	if _, err := New("https://example.com", "not-a-token", "test", false); err == nil {
+	if _, err := New("https://example.com", "not-a-token", "test", false, false); err == nil {
 		t.Fatal("accepted invalid token")
+	}
+}
+
+func TestPlainHTTPNeedsLoopbackOrOptIn(t *testing.T) {
+	if _, err := New("http://upkeepd.example.com", testToken, "test", false, false); err == nil {
+		t.Error("accepted plain HTTP to a remote host")
+	}
+	if _, err := New("http://upkeepd.example.com", testToken, "test", false, true); err != nil {
+		t.Errorf("plain HTTP with UPKEEPD_ALLOW_HTTP: %v", err)
+	}
+	for _, raw := range []string{"http://localhost:8080", "http://127.0.0.1:8080", "http://[::1]:8080"} {
+		if _, err := New(raw, testToken, "test", false, false); err != nil {
+			t.Errorf("plain HTTP to %s: %v", raw, err)
+		}
+	}
+}
+
+func TestLoopbackDialRefusesOtherAddresses(t *testing.T) {
+	// The address is refused before a connection is attempted, so this needs
+	// no network.
+	if conn, err := dialLoopback(context.Background(), "tcp", "1.1.1.1:80"); err == nil {
+		conn.Close()
+		t.Fatal("dialed a public address for a loopback URL")
 	}
 }
