@@ -124,6 +124,15 @@ The checks were source reading and test runs, not live tests against Google, iCl
   `PUT /asset-types/{id}/catalog-definition` does not, so former values can
   show under a field that a catalog update adds.
 
+## Import and export
+
+- **An import is not atomic.**
+  One transaction writes the household, its categories, asset types, assets,
+  and meters. Tasks, their history, and links are written after that commit,
+  one at a time. When the client disconnects or the server stops in that
+  phase, the new household stays with only part of its tasks. Workaround:
+  delete the new household and import the file again.
+
 ## Frontend
 
 - **Modals do not trap focus.**

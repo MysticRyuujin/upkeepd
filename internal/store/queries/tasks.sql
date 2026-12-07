@@ -405,6 +405,11 @@ SELECT * FROM completions
 WHERE household_id = $1 AND task_id = $2
 ORDER BY performed_at;
 
+-- name: ListCompletionsForHousehold :many
+SELECT * FROM completions
+WHERE household_id = $1
+ORDER BY task_id, performed_at;
+
 -- name: ListAgendaAcross :many
 -- The agenda for every household the caller belongs to.
 --

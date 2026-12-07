@@ -609,6 +609,9 @@ export interface ImportResult {
   meters: number;
   meter_readings: number;
   tasks: number;
+  completions: number;
+  links: number;
+  skipped_files: number;
   /** Assets that landed missing a required value. Import does not enforce
    *  required fields, because refusing the record would lose it. */
   incomplete_assets: number;

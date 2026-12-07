@@ -1015,6 +1015,43 @@ func (q *Queries) ListCompletedAcross(ctx context.Context, arg ListCompletedAcro
 	return items, nil
 }
 
+const listCompletionsForHousehold = `-- name: ListCompletionsForHousehold :many
+SELECT id, household_id, occurrence_id, task_id, performed_at, recorded_at, actor_user_id, source, note, meter_value FROM completions
+WHERE household_id = $1
+ORDER BY task_id, performed_at
+`
+
+func (q *Queries) ListCompletionsForHousehold(ctx context.Context, householdID uuid.UUID) ([]Completion, error) {
+	rows, err := q.db.Query(ctx, listCompletionsForHousehold, householdID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Completion{}
+	for rows.Next() {
+		var i Completion
+		if err := rows.Scan(
+			&i.ID,
+			&i.HouseholdID,
+			&i.OccurrenceID,
+			&i.TaskID,
+			&i.PerformedAt,
+			&i.RecordedAt,
+			&i.ActorUserID,
+			&i.Source,
+			&i.Note,
+			&i.MeterValue,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCompletionsForTask = `-- name: ListCompletionsForTask :many
 SELECT id, household_id, occurrence_id, task_id, performed_at, recorded_at, actor_user_id, source, note, meter_value FROM completions
 WHERE household_id = $1 AND task_id = $2

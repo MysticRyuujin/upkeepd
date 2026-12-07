@@ -181,3 +181,19 @@ func TestAHouseholdCannotForgeAnAdminAuditEntry(t *testing.T) {
 		t.Errorf("administration could not write its own audit entry: %v", err)
 	}
 }
+
+func TestInHouseholdSnapshotIsReadOnlyRepeatableRead(t *testing.T) {
+	pool := OpenTestPool(t)
+	ctx := context.Background()
+
+	var isolation, readOnly string
+	if err := pool.InHouseholdSnapshot(ctx, uuid.New(), func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT current_setting('transaction_isolation'),
+			current_setting('transaction_read_only')`).Scan(&isolation, &readOnly)
+	}); err != nil {
+		t.Fatalf("InHouseholdSnapshot: %v", err)
+	}
+	if isolation != "repeatable read" || readOnly != "on" {
+		t.Errorf("isolation = %q, read only = %q; want \"repeatable read\" and \"on\"", isolation, readOnly)
+	}
+}

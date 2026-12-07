@@ -58,7 +58,19 @@ type Scope struct {
 // to the next user of a pooled connection. It uses bind parameters because
 // SET LOCAL takes none, which would otherwise make this an injection site.
 func (p *Pool) Tx(ctx context.Context, s Scope, fn func(pgx.Tx) error) error {
-	tx, err := p.pool.Begin(ctx)
+	return p.scopedTx(ctx, pgx.TxOptions{}, s, fn)
+}
+
+// InHouseholdSnapshot runs fn scoped to one household in a read-only
+// transaction that sees one snapshot for its whole length, so a reader that
+// walks several tables gets rows that belong together.
+func (p *Pool) InHouseholdSnapshot(ctx context.Context, householdID uuid.UUID, fn func(pgx.Tx) error) error {
+	return p.scopedTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		Scope{HouseholdIDs: []uuid.UUID{householdID}}, fn)
+}
+
+func (p *Pool) scopedTx(ctx context.Context, opts pgx.TxOptions, s Scope, fn func(pgx.Tx) error) error {
+	tx, err := p.pool.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}

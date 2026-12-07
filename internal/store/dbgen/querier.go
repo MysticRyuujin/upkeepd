@@ -315,6 +315,7 @@ type Querier interface {
 	// ascending under a row limit, so folding completions in would fill the limit
 	// with the oldest ones and push the upcoming chores off the end.
 	ListCompletedAcross(ctx context.Context, arg ListCompletedAcrossParams) ([]ListCompletedAcrossRow, error)
+	ListCompletionsForHousehold(ctx context.Context, householdID uuid.UUID) ([]Completion, error)
 	ListCompletionsForTask(ctx context.Context, arg ListCompletionsForTaskParams) ([]Completion, error)
 	// The title comes along because an event has no completed state: the only
 	// place a calendar grid can show one is the summary, and that is the task

@@ -2686,6 +2686,7 @@ paths:
             application/json:
               schema:
                 type: object
+                required: [warnings]
                 properties:
                   household_id: { type: string, format: uuid }
                   task_categories: { type: integer }
@@ -2694,11 +2695,19 @@ paths:
                   meters: { type: integer }
                   meter_readings: { type: integer }
                   tasks: { type: integer }
+                  completions: { type: integer }
+                  links:
+                    type: integer
+                    description: Link attachments restored.
+                  skipped_files:
+                    type: integer
+                    description: Stored files not restored, because their bytes are not in the document.
                   incomplete_assets:
                     type: integer
                     description: Assets imported missing a required value.
                   warnings:
                     type: array
+                    description: Each record that was skipped, and why. Empty when nothing was skipped.
                     items: { type: string }
         "400":
           description: Not a readable export, or a version this instance cannot read.

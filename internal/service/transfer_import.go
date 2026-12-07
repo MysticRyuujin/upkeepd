@@ -64,7 +64,7 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 		return ImportResult{}, badInput("this file defines no asset types, so its assets have nowhere to go")
 	}
 
-	result := ImportResult{HouseholdID: uuid.New()}
+	result := ImportResult{HouseholdID: uuid.New(), Warnings: []string{}}
 
 	// Refs in the file are remapped to fresh ids, so a file can be loaded into
 	// the instance it came from without colliding with the original.
@@ -306,10 +306,14 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 			for i, reading := range m.Readings {
 				var value, resetFrom pgtype.Numeric
 				if err := value.Scan(formatNumeric(reading.Value)); err != nil {
+					result.Warnings = append(result.Warnings,
+						fmt.Sprintf("meter %q: reading %d skipped: %v", m.Name, i+1, err))
 					continue
 				}
 				if reading.ResetFrom != nil {
 					if err := resetFrom.Scan(formatNumeric(*reading.ResetFrom)); err != nil {
+						result.Warnings = append(result.Warnings,
+							fmt.Sprintf("meter %q: reading %d skipped: %v", m.Name, i+1, err))
 						continue
 					}
 				}
@@ -336,12 +340,15 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 						ResetFrom:   resetFrom,
 					})
 					return err
-				}); err == nil {
-					result.Readings++
-					inserted[i] = &added.ID
-					if reading.Ref != "" {
-						readingIDs[reading.Ref] = added.ID
-					}
+				}); err != nil {
+					result.Warnings = append(result.Warnings,
+						fmt.Sprintf("meter %q: reading %d skipped: %v", m.Name, i+1, err))
+					continue
+				}
+				result.Readings++
+				inserted[i] = &added.ID
+				if reading.Ref != "" {
+					readingIDs[reading.Ref] = added.ID
 				}
 			}
 
@@ -355,7 +362,8 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 				replaced, ok := readingIDs[*reading.SupersedesRef]
 				if !ok || replaced == *inserted[i] {
 					result.Warnings = append(result.Warnings, fmt.Sprintf(
-						"meter %q: a correction names a reading that is not in the file, so both readings count", m.Name))
+						"meter %q: reading %d corrects a reading that is not in the file, so both readings count",
+						m.Name, i+1))
 					continue
 				}
 				if err := q.SetReadingSupersedes(ctx, dbgen.SetReadingSupersedesParams{

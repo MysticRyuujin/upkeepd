@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,5 +223,54 @@ func TestImportedMeterTaskCountsFromItsLastCompletion(t *testing.T) {
 	}
 	if due := imported.dueNow(t, tasks[0].ID); due != 1 {
 		t.Errorf("the imported task has %d due occurrences, want 1: it counts from the reading at import", due)
+	}
+}
+
+func meterImportDoc(values ...float64) Export {
+	start := time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)
+	readings := make([]ExportMeterReading, len(values))
+	for i, v := range values {
+		readings[i] = ExportMeterReading{Value: v, ObservedAt: start.Add(time.Duration(i) * 24 * time.Hour)}
+	}
+	return Export{
+		Version:    ExportVersion,
+		Household:  ExportHousehold{Name: "Imported", Timezone: "UTC"},
+		AssetTypes: []ExportAssetType{{Ref: "type", Name: "Vehicle", Fields: []AssetTypeField{}}},
+		Assets:     []ExportAsset{{Ref: "truck", Name: "Truck", AssetTypeRef: "type"}},
+		Meters: []ExportMeter{{
+			Ref: "odo", AssetRef: "truck", Name: "Odometer", Unit: "km", Cumulative: true,
+			Readings: readings,
+		}},
+	}
+}
+
+func TestCleanImportEncodesEmptyWarnings(t *testing.T) {
+	f := newFixture(t)
+	result, err := NewTransfer(f.db, f.tasks, nil, f.clock, "").
+		Import(context.Background(), f.user, meterImportDoc(10, 20))
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	body, err := json.Marshal(result)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !strings.Contains(string(body), `"warnings":[]`) {
+		t.Errorf("a clean import encodes %s, want \"warnings\":[]", body)
+	}
+}
+
+func TestImportWarnsAboutEachSkippedReading(t *testing.T) {
+	f := newFixture(t)
+	result, err := NewTransfer(f.db, f.tasks, nil, f.clock, "").
+		Import(context.Background(), f.user, meterImportDoc(10, 1e15, 20, 30))
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if result.Readings != 3 {
+		t.Errorf("imported %d readings, want the 3 valid ones", result.Readings)
+	}
+	if len(result.Warnings) != 1 || !strings.Contains(result.Warnings[0], `meter "Odometer": reading 2 skipped`) {
+		t.Errorf("warnings = %q, want one that names reading 2 of the odometer", result.Warnings)
 	}
 }

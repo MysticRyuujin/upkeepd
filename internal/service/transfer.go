@@ -205,7 +205,9 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 		Attachments:    []ExportAttachment{},
 	}
 
-	err := t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
+	// One snapshot for the whole read, so a task and its history, or a meter
+	// condition and its meter, cannot come from different moments.
+	err := t.db.InHouseholdSnapshot(ctx, householdID, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		hh, err := q.GetHousehold(ctx, householdID)
@@ -294,6 +296,20 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 			out.Meters = append(out.Meters, exported)
 		}
 
+		completions, err := q.ListCompletionsForHousehold(ctx, householdID)
+		if err != nil {
+			return err
+		}
+		history := map[uuid.UUID][]ExportCompletion{}
+		for _, c := range completions {
+			entry := ExportCompletion{PerformedAt: c.PerformedAt.Time, Note: c.Note}
+			if c.MeterValue.Valid {
+				v := NumericFloat(c.MeterValue)
+				entry.MeterValue = &v
+			}
+			history[c.TaskID] = append(history[c.TaskID], entry)
+		}
+
 		tasks, err := q.ListTasks(ctx, dbgen.ListTasksParams{
 			HouseholdID: householdID, IncludeArchived: true,
 		})
@@ -307,6 +323,9 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 				SnoozeDefaultDays: task.SnoozeDefaultDays,
 				Archived:          task.ArchivedAt.Valid,
 				Completions:       []ExportCompletion{},
+			}
+			if h := history[task.ID]; h != nil {
+				exported.Completions = h
 			}
 
 			rev, err := q.GetCurrentSchedule(ctx, dbgen.GetCurrentScheduleParams{
@@ -352,48 +371,7 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 		return Export{}, err
 	}
 
-	// Completion history is read per task, after the scoped pass, because it
-	// walks a second table per row and would otherwise hold one transaction
-	// open across the whole export.
-	for i := range out.Tasks {
-		taskID, err := uuid.Parse(out.Tasks[i].Ref)
-		if err != nil {
-			continue
-		}
-		history, err := t.completionsFor(ctx, householdID, taskID)
-		if err != nil {
-			return Export{}, err
-		}
-		if history != nil {
-			out.Tasks[i].Completions = history
-		}
-	}
-
 	return out, nil
-}
-
-func (t *Transfer) completionsFor(
-	ctx context.Context, householdID, taskID uuid.UUID,
-) ([]ExportCompletion, error) {
-	out := []ExportCompletion{}
-	err := t.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
-		rows, err := dbgen.New(tx).ListCompletionsForTask(ctx, dbgen.ListCompletionsForTaskParams{
-			HouseholdID: householdID, TaskID: taskID,
-		})
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			entry := ExportCompletion{PerformedAt: r.PerformedAt.Time, Note: r.Note}
-			if r.MeterValue.Valid {
-				v := NumericFloat(r.MeterValue)
-				entry.MeterValue = &v
-			}
-			out = append(out, entry)
-		}
-		return nil
-	})
-	return out, err
 }
 
 func exportSchedule(rev dbgen.ScheduleRevision) ExportSchedule {
