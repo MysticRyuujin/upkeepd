@@ -36,10 +36,13 @@ own risk.
   gives up after its retries and deletes the stored credentials anyway.
   Deleting an account as an instance administrator does the same in every
   household the account belongs to.
-- Disabling an account does not revoke anything. Its feeds stop answering and
-  its calendar accounts stop syncing until the account is enabled. The
-  completion links it already holds stay valid, because a link belongs to the
-  household and not to a feed. Remove the member to withdraw them.
+- Disabling an account revokes its sessions and API tokens. Its feeds stop
+  answering and its calendar accounts stop syncing until the account is
+  enabled. Enabling restores the feeds and the sync. The user then signs in
+  again and creates new tokens. Completion links belong to the household, not
+  to the account, so disabling does not affect them. To retire them, revoke a
+  feed that carried links or remove the member. Both withdraw every completion
+  link of the household.
 - Set `UPKEEPD_TRUSTED_PROXIES` only to your reverse proxy's network. A wider
   range lets clients forge their address and get around the per-address login
   throttle. The throttle allows 10 wrong passwords in 15 minutes for one

@@ -2774,10 +2774,13 @@ paths:
       tags: [admin]
       summary: Grant admin, or enable and disable an account
       description: >
-        Disabling revokes live sessions as well as barring login. While an
-        account is disabled, the feeds it created or that are scoped to it
-        answer 404, and the calendar accounts it connected do not sync.
-        Enabling the account restores both. Three guards
+        Disabling bars login and revokes the account's sessions and API
+        tokens. While an account is disabled, the feeds it created or that are
+        scoped to it answer 404, and the calendar accounts it connected do not
+        sync. Enabling the account restores the feeds and the sync. The user
+        then signs in again and creates new tokens. Completion links belong to
+        the household, so disabling does not affect them. To retire them,
+        revoke a feed that carried links or remove the member. Three guards
         stop an instance locking itself out, each a 409: you cannot disable
         your own account, remove the last administrator, or delete yourself.
         Both fields apply together: when one is refused, neither changes.

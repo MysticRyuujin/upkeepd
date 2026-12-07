@@ -505,16 +505,19 @@ Four guards stop an instance locking itself out, each returning 409:
   names
 - you cannot delete an account that is the only owner of a household
 
-Disabling an account revokes its live sessions as well as barring login.
-Leaving them running would mean a disabled account keeps working until its
-cookie expires.
+Disabling an account bars login and revokes its sessions and API tokens.
+Enabling the account does not bring them back: the user signs in again and
+creates new tokens.
 
 While an account is disabled, the feeds it created and the feeds scoped to it
-answer 404, and the calendar accounts it connected do not sync. Nothing is
-revoked or deleted. Enabling the account restores the feeds at once and the
-sync at the next scheduled run. Completion links that the account already has
-stay valid, and so do the events already written to its calendars. To withdraw
-them, remove the member from the household.
+answer 404, and the calendar accounts it connected do not sync. Neither is
+deleted. Enabling the account restores the feeds at once and the sync at the
+next scheduled run. The events already written to its calendars stay.
+
+Completion links belong to the household, not to the account, so disabling
+does not affect them. To retire them, revoke a feed that carried links, or
+remove the member from the household. Both withdraw every completion link of
+the household.
 
 ## CalDAV
 

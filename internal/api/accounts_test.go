@@ -763,6 +763,34 @@ func TestAdminPatchAppliesBothChangesTogether(t *testing.T) {
 	}
 }
 
+// Enabling the account again restores neither its tokens nor its sessions.
+func TestDisablingAnAccountRevokesItsTokens(t *testing.T) {
+	c := newTestServer(t)
+	c.grantAdmin(c.register())
+
+	second := c.secondClient()
+	secondID := second.register()
+	_, token := second.do(http.MethodPost, "/api/v1/tokens",
+		map[string]any{"name": "automation", "scopes": []string{"read", "write"}})
+	if resp, _ := second.bearer(http.MethodGet, "/api/v1/me", token["token"].(string)); resp.StatusCode != http.StatusOK {
+		t.Fatalf("token before the disable = %d, want 200, so this tests nothing", resp.StatusCode)
+	}
+
+	for _, disabled := range []bool{true, false} {
+		if resp, body := c.do(http.MethodPatch, "/api/v1/admin/accounts/"+secondID,
+			map[string]any{"disabled": disabled}); resp.StatusCode != http.StatusOK {
+			t.Fatalf("disabled %v = %d %v", disabled, resp.StatusCode, body)
+		}
+	}
+
+	if resp, _ := second.bearer(http.MethodGet, "/api/v1/me", token["token"].(string)); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("token after disable and enable = %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := second.do(http.MethodGet, "/api/v1/me", nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("session after disable and enable = %d, want 401", resp.StatusCode)
+	}
+}
+
 func TestAdminTestMailAcceptsNoBody(t *testing.T) {
 	c := newTestServer(t)
 	c.grantAdmin(c.register())

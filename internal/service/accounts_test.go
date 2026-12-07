@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -60,5 +62,30 @@ func TestLoginRehashKeepsTheForcedChange(t *testing.T) {
 	}
 	if !creds.MustChange {
 		t.Error("must_change was cleared by the rehash")
+	}
+}
+
+// A request that authenticated before its account was disabled must not
+// create a token after it, even once the account is enabled again.
+func TestTokenRequestAcrossADisableIsRefused(t *testing.T) {
+	db := testDB(t)
+	ctx := context.Background()
+	admin := makeUser(t, db, uuid.NewString()+"@example.com")
+	makeAdmin(t, db, admin.ID)
+	user := makeUser(t, db, uuid.NewString()+"@example.com")
+
+	accounts, err := NewAccounts(db, nil, make([]byte, 32), "upkeepd.test")
+	if err != nil {
+		t.Fatalf("NewAccounts: %v", err)
+	}
+	for _, disabled := range []bool{true, false} {
+		if err := NewAdmin(db, nil).UpdateAccount(ctx, admin.ID, user.ID, nil, &disabled); err != nil {
+			t.Fatalf("disabled %v: %v", disabled, err)
+		}
+	}
+
+	_, err = accounts.CreateAPIToken(ctx, user, "automation", []string{TokenScopeRead}, time.Time{})
+	if !errors.Is(err, ErrSessionInvalid) {
+		t.Fatalf("token request across a disable = %v, want ErrSessionInvalid", err)
 	}
 }

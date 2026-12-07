@@ -149,7 +149,9 @@ Account routes add these cases:
 - `PATCH /me` with a new `email` stores it as `pending_email` when the instance can send mail. `email` changes when the confirmation link is followed.
 - `PATCH /me` applies `display_name` and `email` together. When the address is refused, the name does not change.
 - `PATCH /admin/accounts/{userID}` applies `is_admin` and `disabled` together. When one is refused, neither changes.
-- While an account is disabled, the feeds it created or that are scoped to it return 404, and the calendar accounts it connected do not sync. Enabling the account restores both. Completion links stay valid.
+- Disabling an account revokes its sessions and API tokens. Enabling it does not restore them. The user signs in again and creates new tokens.
+- While an account is disabled, the feeds it created or that are scoped to it return 404, and the calendar accounts it connected do not sync. Enabling the account restores both.
+- Completion links belong to the household, so disabling an account does not affect them. To retire them, revoke a feed that carried links or remove the member. Both withdraw every completion link of the household.
 - `POST /auth/email/verify` needs a session of the account that asked for the link. Another account gets 403 `wrong_account`.
 - 409 `email_reserved` means the address is the one `UPKEEPD_ADMIN_EMAIL` names. No account can take it.
 - `POST /auth/2fa/verify` returns 429 `throttled` after five wrong codes in 15 minutes. A recovery code is still accepted.

@@ -239,9 +239,10 @@ func (a *Admin) setAdmin(ctx context.Context, q *dbgen.Queries, target uuid.UUID
 
 // setDisabled locks or unlocks an account.
 //
-// Disabling revokes live sessions as well as barring login. Leaving them
-// running would mean a disabled account keeps working until its cookie
-// expires, which is not what anyone means by disabled.
+// Disabling revokes live sessions and API tokens as well as barring login.
+// Leaving them running would mean a disabled account keeps working until its
+// cookie expires, which is not what anyone means by disabled. Enabling restores
+// none of them, so the startup re-enable of an administrator cannot revive one.
 func (a *Admin) setDisabled(ctx context.Context, q *dbgen.Queries, target uuid.UUID, disabled bool) error {
 	if disabled {
 		user, err := q.GetUserByID(ctx, target)
@@ -272,10 +273,18 @@ func (a *Admin) setDisabled(ctx context.Context, q *dbgen.Queries, target uuid.U
 	if err != nil {
 		return err
 	}
-	if disabled {
-		return q.RevokeUserSessions(ctx, target)
+	if !disabled {
+		return nil
 	}
-	return nil
+	if err := q.RevokeUserSessions(ctx, target); err != nil {
+		return err
+	}
+	if err := q.RevokeUserAPITokens(ctx, target); err != nil {
+		return err
+	}
+	// A request already past its credential check must not add a credential
+	// after this.
+	return q.BumpCredentialEpoch(ctx, target)
 }
 
 // ResetSecondFactor clears an account's two-factor enrolment.
