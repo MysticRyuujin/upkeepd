@@ -531,6 +531,9 @@ type Querier interface {
 	// Marks the accounts a departing member connected. A revoked account is
 	// written to by nothing but its cleanup job.
 	RevokeCalendarAccountsForUser(ctx context.Context, arg RevokeCalendarAccountsForUserParams) ([]uuid.UUID, error)
+	// Disabling an account revokes its tokens. An account disabled before it did
+	// can still hold live ones, which enabling the account would bring back.
+	RevokeDisabledUsersAPITokens(ctx context.Context) error
 	RevokeFeed(ctx context.Context, arg RevokeFeedParams) (bool, error)
 	// A member who leaves keeps no feed: neither one they made, whose URL they
 	// hold, nor one scoped to them.

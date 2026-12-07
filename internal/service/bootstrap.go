@@ -58,6 +58,11 @@ func (a *Accounts) EnsureBootstrapAdmin(ctx context.Context, cfg config.Admin) (
 		if err := q.LockBootstrap(ctx); err != nil {
 			return fmt.Errorf("lock bootstrap: %w", err)
 		}
+		// Before the re-enable below, which would otherwise revive the tokens
+		// of an administrator disabled by an older version.
+		if err := q.RevokeDisabledUsersAPITokens(ctx); err != nil {
+			return fmt.Errorf("revoke tokens of disabled accounts: %w", err)
+		}
 
 		admins, err := q.CountAdmins(ctx)
 		if err != nil {

@@ -80,58 +80,12 @@ if [ "$(id -u)" -eq 0 ]; then
     chown -R "${UPKEEPD_DATA_OWNER:-$(stat -c '%u:%g' "$DATA_DIR" 2>/dev/null || stat -f '%u:%g' "$DATA_DIR")}" "$STAGE"
 fi
 
-echo "saving the current database..."
-SAVED=$(mktemp -d "$DATA_DIR/.pre-restore-$STAMP-XXXXXX")
-pg_dump --format=custom --file "$SAVED/upkeepd.dump" --dbname "$ADMIN_URL"
-
-cat > "$SAVED/RECOVERY.txt" <<TXT
-A restore of $ARCHIVE started at $STAMP.
-
-$SAVED/upkeepd.dump is the database from before the restore.
-The files from the backup are staged in $STAGE.
-When a staged item replaces the current one, the current one moves here.
-
-Stop Upkeepd before either of these. Set PGPASSWORD to the admin password.
-
-To roll back to the state before the restore:
-
-  pg_restore --clean --if-exists --single-transaction --exit-on-error \\
-      --dbname '$ADMIN_URL' '$SAVED/upkeepd.dump' &&
-  for item in ${ITEMS[*]}; do
-      if [ -e '$SAVED'/\$item ]; then
-          rm -rf '$DATA_DIR'/\$item && mv '$SAVED'/\$item '$DATA_DIR'/\$item
-      fi
-  done
-
-To finish a restore that stopped after the database was restored:
-
-  for item in ${ITEMS[*]}; do
-      if [ -e '$STAGE'/\$item ]; then
-          if [ -e '$DATA_DIR'/\$item ]; then mv '$DATA_DIR'/\$item '$SAVED'/\$item; fi
-          mv '$STAGE'/\$item '$DATA_DIR'/\$item
-      fi
-  done
-TXT
-echo "recovery steps: $SAVED/RECOVERY.txt"
-
-echo "restoring database..."
-# --clean drops existing objects first, so a restore over a live schema does
-# not leave a half-migrated mixture of two versions.
-#
-# --no-owner because a custom archive carries ownership even though backup.sh
-# passes --no-owner, and a dump from a differently named role would not
-# restore. Ownership is reasserted for this deployment's role at the end.
-#
-# The SQL is written to a file first, so psql runs one complete script in one
-# transaction and a pg_restore failure cannot commit half of it.
-pg_restore --clean --if-exists --no-owner --file "$WORK/restore.sql" "$SRC/upkeepd.dump"
-
-# The dump empties search_path, so every name here is qualified.
-cat >> "$WORK/restore.sql" <<SQL
+# The dump empties search_path, so every name in these is qualified.
+ownership_sql() {
+    cat <<SQL
 DO \$\$
 DECLARE
     obj record;
-    t text;
 BEGIN
     EXECUTE format('ALTER SCHEMA public OWNER TO %I', '$APP_ROLE');
     FOR obj IN
@@ -169,7 +123,18 @@ BEGIN
         EXECUTE format('ALTER FUNCTION public.%I(%s) OWNER TO %I',
                        obj.proname, obj.args, '$APP_ROLE');
     END LOOP;
+END
+\$\$;
+SQL
+}
 
+rls_sql() {
+    cat <<SQL
+DO \$\$
+DECLARE
+    obj record;
+    t text;
+BEGIN
     -- The tenant tables that Upkeepd's startup isolation check requires
     -- (internal/store/db.go). A dump without their policies rolls back here
     -- rather than restoring an instance that refuses to start.
@@ -198,6 +163,87 @@ BEGIN
 END
 \$\$;
 SQL
+}
+
+echo "saving the current database..."
+SAVED=$(mktemp -d "$DATA_DIR/.pre-restore-$STAMP-XXXXXX")
+pg_dump --format=custom --file "$SAVED/upkeepd.dump" --dbname "$ADMIN_URL"
+# Rolled back into an emptied schema, because pg_restore --clean drops only
+# what the saved dump holds and would leave the restored tables behind.
+{
+    printf 'SET client_min_messages = warning;\nDROP SCHEMA public CASCADE;\nCREATE SCHEMA public;\n'
+    pg_restore --no-owner --file - "$SAVED/upkeepd.dump"
+    ownership_sql
+} > "$SAVED/rollback.sql"
+
+# An item that did not exist before the restore is marked with ITEM.absent, so
+# a rollback removes it instead of keeping the one from the backup.
+cat > "$SAVED/rollback.sh" <<SH
+#!/bin/sh
+# Puts back the database and files from before the restore of $ARCHIVE.
+# Stop Upkeepd first, and set PGPASSWORD to the admin password.
+set -eu
+psql -v ON_ERROR_STOP=1 --single-transaction --quiet \\
+    --dbname '$ADMIN_URL' --file '$SAVED/rollback.sql' >/dev/null
+for item in ${ITEMS[*]}; do
+    if [ -e '$SAVED'/"\$item" ]; then
+        rm -rf '$DATA_DIR'/"\$item"
+        mv '$SAVED'/"\$item" '$DATA_DIR'/"\$item"
+    elif [ -e '$SAVED'/"\$item.absent" ]; then
+        rm -rf '$DATA_DIR'/"\$item"
+    fi
+done
+echo "rolled back to the state from before the restore"
+SH
+
+cat > "$SAVED/finish.sh" <<SH
+#!/bin/sh
+# Moves the files from $ARCHIVE into place, for a restore that stopped after
+# the database was restored. Stop Upkeepd first.
+set -eu
+for item in ${ITEMS[*]}; do
+    if [ -e '$STAGE'/"\$item" ]; then
+        if [ -e '$DATA_DIR'/"\$item" ]; then
+            mv '$DATA_DIR'/"\$item" '$SAVED'/"\$item"
+        else
+            : > '$SAVED'/"\$item.absent"
+        fi
+        mv '$STAGE'/"\$item" '$DATA_DIR'/"\$item"
+    fi
+done
+echo "moved the restored files into place"
+SH
+chmod 700 "$SAVED/rollback.sh" "$SAVED/finish.sh"
+
+cat > "$SAVED/RECOVERY.txt" <<TXT
+A restore of $ARCHIVE started at $STAMP.
+
+$SAVED/upkeepd.dump is the database from before the restore.
+The files from the backup are staged in $STAGE.
+When a staged item replaces the current one, the current one moves here.
+
+Stop Upkeepd before running either script, and set PGPASSWORD to the admin
+password.
+
+To roll back to the state before the restore, run $SAVED/rollback.sh.
+To finish a restore that stopped after the database was restored, run
+$SAVED/finish.sh.
+TXT
+echo "recovery steps: $SAVED/RECOVERY.txt"
+
+echo "restoring database..."
+# --clean drops existing objects first, so a restore over a live schema does
+# not leave a half-migrated mixture of two versions.
+#
+# --no-owner because a custom archive carries ownership even though backup.sh
+# passes --no-owner, and a dump from a differently named role would not
+# restore. Ownership is reasserted for this deployment's role at the end.
+#
+# The SQL is written to a file first, so psql runs one complete script in one
+# transaction and a pg_restore failure cannot commit half of it.
+pg_restore --clean --if-exists --no-owner --file "$WORK/restore.sql" "$SRC/upkeepd.dump"
+
+{ ownership_sql; rls_sql; } >> "$WORK/restore.sql"
 
 LIVE_CHANGE=1
 status=0
@@ -222,7 +268,8 @@ fi
 # restored over would have no row pointing at it and would never be seen again,
 # while still counting against the storage quota.
 for item in ${STAGED[@]+"${STAGED[@]}"}; do
-    if { [ ! -e "$DATA_DIR/$item" ] || mv "$DATA_DIR/$item" "$SAVED/$item"; } &&
+    if { if [ -e "$DATA_DIR/$item" ]; then mv "$DATA_DIR/$item" "$SAVED/$item"
+         else : > "$SAVED/$item.absent"; fi; } &&
         mv "$STAGE/$item" "$DATA_DIR/$item"; then
         echo "restored $item"
         continue

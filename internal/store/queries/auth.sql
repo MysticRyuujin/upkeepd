@@ -210,6 +210,13 @@ WHERE user_id = $1 AND id = $2 AND revoked_at IS NULL;
 -- name: RevokeUserAPITokens :exec
 UPDATE api_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL;
 
+-- Disabling an account revokes its tokens. An account disabled before it did
+-- can still hold live ones, which enabling the account would bring back.
+-- name: RevokeDisabledUsersAPITokens :exec
+UPDATE api_tokens SET revoked_at = now()
+WHERE revoked_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE disabled_at IS NOT NULL);
+
 -- name: AddWebAuthnCredential :one
 INSERT INTO webauthn_credentials
     (user_id, credential_id, public_key, sign_count, name, transports,

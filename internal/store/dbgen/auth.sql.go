@@ -1426,6 +1426,19 @@ func (q *Queries) RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) 
 	return result.RowsAffected(), nil
 }
 
+const revokeDisabledUsersAPITokens = `-- name: RevokeDisabledUsersAPITokens :exec
+UPDATE api_tokens SET revoked_at = now()
+WHERE revoked_at IS NULL
+  AND user_id IN (SELECT id FROM users WHERE disabled_at IS NOT NULL)
+`
+
+// Disabling an account revokes its tokens. An account disabled before it did
+// can still hold live ones, which enabling the account would bring back.
+func (q *Queries) RevokeDisabledUsersAPITokens(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, revokeDisabledUsersAPITokens)
+	return err
+}
+
 const revokeSession = `-- name: RevokeSession :exec
 UPDATE sessions SET revoked_at = now() WHERE token_hash = $1 AND revoked_at IS NULL
 `

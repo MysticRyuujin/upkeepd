@@ -175,10 +175,13 @@ func TestBootstrapRecoversAnInstanceWhoseAdminWasDisabled(t *testing.T) {
 	_, me := c.do(http.MethodGet, "/api/v1/me", nil)
 	email := me["user"].(map[string]any)["email"].(string)
 	c.grantAdmin(userID)
+	_, token := c.do(http.MethodPost, "/api/v1/tokens",
+		map[string]any{"name": "automation", "scopes": []string{"read"}})
 
 	withoutAdministrators(t, c, func() {
 		// The account above is now disabled along with every other admin,
-		// which is the state an instance is locked out in.
+		// which is the state an instance is locked out in. The disable skips
+		// token revocation, as an older version's did.
 		result, err := c.srv.accounts.EnsureBootstrapAdmin(
 			context.Background(), adminConfig(email))
 		if err != nil {
@@ -194,6 +197,9 @@ func TestBootstrapRecoversAnInstanceWhoseAdminWasDisabled(t *testing.T) {
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("login after recovery: %d, want the original password to still work",
 				resp.StatusCode)
+		}
+		if resp, _ := c.bearer(http.MethodGet, "/api/v1/me", token["token"].(string)); resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("token from before the disable = %d, want 401", resp.StatusCode)
 		}
 	})
 }

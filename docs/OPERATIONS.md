@@ -144,7 +144,8 @@ current state:
    `backup.sh` can lack some of them. The script then keeps the current one
    and prints a warning.
 2. It dumps the current database into a `.pre-restore-*` directory in the
-   data directory, and writes `RECOVERY.txt` beside the dump.
+   data directory. Beside the dump it writes `rollback.sh`, `finish.sh` and
+   `RECOVERY.txt`, which explains them.
 3. It restores the database in one transaction. If this step fails, the
    database, the files and the instance secret are unchanged.
 4. It moves the current files and instance secret into `.pre-restore-*`, and
@@ -155,8 +156,11 @@ of the current database.
 
 Then start Upkeepd and check `/readyz` before letting anyone in. When the
 restore is good, delete the `.pre-restore-*` directory. To undo the restore,
-or to finish one that stopped after step 3, follow `RECOVERY.txt` in that
-directory. With the bundled stack, reach the directory through a one-off
+stop Upkeepd, set `PGPASSWORD` to the admin password, and run `rollback.sh` in
+that directory. It empties the database before it loads the saved dump, so
+nothing from the backup stays behind. It also removes restored files that did
+not exist before. To finish a restore that stopped after step 3, run
+`finish.sh`. With the bundled stack, reach the directory through a one-off
 container that mounts the volume.
 
 As in `backup.sh`, the script takes the password out of
@@ -237,6 +241,10 @@ from a database that still has them.
 - A CalDAV account with an `http` server URL syncs only when it may use a
   private network, and only to a private address. Reconnect any other such
   account with an `https` URL.
+- Disabling an account now revokes its API tokens. At each start, Upkeepd
+  also revokes any token that a disabled account still holds, so an account
+  disabled by an older version does not get its tokens back when it is
+  enabled. The user creates new tokens.
 - The address in `UPKEEPD_ADMIN_EMAIL` is reserved. See [first run](#first-run).
 - The service worker cache has a new name. An installed app drops its old
   cache and downloads the app again at its next start, which needs a

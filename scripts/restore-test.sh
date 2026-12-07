@@ -163,6 +163,9 @@ mkdir -p "$STUB_DIR"
 echo "== a failed pg_restore changes nothing =="
 cat > "$STUB_DIR/pg_restore" <<'STUB'
 #!/bin/sh
+# Only the restore itself (--clean) fails. Saving the current database runs
+# pg_restore too, and that call goes to the real one.
+case " $* " in *" --clean "*) ;; *) PATH=${PATH#*:} exec pg_restore "$@" ;; esac
 exit 1
 STUB
 chmod +x "$STUB_DIR/pg_restore"
@@ -175,6 +178,7 @@ echo "files, key and database unchanged"
 echo "== a failure while the SQL runs changes nothing =="
 cat > "$STUB_DIR/pg_restore" <<'STUB'
 #!/bin/sh
+case " $* " in *" --clean "*) ;; *) PATH=${PATH#*:} exec pg_restore "$@" ;; esac
 while [ $# -gt 0 ]; do
     [ "$1" = --file ] && out=$2
     shift
@@ -247,6 +251,16 @@ SAVED=$(find "$DATA" -maxdepth 1 -name '.pre-restore-*' | head -1)
 [ -z "$(find "$DATA" -maxdepth 1 -name '.restore-*')" ] || fail "staging left behind"
 echo "archived files in place, previous state in $(basename "$SAVED")"
 
+echo "== rollback puts back the state from before the restore =="
+PGPASSWORD="$ADMIN_PASSWORD" "$SAVED/rollback.sh" >/dev/null || fail "rollback.sh failed"
+[ "$(house_c_rows)" = "1" ] || fail "rollback did not put back the database"
+[ -f "$DATA/attachments/$HOUSE_A/current.txt" ] || fail "rollback did not put back the attachment"
+[ ! -e "$DATA/attachments/$HOUSE_A/receipt.txt" ] || fail "rollback left the archived attachment"
+[ "$(cat "$DATA/instance.key")" = "$SECRET_CURRENT" ] || fail "rollback did not put back the instance secret"
+rm -rf "$SAVED"
+restore "$ARCHIVE" >/dev/null
+echo "database, files and key put back, then restored again"
+
 echo "== verifying the instance secret round-tripped =="
 [ "$(cat "$DATA/instance.key")" = "$SECRET_BEFORE" ] || fail "the archived instance secret is not in place"
 rm -f "$DATA/instance.key"
@@ -279,6 +293,22 @@ fi
 grep -q "no avatars" "$WORK/old.err" || fail "no warning about the missing avatars"
 echo "restored, current avatars kept, warned"
 
+echo "== rollback over an empty database leaves it empty =="
+docker exec "$CONTAINER" psql -U postgres -d upkeepd -v ON_ERROR_STOP=1 -qc \
+    "DROP SCHEMA public CASCADE; CREATE SCHEMA public AUTHORIZATION upkeepd;"
+rm -f "$DATA/instance.key"
+rm -rf "$DATA"/.pre-restore-*
+restore "$ARCHIVE" >/dev/null
+[ -f "$DATA/instance.key" ] || fail "the restore put no instance secret in place"
+SAVED=$(find "$DATA" -maxdepth 1 -name '.pre-restore-*' | head -1)
+PGPASSWORD="$ADMIN_PASSWORD" "$SAVED/rollback.sh" >/dev/null \
+    || fail "rollback.sh failed over an empty database"
+TABLES=$(docker exec "$CONTAINER" psql -U postgres -d upkeepd -tAc \
+    "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")
+[ "$TABLES" = "0" ] || fail "rollback left $TABLES restored tables"
+[ ! -e "$DATA/instance.key" ] || fail "rollback left the restored instance secret"
+echo "database empty and no instance secret, as before the restore"
+
 echo "== verifying the admin password stays off the command line =="
 ARG_DATA="$WORK/args-data"
 mkdir -p "$ARG_DATA/attachments" "$ARG_DATA/avatars"
@@ -303,7 +333,7 @@ check_args() {
         if [ "$script" = backup.sh ]; then
             target="$WORK/args-out-$RUN" calls=2 dbnames=2
         else
-            target=$ARCHIVE calls=4 dbnames=3
+            target=$ARCHIVE calls=5 dbnames=3
         fi
         : > "$STUB_DIR/args"
         : > "$STUB_DIR/passwords"
