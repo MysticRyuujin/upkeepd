@@ -64,9 +64,48 @@ SELECT * FROM meter_conditions
 WHERE household_id = $1 AND schedule_revision_id = $2;
 
 -- name: CreateMeterCondition :one
-INSERT INTO meter_conditions (household_id, schedule_revision_id, meter_id, threshold)
-VALUES ($1, $2, $3, $4)
+INSERT INTO meter_conditions (household_id, schedule_revision_id, meter_id, threshold, baseline)
+VALUES ($1, $2, $3, $4, $5)
 RETURNING *;
+
+-- A completion starts a new cycle, and the cycle is then counted from the
+-- completion.
+-- name: ClearMeterBaselines :exec
+UPDATE meter_conditions c
+SET baseline = NULL
+FROM tasks t
+WHERE t.household_id = $1 AND t.id = sqlc.arg(task_id)
+  AND c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id;
+
+-- Moves the start of the cycle to what each meter reads now. A meter with no
+-- reading keeps its baseline.
+-- name: RebaseMeterConditions :exec
+UPDATE meter_conditions c
+SET baseline = COALESCE((
+    SELECT r.value FROM meter_readings r
+    WHERE r.household_id = c.household_id AND r.meter_id = c.meter_id
+      AND NOT EXISTS (SELECT 1 FROM meter_readings s WHERE s.supersedes_id = r.id)
+    ORDER BY r.observed_at DESC, r.recorded_at DESC, r.id DESC
+    LIMIT 1
+), c.baseline)
+FROM tasks t
+WHERE t.household_id = $1 AND t.id = sqlc.arg(task_id)
+  AND c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id;
+
+-- The first reading of a meter is the baseline of a task that was made
+-- before the meter had a reading and has not been completed since.
+-- name: BaselineFromFirstReading :exec
+UPDATE meter_conditions c
+SET baseline = sqlc.arg(value)
+FROM tasks t
+WHERE t.household_id = $1 AND t.id = sqlc.arg(task_id)
+  AND c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id
+  AND c.meter_id = sqlc.arg(meter_id)
+  AND c.baseline IS NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM completions p
+      WHERE p.household_id = t.household_id AND p.task_id = t.id
+  );
 
 -- Idempotent among live occurrences, so re-running the projector cannot create
 -- a second pending occurrence for the same instant. The index is partial, so a
@@ -110,11 +149,63 @@ SET state = $3, snoozed_until = $4, terminal_reason = $5, updated_at = now()
 WHERE household_id = $1 AND id = $2
 RETURNING *;
 
+-- A move by the user. moved_from_local keeps the first due_local, so a second
+-- move does not lose the date the schedule gave. A move back to that date
+-- clears it.
 -- name: RescheduleOccurrence :one
 UPDATE task_occurrences
-SET due_at = $3, due_local = $4, window_end_at = $5, updated_at = now()
+SET moved_from_local = NULLIF(COALESCE(moved_from_local, due_local), sqlc.arg(due_local)::timestamp),
+    due_at = sqlc.arg(due_at), due_local = sqlc.arg(due_local), window_end_at = sqlc.narg(window_end_at),
+    updated_at = now()
 WHERE household_id = $1 AND id = $2
 RETURNING *;
+
+-- The schedule dates of this revision that a moved occurrence came from. The
+-- occurrence still stands for that date, so projection must not fill it.
+-- Superseded and cancelled occurrences do not count, as in
+-- ResolvedDueLocals.
+-- name: MovedFromLocals :many
+SELECT moved_from_local FROM task_occurrences
+WHERE household_id = $1 AND schedule_revision_id = $2
+  AND moved_from_local IS NOT NULL
+  AND state IN ('planned', 'open', 'snoozed', 'completed', 'skipped');
+
+-- A correction after the zone's rules changed. The wall clock in due_local
+-- stays, so this is not a move. An occurrence that was moved since it was
+-- read is left alone.
+-- name: SetOccurrenceInstant :execrows
+UPDATE task_occurrences
+SET due_at = sqlc.arg(due_at), window_end_at = sqlc.narg(window_end_at), updated_at = now()
+WHERE household_id = $1 AND id = $2 AND due_at = sqlc.arg(was)::timestamptz;
+
+-- Retires the extra occurrence of a date. One that was completed, skipped, or
+-- moved since it was read is left alone.
+-- name: SupersedeLiveOccurrence :execrows
+UPDATE task_occurrences
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = sqlc.arg(terminal_reason), updated_at = now()
+WHERE household_id = $1 AND id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+  AND due_at = sqlc.arg(was)::timestamptz;
+
+-- Current revisions whose occurrences were computed with another release of
+-- the time zone database.
+-- name: RevisionsWithOtherTzdb :many
+SELECT r.* FROM schedule_revisions r
+JOIN tasks t ON t.household_id = r.household_id AND t.current_revision_id = r.id
+WHERE r.household_id = $1 AND r.tzdb_version <> sqlc.arg(tzdb_version)
+ORDER BY r.id
+LIMIT sqlc.arg(max_rows);
+
+-- name: SetRevisionTzdbVersion :exec
+UPDATE schedule_revisions SET tzdb_version = $3
+WHERE household_id = $1 AND id = $2;
+
+-- name: FutureLiveOccurrences :many
+SELECT * FROM task_occurrences
+WHERE household_id = $1 AND schedule_revision_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+  AND due_at > sqlc.arg(now)::timestamptz
+ORDER BY due_at;
 
 -- Supersedes every unresolved occurrence of a task that is not on the current
 -- revision. Run after a schedule edit so stale projections, and the calendar
@@ -198,8 +289,8 @@ LIMIT 1;
 --
 -- Bounded by the revision and by nothing else. A lower bound at the moment of
 -- projection leaves out an instant closed earlier the same day.
--- name: ResolvedDueInstants :many
-SELECT due_at FROM task_occurrences
+-- name: ResolvedDueLocals :many
+SELECT due_local FROM task_occurrences
 WHERE household_id = $1 AND schedule_revision_id = $2
   -- Completed and skipped only: both are the user closing that date, and it
   -- must not come back. 'superseded' is Upkeepd retiring its own projection
@@ -226,7 +317,6 @@ FROM tasks t
 JOIN meter_conditions c
   ON c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id
 WHERE t.household_id = $1 AND c.meter_id = $2
-  AND t.archived_at IS NULL
 ORDER BY t.id;
 
 -- Waits for any change in flight on a task's live occurrences. A completion
@@ -248,7 +338,8 @@ SELECT * FROM tasks WHERE household_id = $1 AND id = $2 FOR NO KEY UPDATE;
 -- Supersedes the live occurrences of a task that a new forecast has left
 -- behind. An occurrence at the forecast instant stays, and so does one already
 -- due when the forecast is also "due now": that forecast is the moment of
--- asking, so it never equals the instant stored the last time.
+-- asking, so it never equals the instant stored the last time. An occurrence
+-- the user moved in a calendar stays until the task is due now.
 -- name: SupersedeMovedOccurrences :many
 UPDATE task_occurrences
 SET state = 'superseded', snoozed_until = NULL, terminal_reason = sqlc.arg(terminal_reason), updated_at = now()
@@ -256,6 +347,7 @@ WHERE household_id = $1 AND task_id = $2
   AND state IN ('planned', 'open', 'snoozed')
   AND due_at IS DISTINCT FROM sqlc.narg(forecast)::timestamptz
   AND NOT (sqlc.arg(due_now)::boolean AND due_at <= sqlc.arg(now)::timestamptz)
+  AND (moved_from_local IS NULL OR sqlc.arg(due_now)::boolean)
 RETURNING *;
 
 -- name: ListOccurrencesForTask :many

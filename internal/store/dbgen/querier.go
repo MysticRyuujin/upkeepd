@@ -21,6 +21,9 @@ type Querier interface {
 	// Everything an asset delete will touch, in one round trip, so the
 	// confirmation names real numbers and the service can refuse without them.
 	AssetDeleteImpact(ctx context.Context, arg AssetDeleteImpactParams) (AssetDeleteImpactRow, error)
+	// The first reading of a meter is the baseline of a task that was made
+	// before the meter had a reading and has not been completed since.
+	BaselineFromFirstReading(ctx context.Context, arg BaselineFromFirstReadingParams) error
 	BumpCredentialEpoch(ctx context.Context, id uuid.UUID) error
 	// Withdraws every completion link the household has issued. The links are
 	// derived from the epoch, so the next render or sync issues new ones.
@@ -40,6 +43,9 @@ type Querier interface {
 	ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error)
 	// Makes the next push write the event again, whatever it last sent.
 	ClearExternalEventPayloadHash(ctx context.Context, arg ClearExternalEventPayloadHashParams) error
+	// A completion starts a new cycle, and the cycle is then counted from the
+	// completion.
+	ClearMeterBaselines(ctx context.Context, arg ClearMeterBaselinesParams) error
 	ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignmentsParams) error
 	CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error)
 	// Whether a completion was recorded while its task watched this meter and no
@@ -169,6 +175,7 @@ type Querier interface {
 	// recently retired, so a subscribing calendar sees the cancellation and
 	// removes the event rather than keeping a ghost.
 	FeedOccurrences(ctx context.Context, arg FeedOccurrencesParams) ([]FeedOccurrencesRow, error)
+	FutureLiveOccurrences(ctx context.Context, arg FutureLiveOccurrencesParams) ([]TaskOccurrence, error)
 	// Found by the clear prefix, then verified against the hash. The prefix alone
 	// is useless: it is stored so a token can be listed and revoked without the
 	// server ever being able to reproduce it.
@@ -444,6 +451,11 @@ type Querier interface {
 	// and a reset breaks the series because the counter went backwards for a
 	// reason that is not usage.
 	MeterUsageRate(ctx context.Context, arg MeterUsageRateParams) (MeterUsageRateRow, error)
+	// The schedule dates of this revision that a moved occurrence came from. The
+	// occurrence still stands for that date, so projection must not fill it.
+	// Superseded and cancelled occurrences do not count, as in
+	// ResolvedDueLocals.
+	MovedFromLocals(ctx context.Context, arg MovedFromLocalsParams) ([]pgtype.Timestamp, error)
 	// The earliest occurrence of a task still awaiting action, which is what
 	// "next due" means. Deliberately its own query rather than a scan of
 	// ListOccurrencesForTask: that one is newest-first and capped, so on a task
@@ -458,6 +470,9 @@ type Querier interface {
 	// kills its worker every time never reaches FailJob, so without this it is
 	// claimed again for ever.
 	ReapExpiredLeases(ctx context.Context) (int64, error)
+	// Moves the start of the cycle to what each meter reads now. A meter with no
+	// reading keeps its baseline.
+	RebaseMeterConditions(ctx context.Context, arg RebaseMeterConditionsParams) error
 	RecordCompletion(ctx context.Context, arg RecordCompletionParams) (Completion, error)
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
 	// The count restarts when the previous failure is older than the window.
@@ -477,6 +492,9 @@ type Querier interface {
 	RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error
 	RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error)
 	RenameWebAuthnCredential(ctx context.Context, arg RenameWebAuthnCredentialParams) (int64, error)
+	// A move by the user. moved_from_local keeps the first due_local, so a second
+	// move does not lose the date the schedule gave. A move back to that date
+	// clears it.
 	RescheduleOccurrence(ctx context.Context, arg RescheduleOccurrenceParams) (TaskOccurrence, error)
 	// Rebinds the credentials to the row an upsert landed on. It leaves revoked_at
 	// alone: only the upsert, which runs under the membership lock, restores a row.
@@ -492,7 +510,7 @@ type Querier interface {
 	//
 	// Bounded by the revision and by nothing else. A lower bound at the moment of
 	// projection leaves out an instant closed earlier the same day.
-	ResolvedDueInstants(ctx context.Context, arg ResolvedDueInstantsParams) ([]pgtype.Timestamptz, error)
+	ResolvedDueLocals(ctx context.Context, arg ResolvedDueLocalsParams) ([]pgtype.Timestamp, error)
 	// Completion keeps the entry instead of removing it: Google Tasks has a real
 	// completed state, and an event is the record of when the work happened. The
 	// occurrence is kept on the row, because it is what says which task the
@@ -502,6 +520,9 @@ type Querier interface {
 	// schedule asks this of its own revision, not of the task: a task rescheduled
 	// to a new date has history, and that history must not close the new date.
 	RevisionHasClosedOccurrence(ctx context.Context, arg RevisionHasClosedOccurrenceParams) (bool, error)
+	// Current revisions whose occurrences were computed with another release of
+	// the time zone database.
+	RevisionsWithOtherTzdb(ctx context.Context, arg RevisionsWithOtherTzdbParams) ([]ScheduleRevision, error)
 	RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) (int64, error)
 	// Marks the accounts a departing member connected. A revoked account is
 	// written to by nothing but its cleanup job.
@@ -536,10 +557,15 @@ type Querier interface {
 	SetCurrentRevision(ctx context.Context, arg SetCurrentRevisionParams) error
 	SetEmailSecondFactor(ctx context.Context, arg SetEmailSecondFactorParams) error
 	SetMemberRole(ctx context.Context, arg SetMemberRoleParams) (HouseholdMember, error)
+	// A correction after the zone's rules changed. The wall clock in due_local
+	// stays, so this is not a move. An occurrence that was moved since it was
+	// read is left alone.
+	SetOccurrenceInstant(ctx context.Context, arg SetOccurrenceInstantParams) (int64, error)
 	SetOccurrenceState(ctx context.Context, arg SetOccurrenceStateParams) (TaskOccurrence, error)
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
 	SetPendingEmail(ctx context.Context, arg SetPendingEmailParams) (User, error)
 	SetReadingSupersedes(ctx context.Context, arg SetReadingSupersedesParams) error
+	SetRevisionTzdbVersion(ctx context.Context, arg SetRevisionTzdbVersionParams) error
 	SetUserAdmin(ctx context.Context, arg SetUserAdminParams) (User, error)
 	SetUserDisabled(ctx context.Context, arg SetUserDisabledParams) (User, error)
 	SumAttachmentBytes(ctx context.Context, householdID uuid.UUID) (int64, error)
@@ -547,10 +573,14 @@ type Querier interface {
 	// revision. Run after a schedule edit so stale projections, and the calendar
 	// events and completion tokens that point at them, are retired together.
 	SupersedeFutureOccurrences(ctx context.Context, arg SupersedeFutureOccurrencesParams) ([]TaskOccurrence, error)
+	// Retires the extra occurrence of a date. One that was completed, skipped, or
+	// moved since it was read is left alone.
+	SupersedeLiveOccurrence(ctx context.Context, arg SupersedeLiveOccurrenceParams) (int64, error)
 	// Supersedes the live occurrences of a task that a new forecast has left
 	// behind. An occurrence at the forecast instant stays, and so does one already
 	// due when the forecast is also "due now": that forecast is the moment of
-	// asking, so it never equals the instant stored the last time.
+	// asking, so it never equals the instant stored the last time. An occurrence
+	// the user moved in a calendar stays until the task is due now.
 	SupersedeMovedOccurrences(ctx context.Context, arg SupersedeMovedOccurrencesParams) ([]TaskOccurrence, error)
 	// Only the most recent completion per task survives. The rest are tombstoned
 	// like any other removal, so the existing deletion push takes them out of the

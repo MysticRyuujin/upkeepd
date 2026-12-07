@@ -148,6 +148,11 @@ func (s *Tasks) Complete(ctx context.Context, in CompleteInput) (CompleteResult,
 			// already existed, which is the idempotent path, not a failure.
 			return fmt.Errorf("record completion: %w", err)
 		}
+		if err := q.ClearMeterBaselines(ctx, dbgen.ClearMeterBaselinesParams{
+			HouseholdID: in.HouseholdID, TaskID: occ.TaskID,
+		}); err != nil {
+			return fmt.Errorf("clear meter baselines: %w", err)
+		}
 
 		updated, err := q.SetOccurrenceState(ctx, dbgen.SetOccurrenceStateParams{
 			HouseholdID: in.HouseholdID,
@@ -219,6 +224,13 @@ func (s *Tasks) Skip(ctx context.Context, householdID, occurrenceID uuid.UUID, r
 		}
 		if err := retire(ctx, q, householdID, occurrenceID, task.Title, "skipped"); err != nil {
 			return err
+		}
+		// A skip closes the cycle with no completion to count from. Without
+		// this a task past its threshold is due again at once.
+		if err := q.RebaseMeterConditions(ctx, dbgen.RebaseMeterConditionsParams{
+			HouseholdID: householdID, TaskID: occ.TaskID,
+		}); err != nil {
+			return fmt.Errorf("rebase meter conditions: %w", err)
 		}
 		return s.reproject(ctx, q, householdID, occ.TaskID, nil)
 	})

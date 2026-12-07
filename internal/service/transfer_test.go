@@ -171,3 +171,55 @@ func TestExportRoundTripKeepsCorrectionsResetsAndArchive(t *testing.T) {
 		check(t, doc, false)
 	})
 }
+
+// An imported task is made before its history arrives, so it first counts
+// from the latest reading. With the history in place it counts from the last
+// completion, as it did on the source.
+func TestImportedMeterTaskCountsFromItsLastCompletion(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	assetID, meterID := f.seedMeter(t)
+	f.addReading(t, meterID, 1000, f.clock.Now())
+	task := f.meterTask(t, assetID, meterID, 500, 0)
+
+	f.clock.Advance(24 * time.Hour)
+	f.addReading(t, meterID, 1600, f.clock.Now())
+	serviced := 1600.0
+	if _, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: f.unresolved(t, task.ID)[0].ID,
+		Source: dbgen.CompletionSourceWeb, MeterValue: &serviced,
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	f.clock.Advance(24 * time.Hour)
+	f.addReading(t, meterID, 2200, f.clock.Now())
+	if f.dueNow(t, task.ID) != 1 {
+		t.Fatal("want the source task due 600 km after its service")
+	}
+
+	transfer := NewTransfer(f.db, f.tasks, nil, f.clock, "")
+	doc, err := transfer.Export(ctx, f.household)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	result, err := transfer.Import(ctx, f.user, doc)
+	if err != nil {
+		t.Fatalf("Import: %v", err)
+	}
+	if len(result.Warnings) > 0 {
+		t.Fatalf("import warnings: %v", result.Warnings)
+	}
+
+	imported := &fixture{db: f.db, tasks: f.tasks, clock: f.clock, household: result.HouseholdID, user: f.user}
+	var tasks []dbgen.Task
+	if err := f.db.InHousehold(ctx, result.HouseholdID, func(tx pgx.Tx) error {
+		var err error
+		tasks, err = dbgen.New(tx).ListTasks(ctx, dbgen.ListTasksParams{HouseholdID: result.HouseholdID})
+		return err
+	}); err != nil || len(tasks) != 1 {
+		t.Fatalf("imported tasks = %d, %v; want 1", len(tasks), err)
+	}
+	if due := imported.dueNow(t, tasks[0].ID); due != 1 {
+		t.Errorf("the imported task has %d due occurrences, want 1: it counts from the reading at import", due)
+	}
+}

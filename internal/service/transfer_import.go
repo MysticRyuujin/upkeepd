@@ -547,7 +547,12 @@ func (t *Transfer) importCompletions(
 			}
 			recorded++
 		}
-		return nil
+		if recorded == 0 {
+			return nil
+		}
+		return q.ClearMeterBaselines(ctx, dbgen.ClearMeterBaselinesParams{
+			HouseholdID: householdID, TaskID: taskID,
+		})
 	})
 	return recorded, err
 }

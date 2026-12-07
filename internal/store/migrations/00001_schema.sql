@@ -540,8 +540,8 @@ CREATE TABLE schedule_revisions (
 
     -- A recurrence rule is wall-clock, not an instant, so expansion needs the
     -- zone. tzdb_version records which rules produced the stored occurrences.
-    -- It is written on every revision and not yet read back: detecting a tzdb
-    -- change means comparing it, and nothing does. See the known issues.
+    -- The tick compares it with the running release and recomputes the future
+    -- occurrences of a revision whose release is older.
     timezone      text NOT NULL,
     tzdb_version  text NOT NULL,
     all_day       boolean NOT NULL DEFAULT false,
@@ -599,6 +599,11 @@ CREATE TABLE meter_conditions (
     meter_id             uuid NOT NULL,
     threshold            numeric(18, 4) NOT NULL CHECK (threshold > 0),
 
+    -- Where the threshold is counted from when that is not the last
+    -- completion: the reading when the schedule was made, or the reading at a
+    -- skip. A completion clears it. NULL with no completion counts from zero.
+    baseline             numeric(18, 4),
+
     UNIQUE (household_id, id),
     FOREIGN KEY (household_id, schedule_revision_id)
         REFERENCES schedule_revisions (household_id, id) ON DELETE CASCADE,
@@ -625,11 +630,14 @@ CREATE TABLE task_occurrences (
     task_id              uuid NOT NULL,
     schedule_revision_id uuid NOT NULL,
 
-    -- The resolved instant, plus the local time and zone that produced it, so
-    -- a later tzdb change can be reconciled rather than silently shifting.
+    -- The resolved instant, plus the local time and zone that produced it.
+    -- When the zone's rules change, due_at is recomputed from due_local.
     due_at        timestamptz NOT NULL,
     due_local     timestamp NOT NULL,
     due_timezone  text NOT NULL,
+    -- Set when a user moves this occurrence in a calendar: the due_local the
+    -- schedule gave it. Projection does not fill that date again.
+    moved_from_local timestamp,
     all_day       boolean NOT NULL DEFAULT false,
     window_end_at timestamptz,
 

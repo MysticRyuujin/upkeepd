@@ -116,7 +116,7 @@ func (s *Tasks) Create(ctx context.Context, in NewTaskInput) (dbgen.Task, error)
 			return fmt.Errorf("create task: %w", err)
 		}
 
-		rev, err := insertRevision(ctx, q, in.HouseholdID, task.ID, in.Schedule, s.clock.Now())
+		rev, err := insertRevision(ctx, q, in.HouseholdID, task.ID, nil, in.Schedule, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -163,7 +163,7 @@ func (s *Tasks) Reschedule(ctx context.Context, householdID, taskID uuid.UUID, i
 			return err
 		}
 
-		rev, err := insertRevision(ctx, q, householdID, taskID, in, s.clock.Now())
+		rev, err := insertRevision(ctx, q, householdID, taskID, task.CurrentRevisionID, in, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -268,7 +268,7 @@ func (s *Tasks) project(
 		steps = maxProjected
 	}
 
-	// Instants this revision has already closed, so a date the user has
+	// Dates this revision has already closed, so a date the user has
 	// finished or dismissed is not proposed again. The live-slot index ignores
 	// resolved rows on purpose, so nothing else would stop it.
 	//
@@ -282,19 +282,33 @@ func (s *Tasks) project(
 	// index exists to permit.
 	closed := map[int64]struct{}{}
 	if sched.Kind == domain.KindFixed {
-		resolved, err := q.ResolvedDueInstants(ctx, dbgen.ResolvedDueInstantsParams{
+		resolved, err := q.ResolvedDueLocals(ctx, dbgen.ResolvedDueLocalsParams{
 			HouseholdID:        householdID,
 			ScheduleRevisionID: rev.ID,
 		})
 		if err != nil {
-			return fmt.Errorf("resolved due instants: %w", err)
+			return fmt.Errorf("resolved due dates: %w", err)
 		}
-		// Keyed on the instant, not on time.Time: == on a time.Time compares
-		// its location pointer too, so two values for the same moment in
-		// different zones would be different keys.
 		closed = make(map[int64]struct{}, len(resolved))
-		for _, at := range resolved {
-			closed[at.Time.UnixNano()] = struct{}{}
+		for _, local := range resolved {
+			closed[local.Time.Unix()] = struct{}{}
+		}
+	}
+
+	// Rule dates whose occurrence the user moved in a calendar. Both sets are
+	// keyed on the wall clock, not on the instant: the instant of a rule date
+	// changes when the zone's rules change, and the wall clock does not.
+	moved := map[int64]struct{}{}
+	if sched.Kind == domain.KindFixed {
+		locals, err := q.MovedFromLocals(ctx, dbgen.MovedFromLocalsParams{
+			HouseholdID:        householdID,
+			ScheduleRevisionID: rev.ID,
+		})
+		if err != nil {
+			return fmt.Errorf("moved occurrences: %w", err)
+		}
+		for _, local := range locals {
+			moved[local.Time.Unix()] = struct{}{}
 		}
 	}
 
@@ -310,7 +324,10 @@ func (s *Tasks) project(
 			return nil
 		}
 
-		if _, done := closed[due.UnixNano()]; !done {
+		local := localStamp(due, rev.Timezone).Time.Unix()
+		_, done := closed[local]
+		_, taken := moved[local]
+		if !done && !taken {
 			if err := upsertOccurrence(ctx, q, householdID, task, rev, sched, due); err != nil {
 				return err
 			}
@@ -343,13 +360,11 @@ func upsertOccurrence(
 		TaskID:             task.ID,
 		ScheduleRevisionID: rev.ID,
 		DueAt:              pgtype.Timestamptz{Time: due, Valid: true},
-		// The local wall time is stored beside the instant so a later time
-		// zone database update can be detected instead of silently shifting.
-		DueLocal:    localStamp(due, rev.Timezone),
-		DueTimezone: rev.Timezone,
-		AllDay:      sched.AllDay,
-		WindowEndAt: windowEnd,
-		State:       dbgen.OccurrenceStatePlanned,
+		DueLocal:           localStamp(due, rev.Timezone),
+		DueTimezone:        rev.Timezone,
+		AllDay:             sched.AllDay,
+		WindowEndAt:        windowEnd,
+		State:              dbgen.OccurrenceStatePlanned,
 	})
 	if err != nil {
 		return fmt.Errorf("upsert occurrence: %w", err)
@@ -409,14 +424,23 @@ func (s *Tasks) history(
 	}
 	h.EffectiveFrom = rev.CreatedAt.Time
 
-	ids := make([]uuid.UUID, 0, len(sched.MeterConditions))
-	base := make(map[uuid.UUID]float64, len(sched.MeterConditions))
-	for _, c := range sched.MeterConditions {
-		id, err := uuid.Parse(c.MeterID)
-		if err != nil {
+	conditions, err := q.ListMeterConditions(ctx, dbgen.ListMeterConditionsParams{
+		HouseholdID: householdID, ScheduleRevisionID: rev.ID,
+	})
+	if err != nil {
+		return h, fmt.Errorf("meter conditions: %w", err)
+	}
+	ids := make([]uuid.UUID, 0, len(conditions))
+	base := make(map[uuid.UUID]float64, len(conditions))
+	for _, c := range conditions {
+		id := c.MeterID
+		ids = append(ids, id)
+		// A stored baseline is newer than the last completion, because a
+		// completion clears it.
+		if c.Baseline.Valid {
+			base[id] = NumericFloat(c.Baseline)
 			continue
 		}
-		ids = append(ids, id)
 		if !h.Completed {
 			continue
 		}
@@ -461,6 +485,7 @@ func insertRevision(
 	ctx context.Context,
 	q *dbgen.Queries,
 	householdID, taskID uuid.UUID,
+	previous *uuid.UUID,
 	in ScheduleInput,
 	now time.Time,
 ) (dbgen.ScheduleRevision, error) {
@@ -495,12 +520,10 @@ func insertRevision(
 	}
 
 	rev, err := q.CreateScheduleRevision(ctx, dbgen.CreateScheduleRevisionParams{
-		HouseholdID: householdID,
-		TaskID:      taskID,
-		Kind:        dbgen.ScheduleKind(in.Kind),
-		Timezone:    in.Timezone,
-		// Recorded so a later tzdb change is detectable rather than silently
-		// shifting every stored occurrence.
+		HouseholdID:  householdID,
+		TaskID:       taskID,
+		Kind:         dbgen.ScheduleKind(in.Kind),
+		Timezone:     in.Timezone,
 		TzdbVersion:  tzdbVersion(),
 		AllDay:       in.AllDay,
 		LocalTime:    localTime,
@@ -517,6 +540,10 @@ func insertRevision(
 		return dbgen.ScheduleRevision{}, fmt.Errorf("create schedule revision: %w", err)
 	}
 
+	baselines, err := meterBaselines(ctx, q, householdID, taskID, previous, in.MeterConditions)
+	if err != nil {
+		return dbgen.ScheduleRevision{}, err
+	}
 	for _, c := range in.MeterConditions {
 		var threshold pgtype.Numeric
 		if err := threshold.Scan(formatNumeric(c.Threshold)); err != nil {
@@ -527,11 +554,71 @@ func insertRevision(
 			ScheduleRevisionID: rev.ID,
 			MeterID:            c.MeterID,
 			Threshold:          threshold,
+			Baseline:           baselines[c.MeterID],
 		}); err != nil {
 			return dbgen.ScheduleRevision{}, fmt.Errorf("create meter condition: %w", err)
 		}
 	}
 	return rev, nil
+}
+
+// meterBaselines gives the reading each threshold of a new revision is
+// counted from.
+//
+// A baseline the previous revision stored is kept, so a schedule edit does
+// not start the cycle again. A task that was never completed otherwise starts
+// at what the meter reads now. A completed task with no stored baseline gets
+// none: its cycle starts at the completion.
+func meterBaselines(
+	ctx context.Context,
+	q *dbgen.Queries,
+	householdID, taskID uuid.UUID,
+	previous *uuid.UUID,
+	conditions []MeterConditionInput,
+) (map[uuid.UUID]pgtype.Numeric, error) {
+	baselines := make(map[uuid.UUID]pgtype.Numeric, len(conditions))
+	if len(conditions) == 0 {
+		return baselines, nil
+	}
+	if previous != nil {
+		old, err := q.ListMeterConditions(ctx, dbgen.ListMeterConditionsParams{
+			HouseholdID: householdID, ScheduleRevisionID: *previous,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("previous meter conditions: %w", err)
+		}
+		for _, c := range old {
+			if c.Baseline.Valid {
+				baselines[c.MeterID] = c.Baseline
+			}
+		}
+	}
+
+	_, err := q.LatestCompletion(ctx, dbgen.LatestCompletionParams{
+		HouseholdID: householdID, TaskID: taskID,
+	})
+	if err == nil {
+		return baselines, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("latest completion: %w", err)
+	}
+	for _, c := range conditions {
+		if _, kept := baselines[c.MeterID]; kept {
+			continue
+		}
+		reading, err := q.LatestMeterReading(ctx, dbgen.LatestMeterReadingParams{
+			HouseholdID: householdID, MeterID: c.MeterID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("latest meter reading: %w", err)
+		}
+		baselines[c.MeterID] = reading.Value
+	}
+	return baselines, nil
 }
 
 func buildSchedule(in ScheduleInput) (domain.Schedule, error) {

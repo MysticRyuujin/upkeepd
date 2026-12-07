@@ -34,8 +34,10 @@ type TickPayload struct{}
 type PrunePayload struct{}
 
 // Projector tops up schedules that are running out of materialized dates. The
-// tick calls it so a task nobody completes keeps a future to show.
+// tick calls it so a task nobody completes keeps a future to show. It also
+// corrects occurrences after the time zone database changed.
 type Projector interface {
+	CorrectZoneDrift(ctx context.Context, log *slog.Logger, householdID uuid.UUID) error
 	ExtendProjections(ctx context.Context, log *slog.Logger, householdID uuid.UUID) error
 }
 
@@ -94,6 +96,11 @@ func (r *Reminders) tickHousehold(ctx context.Context, householdID uuid.UUID) er
 	// Top up first, so a schedule that has run out of dates is filled before
 	// the promotion below looks for what has come due.
 	if r.Projector != nil {
+		// Before the top-up. A projection under the new rules beside
+		// occurrences still on the old ones gives each date two rows.
+		if err := r.Projector.CorrectZoneDrift(ctx, r.log, householdID); err != nil {
+			return fmt.Errorf("correct zone drift: %w", err)
+		}
 		if err := r.Projector.ExtendProjections(ctx, r.log, householdID); err != nil {
 			return fmt.Errorf("extend projections: %w", err)
 		}

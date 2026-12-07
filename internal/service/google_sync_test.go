@@ -355,3 +355,184 @@ func TestDeletingATaskRetiresItsKeptCompletion(t *testing.T) {
 		t.Errorf("after the delete, mapping found = %v, live = %v; want it kept and retired", found, live)
 	}
 }
+
+func (f *fixture) weeklyTask(t *testing.T) dbgen.Task {
+	t.Helper()
+	task, err := f.tasks.Create(context.Background(), NewTaskInput{
+		HouseholdID: f.household,
+		Title:       "Bins out",
+		Schedule: ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "America/Chicago",
+			LocalTime: 9 * time.Hour, RRule: "FREQ=WEEKLY;BYDAY=TU",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	return task
+}
+
+// pullMove is a pull in which the user has put the event of occ at start.
+func pullMove(
+	t *testing.T, f *fixture, g *Google, fake *fakeGoogle,
+	account dbgen.CalendarAccount, occ dbgen.TaskOccurrence, start time.Time,
+) {
+	t.Helper()
+	ctx := context.Background()
+	eventID := eventIDFor(occ.ID)
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
+			HouseholdID: f.household, AccountID: account.ID, OccurrenceID: &occ.ID,
+			ExternalID: eventID, CalendarID: testEventCalendar, PayloadHash: []byte("as last pushed"),
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("map the event: %v", err)
+	}
+	fake.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		_ = json.NewEncoder(w).Encode(google.EventPage{
+			Items: []google.Event{{
+				ID:     eventID,
+				Status: "confirmed",
+				Start:  google.EventTime{DateTime: start.Format(time.RFC3339)},
+				ExtendedProperties: &google.ExtendedProperties{Private: map[string]string{
+					google.MarkerKey: "1", google.MarkerOccurrence: occ.ID.String(),
+				}},
+			}},
+			NextSyncToken: "token",
+		})
+		return true
+	}
+	if _, err := g.Pull(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("Pull = %v, want nil", err)
+	}
+}
+
+func (f *fixture) occurrence(t *testing.T, taskID, id uuid.UUID) dbgen.TaskOccurrence {
+	t.Helper()
+	for _, o := range f.occurrences(t, taskID) {
+		if o.ID == id {
+			return o
+		}
+	}
+	t.Fatalf("occurrence %s not found", id)
+	return dbgen.TaskOccurrence{}
+}
+
+func liveAt(occs []dbgen.TaskOccurrence, at time.Time) int {
+	n := 0
+	for _, o := range occs {
+		if o.DueAt.Time.Equal(at) {
+			n++
+		}
+	}
+	return n
+}
+
+// The user drags one event to the next day. That occurrence stays there, and
+// a later projection must not put a second one on the rule's date.
+func TestOccurrenceMovedInGoogleIsNotProjectedAgain(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+	ctx := context.Background()
+	task := f.weeklyTask(t)
+
+	open := f.unresolved(t, task.ID)
+	first, second := open[len(open)-1], open[len(open)-2]
+	chosen := first.DueAt.Time.Add(24 * time.Hour)
+	pullMove(t, f, g, fake, account, first, chosen)
+
+	moved := f.occurrence(t, task.ID, first.ID)
+	if !moved.DueAt.Time.Equal(chosen) {
+		t.Fatalf("due %s, want the date the user chose, %s", moved.DueAt.Time, chosen)
+	}
+	if !moved.MovedFromLocal.Valid || !moved.MovedFromLocal.Time.Equal(first.DueLocal.Time) {
+		t.Fatalf("moved_from_local = %v, want the rule's date %s", moved.MovedFromLocal, first.DueLocal.Time)
+	}
+
+	// A completion projects the schedule again.
+	if _, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: second.ID, Source: dbgen.CompletionSourceWeb,
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	live := f.unresolved(t, task.ID)
+	if n := liveAt(live, first.DueAt.Time); n != 0 {
+		t.Fatalf("%d occurrences on the rule's date, want none: the chore shows twice", n)
+	}
+	if len(live) != len(open)-1 {
+		t.Errorf("%d live occurrences, want %d", len(live), len(open)-1)
+	}
+	if n := liveAt(live, second.DueAt.Time.Add(7*24*time.Hour)); n != 1 {
+		t.Errorf("%d occurrences on the week after next, want 1: a later date moved", n)
+	}
+
+	// The moved occurrence snoozes and completes like any other.
+	if _, err := f.tasks.Snooze(ctx, f.household, first.ID, f.clock.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("Snooze: %v", err)
+	}
+	if _, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: first.ID, Source: dbgen.CompletionSourceWeb,
+	}); err != nil {
+		t.Fatalf("Complete the moved occurrence: %v", err)
+	}
+	live = f.unresolved(t, task.ID)
+	if liveAt(live, first.DueAt.Time)+liveAt(live, chosen) != 0 {
+		t.Error("the completed occurrence was projected again")
+	}
+}
+
+// A second move keeps the rule's date. A move back to it clears the mark.
+func TestOccurrenceMovedBackInGoogleIsAnOrdinaryOccurrence(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+	task := f.weeklyTask(t)
+
+	open := f.unresolved(t, task.ID)
+	first := open[len(open)-1]
+	pullMove(t, f, g, fake, account, first, first.DueAt.Time.Add(24*time.Hour))
+	pullMove(t, f, g, fake, account, first, first.DueAt.Time.Add(48*time.Hour))
+	moved := f.occurrence(t, task.ID, first.ID)
+	if !moved.MovedFromLocal.Valid || !moved.MovedFromLocal.Time.Equal(first.DueLocal.Time) {
+		t.Fatalf("moved_from_local = %v after a second move, want the rule's date %s",
+			moved.MovedFromLocal, first.DueLocal.Time)
+	}
+
+	pullMove(t, f, g, fake, account, first, first.DueAt.Time)
+	back := f.occurrence(t, task.ID, first.ID)
+	if !back.DueAt.Time.Equal(first.DueAt.Time) {
+		t.Errorf("due %s, want the rule's date %s", back.DueAt.Time, first.DueAt.Time)
+	}
+	if back.MovedFromLocal.Valid {
+		t.Errorf("moved_from_local = %s after the move back, want none", back.MovedFromLocal.Time)
+	}
+}
+
+// A skipped moved occurrence still closes the rule's date. A schedule edit
+// makes a new revision, and that one projects every date.
+func TestScheduleEditProjectsTheDateOfAMovedOccurrence(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+	ctx := context.Background()
+	task := f.weeklyTask(t)
+
+	open := f.unresolved(t, task.ID)
+	first := open[len(open)-1]
+	pullMove(t, f, g, fake, account, first, first.DueAt.Time.Add(24*time.Hour))
+	if _, err := f.tasks.Skip(ctx, f.household, first.ID, ""); err != nil {
+		t.Fatalf("Skip: %v", err)
+	}
+	if n := liveAt(f.unresolved(t, task.ID), first.DueAt.Time); n != 0 {
+		t.Fatalf("%d occurrences on the rule's date after the skip, want none", n)
+	}
+
+	if err := f.tasks.Reschedule(ctx, f.household, task.ID, ScheduleInput{
+		Kind: domain.KindFixed, Timezone: "America/Chicago",
+		LocalTime: 9 * time.Hour, RRule: "FREQ=WEEKLY;BYDAY=TU",
+	}); err != nil {
+		t.Fatalf("Reschedule: %v", err)
+	}
+	if n := liveAt(f.unresolved(t, task.ID), first.DueAt.Time); n != 1 {
+		t.Errorf("%d occurrences on the rule's date in the new revision, want 1", n)
+	}
+}

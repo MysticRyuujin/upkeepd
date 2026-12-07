@@ -150,6 +150,7 @@ func (s *Tasks) AddReading(
 	}
 
 	var resetFrom pgtype.Numeric
+	first := false
 	if previous, err := q.LatestMeterReading(ctx, dbgen.LatestMeterReadingParams{
 		HouseholdID: householdID, MeterID: in.MeterID,
 	}); err == nil {
@@ -169,13 +170,19 @@ func (s *Tasks) AddReading(
 			}
 			resetFrom = previous.Value
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		first = true
+	} else {
 		return dbgen.MeterReading{}, err
 	}
 
 	var value pgtype.Numeric
 	if err := value.Scan(formatNumeric(in.Value)); err != nil {
 		return dbgen.MeterReading{}, badInput("value is not a number")
+	}
+	var firstReading pgtype.Numeric
+	if first {
+		firstReading = value
 	}
 	observed := in.ObservedAt
 	if observed.IsZero() {
@@ -194,18 +201,19 @@ func (s *Tasks) AddReading(
 	if err != nil {
 		return dbgen.MeterReading{}, err
 	}
-	return row, s.reprojectForMeter(ctx, q, householdID, in.MeterID)
+	return row, s.reprojectForMeter(ctx, q, householdID, in.MeterID, firstReading)
 }
 
 // reprojectForMeter recomputes the forecast of every task that watches a meter.
 //
 // An occurrence the forecast still lands on is left alone, so a snooze on it
-// survives. One the forecast has moved away from is retired like any other
+// survives. So is one the user moved in a calendar, until the task is due
+// now. One the forecast has moved away from is retired like any other
 // occurrence that stops being actionable, and the new date is projected.
 // Projection upserts by due instant, so without the retirement the task would
 // keep both.
 func (s *Tasks) reprojectForMeter(
-	ctx context.Context, q *dbgen.Queries, householdID, meterID uuid.UUID,
+	ctx context.Context, q *dbgen.Queries, householdID, meterID uuid.UUID, firstReading pgtype.Numeric,
 ) error {
 	ids, err := q.ListTasksWatchingMeter(ctx, dbgen.ListTasksWatchingMeterParams{
 		HouseholdID: householdID, MeterID: meterID,
@@ -232,7 +240,19 @@ func (s *Tasks) reprojectForMeter(
 		}); err != nil {
 			return err
 		}
-		if task.CurrentRevisionID == nil || task.ArchivedAt.Valid {
+		if task.CurrentRevisionID == nil {
+			continue
+		}
+		// After the occurrence locks, the order a completion and a skip write
+		// the baseline in. An archived task takes it too, for its restore.
+		if firstReading.Valid {
+			if err := q.BaselineFromFirstReading(ctx, dbgen.BaselineFromFirstReadingParams{
+				HouseholdID: householdID, TaskID: task.ID, MeterID: meterID, Value: firstReading,
+			}); err != nil {
+				return err
+			}
+		}
+		if task.ArchivedAt.Valid {
 			continue
 		}
 		rev, err := q.GetScheduleRevision(ctx, dbgen.GetScheduleRevisionParams{
@@ -272,14 +292,30 @@ func (s *Tasks) reprojectForMeter(
 			return err
 		}
 
+		// A due-now forecast that a weekend shift carried to a business day
+		// takes the clock time of the reading, so it differs at each reading.
+		// The occurrence an earlier reading put on that day, or before it,
+		// stays.
+		dueNow := forecast.Valid && !due.After(now)
+		keepThrough := now
+		if forecast.Valid && !dueNow && sched.Shift != domain.ShiftNone {
+			unshifted := sched
+			unshifted.Shift = domain.ShiftNone
+			if raw, err := domain.NextDue(unshifted, hist, now); err == nil && !raw.After(now) {
+				dueNow = true
+				y, m, d := due.In(sched.Location).Date()
+				keepThrough = time.Date(y, m, d+1, 0, 0, 0, 0, sched.Location)
+			}
+		}
+
 		terminal := reason
 		moved, err := q.SupersedeMovedOccurrences(ctx, dbgen.SupersedeMovedOccurrencesParams{
 			HouseholdID:    householdID,
 			TaskID:         task.ID,
 			TerminalReason: &terminal,
 			Forecast:       forecast,
-			DueNow:         forecast.Valid && !due.After(now),
-			Now:            pgtype.Timestamptz{Time: now, Valid: true},
+			DueNow:         dueNow,
+			Now:            pgtype.Timestamptz{Time: keepThrough, Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("supersede moved occurrences: %w", err)

@@ -544,6 +544,16 @@ func resolveLocal(y int, m time.Month, d int, offset time.Duration, loc *time.Lo
 	return at
 }
 
+// AtWallClock returns the instant of a wall-clock reading in loc, under the
+// DST policy of resolveLocal. Only the date and clock fields of wall are read.
+func AtWallClock(wall time.Time, loc *time.Location) time.Time {
+	y, m, d := wall.Date()
+	clock := time.Duration(wall.Hour())*time.Hour +
+		time.Duration(wall.Minute())*time.Minute +
+		time.Duration(wall.Second())*time.Second
+	return resolveLocal(y, m, d, clock, loc)
+}
+
 // WindowEnd returns the end of the due window. An all-day task stays on time
 // through its full due date.
 func (s Schedule) WindowEnd(due time.Time) time.Time {

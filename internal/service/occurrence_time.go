@@ -51,10 +51,8 @@ func dueDateIn(occ dbgen.TaskOccurrence) time.Time {
 // renderer can show the time somebody actually set rather than its UTC
 // equivalent. Storing the UTC reading in it instead records a clock nobody set.
 //
-// It was also meant to make a later time zone database update detectable, by
-// comparing a stored reading against a recomputed one. Nothing does that
-// comparison yet, and tzdb_version on the revision is written and never read
-// back either, so a tzdb change still shifts stored occurrences silently.
+// It is also the time the user set, kept apart from the zone's rules. When
+// the rules change, CorrectZoneDrift recomputes due_at from it.
 func localStamp(at time.Time, timezone string) pgtype.Timestamp {
 	local := at
 	if zone, err := time.LoadLocation(timezone); err == nil {

@@ -154,6 +154,7 @@ Replace these example dates and zones with the user's actual requirements.
 Use IANA timezone names. Use `YYYY-MM-DD` for dates and RFC3339 with an offset for instants.
 `local_time` is a wall-clock `HH:MM` value. Use `all_day` for work without a time.
 The meter threshold is a usage delta in the meter's unit, not an absolute odometer target.
+A new meter task counts from the meter's latest reading, then from each completion.
 Do not assume 5000 means miles, kilometers, or hours without reading that meter.
 
 Preview a Schedule with `POST /households/{householdID}/schedule/preview`.
@@ -173,11 +174,13 @@ Use `POST /households/{householdID}/occurrences/{occurrenceID}/complete` only fo
 Omit `performed_at` to use the current server time. Do not use a future completion time.
 Use `meter_value` when the completed maintenance needs an actual reading.
 Use `/skip` to dismiss an occurrence without recording work.
+A skip on a meter schedule starts the threshold count again at the latest reading.
 Use `/snooze` with `days` or `until` to defer an occurrence in the agenda. `days` is at most 3650.
 Snooze does not move the due date or change the recurrence rule.
 
 Read meters and recent readings before adding a value.
 A reading forecasts each task on that meter again. Read the agenda afterward: an occurrence can have a new ID and date.
+An occurrence with `moved_from_local` was moved in Google Calendar. It keeps its date, and the schedule does not fill the old date again.
 A lower cumulative reading can require `confirm_reset`. Confirm a reset only when the user reports one.
 
 ## Results, retries, and limits

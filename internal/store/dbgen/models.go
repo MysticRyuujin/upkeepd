@@ -762,6 +762,7 @@ type MeterCondition struct {
 	ScheduleRevisionID uuid.UUID      `json:"schedule_revision_id"`
 	MeterID            uuid.UUID      `json:"meter_id"`
 	Threshold          pgtype.Numeric `json:"threshold"`
+	Baseline           pgtype.Numeric `json:"baseline"`
 }
 
 type MeterReading struct {
@@ -925,6 +926,7 @@ type TaskOccurrence struct {
 	DueAt              pgtype.Timestamptz `json:"due_at"`
 	DueLocal           pgtype.Timestamp   `json:"due_local"`
 	DueTimezone        string             `json:"due_timezone"`
+	MovedFromLocal     pgtype.Timestamp   `json:"moved_from_local"`
 	AllDay             bool               `json:"all_day"`
 	WindowEndAt        pgtype.Timestamptz `json:"window_end_at"`
 	State              OccurrenceState    `json:"state"`

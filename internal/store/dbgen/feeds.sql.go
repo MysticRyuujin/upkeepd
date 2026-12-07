@@ -113,7 +113,7 @@ func (q *Queries) DeleteExpiredTombstones(ctx context.Context) (int64, error) {
 }
 
 const feedOccurrences = `-- name: FeedOccurrences :many
-SELECT task_occurrences.id, task_occurrences.household_id, task_occurrences.task_id, task_occurrences.schedule_revision_id, task_occurrences.due_at, task_occurrences.due_local, task_occurrences.due_timezone, task_occurrences.all_day, task_occurrences.window_end_at, task_occurrences.state, task_occurrences.snoozed_until, task_occurrences.terminal_reason, task_occurrences.meter_cycle_at, task_occurrences.created_at, task_occurrences.updated_at, tasks.id, tasks.household_id, tasks.task_category_id, tasks.asset_id, tasks.assigned_to, tasks.title, tasks.notes, tasks.current_revision_id, tasks.snooze_default_days, tasks.archived_at, tasks.created_at, tasks.updated_at
+SELECT task_occurrences.id, task_occurrences.household_id, task_occurrences.task_id, task_occurrences.schedule_revision_id, task_occurrences.due_at, task_occurrences.due_local, task_occurrences.due_timezone, task_occurrences.moved_from_local, task_occurrences.all_day, task_occurrences.window_end_at, task_occurrences.state, task_occurrences.snoozed_until, task_occurrences.terminal_reason, task_occurrences.meter_cycle_at, task_occurrences.created_at, task_occurrences.updated_at, tasks.id, tasks.household_id, tasks.task_category_id, tasks.asset_id, tasks.assigned_to, tasks.title, tasks.notes, tasks.current_revision_id, tasks.snooze_default_days, tasks.archived_at, tasks.created_at, tasks.updated_at
 FROM task_occurrences
 JOIN tasks ON tasks.id = task_occurrences.task_id
 WHERE task_occurrences.household_id = $1
@@ -178,6 +178,7 @@ func (q *Queries) FeedOccurrences(ctx context.Context, arg FeedOccurrencesParams
 			&i.TaskOccurrence.DueAt,
 			&i.TaskOccurrence.DueLocal,
 			&i.TaskOccurrence.DueTimezone,
+			&i.TaskOccurrence.MovedFromLocal,
 			&i.TaskOccurrence.AllDay,
 			&i.TaskOccurrence.WindowEndAt,
 			&i.TaskOccurrence.State,

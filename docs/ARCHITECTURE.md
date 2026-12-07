@@ -64,6 +64,8 @@ Snooze defers an occurrence in the agenda until a later time. It does not move t
 Overdue state is derived from due time, completion state, snooze, and any due window.
 
 Instants use PostgreSQL `timestamptz`. Local wall time and an IANA zone are stored beside occurrences.
+Each revision records the time zone database release that projected it. When the release changes, the tick recomputes the instant of each future occurrence from its local wall time.
+A meter threshold counts from the last completion. A stored baseline replaces it for a task with no completion, and after a skip.
 Recurrence uses the schedule's zone, not the browser or request's location.
 See [known issues](KNOWN_ISSUES.md) for current projection and meter limits.
 
@@ -126,6 +128,7 @@ Retiring an occurrence revokes its completion links and marks provider events fo
 
 Google Calendar and Tasks use an OAuth client configured for the instance.
 Upkeepd writes events and tasks to Google. It reads back an event that is moved and a task that is ticked.
+A moved event moves that one occurrence. The occurrence records the date the schedule gave, and projection does not fill that date again.
 CalDAV connections store the user's provider credential encrypted under the instance secret.
 Upkeepd writes events to a CalDAV calendar and writes over an edit made on the server.
 Tests point the Google client at a stub server through `google.Endpoints`. See [known issues](KNOWN_ISSUES.md) for open defects.
