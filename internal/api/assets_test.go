@@ -617,6 +617,79 @@ func TestRequiredValuesAreEnforcedExceptWhenArchiving(t *testing.T) {
 	}
 }
 
+// A field removed from a type leaves its values on the assets. A new field
+// with that key would show them as its own, so the save is refused.
+func TestNewFieldCannotTakeAKeyThatHoldsFormerValues(t *testing.T) {
+	c := newTestServer(t)
+	c.register()
+	hh := c.createHousehold()
+
+	fields := func(keys ...string) []map[string]any {
+		out := []map[string]any{}
+		for _, key := range keys {
+			out = append(out, map[string]any{"key": key, "label": "Label of " + key, "type": "text"})
+		}
+		return out
+	}
+	newType := func(c *client, hh string) string {
+		t.Helper()
+		resp, at := c.do(http.MethodPost, "/api/v1/households/"+hh+"/asset-types", map[string]any{
+			"name": "Boat", "fields": fields("hull_id", "colour"),
+		})
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("create type = %d %v", resp.StatusCode, at)
+		}
+		return at["id"].(string)
+	}
+	save := func(c *client, hh, typeID string, keys ...string) (*http.Response, map[string]any) {
+		return c.do(http.MethodPut, "/api/v1/households/"+hh+"/asset-types/"+typeID, map[string]any{
+			"name": "Boat", "fields": fields(keys...),
+		})
+	}
+
+	boat := newType(c, hh)
+	c.createAsset(hh, map[string]any{
+		"name": "Dinghy", "asset_type_id": boat,
+		"attributes": map[string]any{"hull_id": "ABC123"},
+	})
+
+	// Another household holds a value under the key that this one never used.
+	other := newTestServer(t)
+	other.register()
+	otherHH := other.createHousehold()
+	otherBoat := newType(other, otherHH)
+	other.createAsset(otherHH, map[string]any{
+		"name": "Yacht", "asset_type_id": otherBoat,
+		"attributes": map[string]any{"colour": "white"},
+	})
+
+	if resp, body := save(c, hh, boat); resp.StatusCode != http.StatusOK {
+		t.Fatalf("remove both fields = %d %v", resp.StatusCode, body)
+	}
+
+	resp, body := save(c, hh, boat, "hull_id")
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("add a field whose key holds former values = %d %v, want 409", resp.StatusCode, body)
+	}
+	apiErr, _ := body["error"].(map[string]any)
+	if apiErr["code"] != "asset_field_key_in_use" {
+		t.Errorf("code = %v, want asset_field_key_in_use", apiErr["code"])
+	}
+	if message, _ := apiErr["message"].(string); !strings.Contains(message, "Choose another label") ||
+		!strings.Contains(message, "Label of hull_id") {
+		t.Errorf("message = %q, want one that names the field and says what to do", message)
+	}
+
+	// No asset of this household holds a value under these keys.
+	if resp, body := save(c, hh, boat, "colour", "engine_no"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("add fields with free keys = %d %v, want 200", resp.StatusCode, body)
+	}
+	// A field that stays is not a new field, whatever the assets hold.
+	if resp, body := save(other, otherHH, otherBoat, "hull_id", "colour"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("save an unchanged definition = %d %v, want 200", resp.StatusCode, body)
+	}
+}
+
 func TestFormerValuesSurviveATypeChange(t *testing.T) {
 	c := newTestServer(t)
 	c.register()

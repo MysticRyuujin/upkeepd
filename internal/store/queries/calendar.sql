@@ -124,9 +124,10 @@ SET occurrence_id = EXCLUDED.occurrence_id,
     updated_at = now()
 RETURNING *;
 
--- name: GetExternalEventForOccurrence :one
+-- Every live mapping of an account, whatever calendar it was written to.
+-- name: ListExternalEventsForAccount :many
 SELECT * FROM external_events
-WHERE household_id = $1 AND account_id = $2 AND occurrence_id = $3;
+WHERE household_id = $1 AND account_id = $2 AND occurrence_id IS NOT NULL;
 
 -- Every mapping one calendar holds, for a push pass that is about to compare a
 -- few hundred occurrences against it. One query rather than one per
@@ -227,9 +228,13 @@ WHERE e.household_id = $1
 
 -- Records the validators a CalDAV server reported on a pull. An object the
 -- server lists is there, so a deletion recorded earlier no longer holds.
+--
+-- A validator that differs from the stored one means the object is no longer
+-- what Upkeepd wrote. The cleared hash makes the next push write it again.
 -- name: RefreshExternalEventETags :exec
 UPDATE external_events AS e
-SET etag = r.etag, remote_deleted_at = NULL, updated_at = now()
+SET payload_hash = CASE WHEN e.etag IS DISTINCT FROM r.etag THEN NULL ELSE e.payload_hash END,
+    etag = r.etag, remote_deleted_at = NULL, updated_at = now()
 FROM (
     SELECT unnest(sqlc.arg(external_ids)::text[]) AS external_id,
            unnest(sqlc.arg(etags)::text[]) AS etag

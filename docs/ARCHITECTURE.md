@@ -40,6 +40,7 @@ Catalog updates require an explicit action. They update definitions without repl
 There is no type inheritance or asset subtype field.
 
 An asset's former attribute values remain stored when its type no longer defines those keys.
+A type cannot gain a field whose key holds former values on its assets.
 `needs_details` is derived from missing or invalid active fields.
 Archiving permits incomplete details. Normal active writes enforce required fields.
 Task categories classify work. They have no role in asset field definitions.

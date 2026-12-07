@@ -82,6 +82,10 @@ export UPKEEPD_DATA_DIR=/var/lib/upkeepd
 
 Then start Upkeepd and check `/readyz` before letting anyone in.
 
+As in `backup.sh`, the script takes the password out of
+`UPKEEPD_ADMIN_DATABASE_URL` and gives it to `pg_restore` and `psql` as
+`PGPASSWORD`, so it does not show in the process list.
+
 The restore reasserts table ownership afterwards. Restoring with
 `pg_restore --no-owner` leaves every table owned by the admin role, and the
 application role can then no longer read its own data, so the instance

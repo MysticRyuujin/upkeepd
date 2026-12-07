@@ -253,6 +253,11 @@ var errorMappings = []errorMapping{
 		text: withoutPrefix(service.ErrMeterWentBackwards),
 	},
 	{
+		sentinels: []error{service.ErrAssetFieldKeyInUse},
+		status:    http.StatusConflict, code: "asset_field_key_in_use", field: "fields",
+		text: withoutPrefix(service.ErrAssetFieldKeyInUse),
+	},
+	{
 		sentinels: []error{service.ErrEmailUnchanged},
 		status:    http.StatusBadRequest, code: "email_unchanged", field: "email",
 		message: "That is already your email address.",

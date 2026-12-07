@@ -1241,6 +1241,42 @@ func (q *Queries) ListAssetAttachments(ctx context.Context, arg ListAssetAttachm
 	return items, nil
 }
 
+const listAssetAttributeKeysInUse = `-- name: ListAssetAttributeKeysInUse :many
+SELECT DISTINCT attr.key::text AS key
+FROM assets, jsonb_each(assets.attributes) AS attr
+WHERE assets.household_id = $1 AND assets.asset_type_id = $2
+  AND attr.key = ANY($3::text[])
+  AND attr.value <> 'null'::jsonb
+ORDER BY key
+`
+
+type ListAssetAttributeKeysInUseParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	AssetTypeID uuid.UUID `json:"asset_type_id"`
+	Keys        []string  `json:"keys"`
+}
+
+// Which of the given keys hold a value on an asset of the type.
+func (q *Queries) ListAssetAttributeKeysInUse(ctx context.Context, arg ListAssetAttributeKeysInUseParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAssetAttributeKeysInUse, arg.HouseholdID, arg.AssetTypeID, arg.Keys)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		items = append(items, key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAssetAttributesOfType = `-- name: ListAssetAttributesOfType :many
 SELECT attributes FROM assets
 WHERE household_id = $1 AND asset_type_id = $2

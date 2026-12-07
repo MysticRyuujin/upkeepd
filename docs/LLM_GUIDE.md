@@ -65,6 +65,8 @@ Preserve `name`, `asset_type_id`, `parent_id`, `notes`, `attributes`, and `archi
 Do not send read-only IDs, timestamps, `needs_details`, or related records back as writable fields.
 Preserve former attribute values even when the current type no longer defines their keys.
 Do not silently erase them when changing an asset's type.
+A `PUT` of an asset type returns 409 `asset_field_key_in_use` when a new field key holds former values on its assets.
+Use another key for the new field.
 
 Re-read the asset after saving. Report missing required details without inventing values.
 Archive an asset when the user wants to retain its history.

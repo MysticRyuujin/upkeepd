@@ -196,7 +196,6 @@ type Querier interface {
 	GetCredentials(ctx context.Context, userID uuid.UUID) (Credential, error)
 	GetCurrentSchedule(ctx context.Context, arg GetCurrentScheduleParams) (ScheduleRevision, error)
 	GetExternalEventByID(ctx context.Context, arg GetExternalEventByIDParams) (ExternalEvent, error)
-	GetExternalEventForOccurrence(ctx context.Context, arg GetExternalEventForOccurrenceParams) (ExternalEvent, error)
 	// Resolves a feed URL. Runs unscoped by necessity: the token is what
 	// determines the household, so no scope can be set before this lookup. It
 	// matches on the hash of a 256-bit secret, so it cannot be used to enumerate.
@@ -295,6 +294,8 @@ type Querier interface {
 	// Only stored files have a key. A link has nothing on disk to remove.
 	ListAssetAttachmentKeys(ctx context.Context, arg ListAssetAttachmentKeysParams) ([]string, error)
 	ListAssetAttachments(ctx context.Context, arg ListAssetAttachmentsParams) ([]Attachment, error)
+	// Which of the given keys hold a value on an asset of the type.
+	ListAssetAttributeKeysInUse(ctx context.Context, arg ListAssetAttributeKeysInUseParams) ([]string, error)
 	ListAssetAttributesOfType(ctx context.Context, arg ListAssetAttributesOfTypeParams) ([][]byte, error)
 	// General sorts first because the create form preselects it. Ordering by name
 	// alone would bury the default between Building and HVAC.
@@ -316,6 +317,8 @@ type Querier interface {
 	// Renewal is driven by the expiration Google returned, never by an assumed
 	// interval: the default TTL is seven days and the value is authoritative.
 	ListExpiringWatchChannels(ctx context.Context, arg ListExpiringWatchChannelsParams) ([]WatchChannel, error)
+	// Every live mapping of an account, whatever calendar it was written to.
+	ListExternalEventsForAccount(ctx context.Context, arg ListExternalEventsForAccountParams) ([]ExternalEvent, error)
 	// Every mapping one calendar holds, for a push pass that is about to compare a
 	// few hundred occurrences against it. One query rather than one per
 	// occurrence, which is the same round trip repeated until the sync is slow.
@@ -468,6 +471,9 @@ type Querier interface {
 	RecordWebAuthnUse(ctx context.Context, arg RecordWebAuthnUseParams) (int64, error)
 	// Records the validators a CalDAV server reported on a pull. An object the
 	// server lists is there, so a deletion recorded earlier no longer holds.
+	//
+	// A validator that differs from the stored one means the object is no longer
+	// what Upkeepd wrote. The cleared hash makes the next push write it again.
 	RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error
 	RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error)
 	RenameWebAuthnCredential(ctx context.Context, arg RenameWebAuthnCredentialParams) (int64, error)

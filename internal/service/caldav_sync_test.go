@@ -88,6 +88,17 @@ func (f *fixture) oneTimeTask(t *testing.T, title string) dbgen.Task {
 	return task
 }
 
+func (f *fixture) retitle(t *testing.T, taskID uuid.UUID, title string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE tasks SET title = $2 WHERE id = $1`, taskID, title)
+		return err
+	}); err != nil {
+		t.Fatalf("retitle the task: %v", err)
+	}
+}
+
 func mustSync(t *testing.T, c *CalDAV, account dbgen.CalendarAccount) SyncResult {
 	t.Helper()
 	res, err := c.Sync(context.Background(), discardLog(), account, false)
@@ -123,8 +134,12 @@ func TestCalDAVUpdatesAndDeletesOnARealServer(t *testing.T) {
 		t.Errorf("the stored object carries METHOD:\n%s", written.Data)
 	}
 
+	if res := mustSync(t, c, account); res.Created+res.Updated != 0 {
+		t.Fatalf("sync with no change wrote %d objects, want 0", res.Created+res.Updated)
+	}
+	f.retitle(t, task.ID, "Test the sump pump twice")
 	if res := mustSync(t, c, account); res.Updated != 1 {
-		t.Fatalf("second sync Updated = %d, want 1: the server refused the update", res.Updated)
+		t.Fatalf("sync after a change Updated = %d, want 1: the server refused the update", res.Updated)
 	}
 
 	// Somebody edits the event in their calendar. The pull has to take the
@@ -133,15 +148,18 @@ func TestCalDAVUpdatesAndDeletesOnARealServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	edited := strings.Replace(current.Data, "Test the sump pump", "Edited on the server", 1)
+	edited := strings.Replace(current.Data, "Test the sump pump twice", "Edited on the server", 1)
 	if _, err := raw.Put(ctx, href, edited, current.ETag, false); err != nil {
 		t.Fatalf("edit on the server: %v", err)
 	}
 	if res := mustSync(t, c, account); res.Updated != 1 {
 		t.Fatalf("sync after a server edit Updated = %d, want 1", res.Updated)
 	}
-	if current, err = raw.Get(ctx, href); err != nil || !strings.Contains(current.Data, "Test the sump pump") {
+	if current, err = raw.Get(ctx, href); err != nil || !strings.Contains(current.Data, "Test the sump pump twice") {
 		t.Fatalf("the object was not written again after a server edit: %v\n%s", err, current.Data)
+	}
+	if res := mustSync(t, c, account); res.Created+res.Updated != 0 {
+		t.Fatalf("sync after the correction wrote %d objects, want 0", res.Created+res.Updated)
 	}
 
 	open := f.unresolved(t, task.ID)
@@ -252,6 +270,7 @@ func TestCalDAVCompletedObjectIsKeptUntilItsTaskIsDeleted(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 	for pass := 1; pass <= 2; pass++ {
+		f.retitle(t, task.ID, fmt.Sprintf("Test the sump pump, pass %d", pass))
 		mustSync(t, c, account)
 		kept, err := raw.Get(ctx, href)
 		if err != nil {
@@ -311,11 +330,13 @@ func fakeCalDAVAccount(t *testing.T, f *fixture) (*CalDAV, *fakeCalDAV, dbgen.Ca
 	return c, server, account
 }
 
+// setStoredETag also clears the payload hash, so the next sync writes.
 func (f *fixture) setStoredETag(t *testing.T, accountID uuid.UUID, etag *string) {
 	t.Helper()
 	ctx := context.Background()
 	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE external_events SET etag = $2 WHERE account_id = $1`, accountID, etag)
+		_, err := tx.Exec(ctx,
+			`UPDATE external_events SET etag = $2, payload_hash = NULL WHERE account_id = $1`, accountID, etag)
 		return err
 	}); err != nil {
 		t.Fatalf("set the stored etag: %v", err)
@@ -373,11 +394,12 @@ func TestCalDAVSendsAStoredETagTheServerCanMatch(t *testing.T) {
 func TestCalDAVReadsBackTheETagAPutDidNotReturn(t *testing.T) {
 	f := newFixture(t)
 	c, server, account := fakeCalDAVAccount(t, f)
-	f.oneTimeTask(t, "Test the sump pump")
+	task := f.oneTimeTask(t, "Test the sump pump")
 
 	object := &fakeObject{getETag: `"read-back"`}
 	server.handle = object.handle
 	for pass := 1; pass <= 2; pass++ {
+		f.retitle(t, task.ID, fmt.Sprintf("Test the sump pump, pass %d", pass))
 		mustSync(t, c, account)
 		if got := caldavMappings(t, f, account.ID)[0].Etag; got == nil || *got != `"read-back"` {
 			t.Fatalf("sync %d: stored etag = %v, want the one read back", pass, got)
@@ -414,6 +436,116 @@ func TestCalDAVAdoptsAnObjectItAlreadyWrote(t *testing.T) {
 	}
 	if got := object.lastPut.Get("If-Match"); got != `"there"` {
 		t.Errorf("If-Match = %q, want the adopted validator", got)
+	}
+}
+
+// An object is written when its content changes, when the server reports
+// another validator for it, when the server reports it deleted, and when the
+// mapping has no hash yet. No other sync sends a PUT.
+func TestCalDAVWritesOnlyWhatChanged(t *testing.T) {
+	f := newFixture(t)
+	c, server, account := fakeCalDAVAccount(t, f)
+	task := f.oneTimeTask(t, "Test the sump pump")
+
+	// report is the one response of the next sync-collection report.
+	var report string
+	putStatus := http.StatusNoContent
+	putETag := `"v1"`
+	server.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.Method {
+		case "REPORT":
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprintf(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">%s</d:multistatus>`, report)
+		case http.MethodPut:
+			if putStatus == http.StatusNoContent {
+				w.Header().Set("ETag", putETag)
+			}
+			w.WriteHeader(putStatus)
+		default:
+			return false
+		}
+		return true
+	}
+	puts := func() int { return len(server.written(http.MethodPut)) }
+	syncPuts := func() int {
+		t.Helper()
+		before := puts()
+		mustSync(t, c, account)
+		return puts() - before
+	}
+
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("first sync sent %d PUT requests, want 1", got)
+	}
+	href := caldavMappings(t, f, account.ID)[0].ExternalID
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("sync with no change sent %d PUT requests, want 0", got)
+	}
+
+	f.retitle(t, task.ID, "Test the sump pump twice")
+	putETag = `"v2"`
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync after a change sent %d PUT requests, want 1", got)
+	}
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("sync after the change was written sent %d PUT requests, want 0", got)
+	}
+
+	// The server lists the validator Upkeepd stored: its own write.
+	listed := func(etag string) string {
+		return fmt.Sprintf(`<d:response><d:href>%s</d:href><d:propstat>
+<d:status>HTTP/1.1 200 OK</d:status><d:prop><d:getetag>%s</d:getetag></d:prop></d:propstat></d:response>`,
+			href, etag)
+	}
+	report = listed(`"v2"`)
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("sync that lists its own write sent %d PUT requests, want 0", got)
+	}
+
+	// Somebody edits the object on the server.
+	report = listed(`"edited"`)
+	putETag = `"v3"`
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync after a server edit sent %d PUT requests, want 1", got)
+	}
+	writes := server.written(http.MethodPut)
+	if last := writes[len(writes)-1]; !strings.HasSuffix(last, `if-match="edited"`) {
+		t.Errorf("the correction was sent as %q, want If-Match \"edited\"", last)
+	}
+	report = ""
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("sync after the correction sent %d PUT requests, want 0", got)
+	}
+
+	// Somebody deletes the object on the server.
+	report = fmt.Sprintf(`<d:response><d:href>%s</d:href><d:status>HTTP/1.1 404 Not Found</d:status></d:response>`, href)
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync after a server deletion sent %d PUT requests, want 1", got)
+	}
+	report = ""
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("sync after the object was written again sent %d PUT requests, want 0", got)
+	}
+
+	// A write that fails is sent again.
+	f.retitle(t, task.ID, "Test the sump pump three times")
+	putStatus = http.StatusInternalServerError
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync with a failing server sent %d PUT requests, want 1", got)
+	}
+	putStatus = http.StatusNoContent
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync after a failed write sent %d PUT requests, want 1", got)
+	}
+
+	// A mapping from before the hash was stored is written once.
+	stored := `"v3"`
+	f.setStoredETag(t, account.ID, &stored)
+	if got := syncPuts(); got != 1 {
+		t.Fatalf("sync of a mapping with no hash sent %d PUT requests, want 1", got)
+	}
+	if got := syncPuts(); got != 0 {
+		t.Fatalf("second sync of that mapping sent %d PUT requests, want 0", got)
 	}
 }
 

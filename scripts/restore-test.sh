@@ -50,7 +50,7 @@ if ! command -v pg_dump >/dev/null 2>&1 || ! command -v psql >/dev/null 2>&1; th
     for tool in pg_dump pg_restore psql; do
         cat > "$SHIM_DIR/$tool" <<SHIM
 #!/bin/sh
-exec docker run --rm --network host \
+exec docker run --rm --network host -e PGPASSWORD \
     -v "\$TMPDIR_MOUNT:\$TMPDIR_MOUNT" \
     postgres:18-alpine $tool "\$@"
 SHIM
@@ -170,6 +170,24 @@ if [ "$PERM" != "600" ]; then
     exit 1
 fi
 echo "instance secret restored with mode $PERM"
+
+echo "== verifying the admin password stays off the command line =="
+STUB_DIR=$(mktemp -d)
+for tool in pg_restore psql; do
+    cat > "$STUB_DIR/$tool" <<STUB
+#!/bin/sh
+echo "\$*" >> "$STUB_DIR/args"
+STUB
+    chmod +x "$STUB_DIR/$tool"
+done
+PATH="$STUB_DIR:$PATH" \
+    UPKEEPD_ADMIN_DATABASE_URL="postgres://postgres:${ADMIN_PASSWORD}@127.0.0.1:${PORT}/upkeepd?sslmode=disable" \
+    ./scripts/restore.sh "$ARCHIVE" >/dev/null 2>&1
+if [ "$(wc -l < "$STUB_DIR/args")" -ne 2 ] || grep -q "$ADMIN_PASSWORD" "$STUB_DIR/args"; then
+    echo "FAIL: restore.sh passed the admin password as an argument." >&2
+    exit 1
+fi
+rm -rf "$STUB_DIR"
 
 rm -rf "$BACKUP_DIR"
 echo

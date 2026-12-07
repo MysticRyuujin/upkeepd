@@ -395,6 +395,10 @@ func (in *AssetInput) normalize() error {
 // ancestor. The database refuses it too; this turns that into a message.
 var ErrAssetCycle = errors.New("an asset cannot be placed inside itself")
 
+// ErrAssetFieldKeyInUse is returned when a type would gain a field whose key
+// holds former values on its assets. The wrapper names the field.
+var ErrAssetFieldKeyInUse = errors.New("field key in use")
+
 // ErrAssetTypeInUse is returned when a type still has assets, or is the last
 // one a household has.
 var ErrAssetTypeInUse = errors.New("this asset type is still in use")
@@ -684,8 +688,26 @@ func (a *Assets) UpdateAssetType(
 
 	var out dbgen.AssetType
 	err = a.db.InHousehold(ctx, householdID, func(tx pgx.Tx) error {
-		var err error
-		out, err = dbgen.New(tx).UpdateAssetType(ctx, dbgen.UpdateAssetTypeParams{
+		q := dbgen.New(tx)
+		row, err := q.GetAssetType(ctx, dbgen.GetAssetTypeParams{HouseholdID: householdID, ID: typeID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		before, err := decodeFields(row.Fields)
+		if err != nil {
+			return err
+		}
+		after, err := decodeFields(encoded)
+		if err != nil {
+			return err
+		}
+		if err := refuseFormerKeys(ctx, q, householdID, typeID, before, after); err != nil {
+			return err
+		}
+		out, err = q.UpdateAssetType(ctx, dbgen.UpdateAssetTypeParams{
 			HouseholdID: householdID,
 			ID:          typeID,
 			Name:        name,
@@ -697,6 +719,40 @@ func (a *Assets) UpdateAssetType(
 		return assetTypeWriteError(err)
 	})
 	return out, err
+}
+
+// refuseFormerKeys refuses a field that is new to the type when an asset of
+// the type holds a value under its key. That is a former value, and the new
+// field would show it as its own.
+func refuseFormerKeys(
+	ctx context.Context, q *dbgen.Queries, householdID, typeID uuid.UUID, before, after []AssetTypeField,
+) error {
+	known := make(map[string]bool, len(before))
+	for _, f := range before {
+		known[f.Key] = true
+	}
+	var added []string
+	for _, f := range after {
+		if !known[f.Key] {
+			added = append(added, f.Key)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	held, err := q.ListAssetAttributeKeysInUse(ctx, dbgen.ListAssetAttributeKeysInUseParams{
+		HouseholdID: householdID, AssetTypeID: typeID, Keys: added,
+	})
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	for _, f := range after {
+		if f.Key == held[0] {
+			return fmt.Errorf("%w: Assets of this type hold former values with the key %q. "+
+				"Choose another label for the field %q.", ErrAssetFieldKeyInUse, f.Key, f.Label)
+		}
+	}
+	return nil
 }
 
 // AssetTypeUse is why a type cannot be deleted yet.

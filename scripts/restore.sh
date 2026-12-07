@@ -19,6 +19,15 @@ if [ -z "$ADMIN_URL" ]; then
     exit 1
 fi
 
+# A command line is readable by every user on the host through ps, so the
+# password leaves the URL and reaches libpq through the environment.
+if [[ "$ADMIN_URL" =~ ^([a-zA-Z]+://[^:/@]*):([^@]*)@(.*)$ ]]; then
+    encoded=${BASH_REMATCH[2]//\\/\\\\}
+    PGPASSWORD=$(printf '%b' "${encoded//%/\\x}")
+    export PGPASSWORD
+    ADMIN_URL="${BASH_REMATCH[1]}@${BASH_REMATCH[3]}"
+fi
+
 DATA_DIR=${UPKEEPD_DATA_DIR:-/data}
 APP_ROLE=${UPKEEPD_DB_USER:-upkeepd}
 

@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -357,6 +359,17 @@ func (c *CalDAV) push(
 			return err
 		}
 
+		mappings, err := q.ListExternalEventsForAccount(ctx, dbgen.ListExternalEventsForAccountParams{
+			HouseholdID: account.HouseholdID, AccountID: account.ID,
+		})
+		if err != nil {
+			return err
+		}
+		priors := make(map[uuid.UUID]*dbgen.ExternalEvent, len(mappings))
+		for i := range mappings {
+			priors[*mappings[i].OccurrenceID] = &mappings[i]
+		}
+
 		existing := map[uuid.UUID]string{}
 		for _, row := range rows {
 			occ := row.TaskOccurrence
@@ -410,16 +423,10 @@ func (c *CalDAV) push(
 			})
 
 			item := work{
-				occ:  occ,
-				body: string(body),
-				href: strings.TrimSuffix(calendarHref, "/") + "/" + occ.ID.String() + ".ics",
-			}
-			if prior, err := q.GetExternalEventForOccurrence(ctx, dbgen.GetExternalEventForOccurrenceParams{
-				HouseholdID: account.HouseholdID, AccountID: account.ID, OccurrenceID: &occ.ID,
-			}); err == nil {
-				item.prior = &prior
-			} else if !errors.Is(err, pgx.ErrNoRows) {
-				return err
+				occ:   occ,
+				body:  string(body),
+				href:  strings.TrimSuffix(calendarHref, "/") + "/" + occ.ID.String() + ".ics",
+				prior: priors[occ.ID],
 			}
 			if state.IsResolved() && item.prior == nil {
 				// Its object was deleted when it closed, or never written.
@@ -449,6 +456,16 @@ func (c *CalDAV) push(
 		if item.prior != nil {
 			href = item.prior.ExternalID
 		}
+		sum := sha256.Sum256([]byte(item.body))
+		hash := sum[:]
+
+		// The server holds this object as it was last written: the pull clears
+		// the hash when the server reports another validator. A mapping with
+		// no validator gives the pull nothing to compare, so it is written.
+		if item.prior != nil && item.prior.Etag != nil && !item.prior.RemoteDeletedAt.Valid &&
+			bytes.Equal(item.prior.PayloadHash, hash) {
+			continue
+		}
 
 		etag, created, err := writeObject(ctx, client, href, item.body, item.prior)
 		switch {
@@ -462,6 +479,7 @@ func (c *CalDAV) push(
 				continue
 			}
 			etag = current.ETag
+			hash = nil
 		case errors.Is(err, caldav.ErrPreconditionFailed):
 			// Somebody changed it on the server since it was read. The next
 			// pull stores the new validator, and the push after it writes.
@@ -488,6 +506,7 @@ func (c *CalDAV) push(
 			ExternalID:   href,
 			CalendarID:   calendarHref,
 			Etag:         strOrNil(etag),
+			PayloadHash:  hash,
 		}); err != nil {
 			return err
 		}

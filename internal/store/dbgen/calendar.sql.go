@@ -332,43 +332,6 @@ func (q *Queries) GetExternalEventByID(ctx context.Context, arg GetExternalEvent
 	return i, err
 }
 
-const getExternalEventForOccurrence = `-- name: GetExternalEventForOccurrence :one
-SELECT id, household_id, account_id, occurrence_id, external_id, calendar_id, ical_uid, recurrence_id, etag, remote_updated_at, payload_hash, local_revision, remote_deleted_at, tombstoned_at, completed_at, completion_pushed_at, created_at, updated_at FROM external_events
-WHERE household_id = $1 AND account_id = $2 AND occurrence_id = $3
-`
-
-type GetExternalEventForOccurrenceParams struct {
-	HouseholdID  uuid.UUID  `json:"household_id"`
-	AccountID    uuid.UUID  `json:"account_id"`
-	OccurrenceID *uuid.UUID `json:"occurrence_id"`
-}
-
-func (q *Queries) GetExternalEventForOccurrence(ctx context.Context, arg GetExternalEventForOccurrenceParams) (ExternalEvent, error) {
-	row := q.db.QueryRow(ctx, getExternalEventForOccurrence, arg.HouseholdID, arg.AccountID, arg.OccurrenceID)
-	var i ExternalEvent
-	err := row.Scan(
-		&i.ID,
-		&i.HouseholdID,
-		&i.AccountID,
-		&i.OccurrenceID,
-		&i.ExternalID,
-		&i.CalendarID,
-		&i.IcalUid,
-		&i.RecurrenceID,
-		&i.Etag,
-		&i.RemoteUpdatedAt,
-		&i.PayloadHash,
-		&i.LocalRevision,
-		&i.RemoteDeletedAt,
-		&i.TombstonedAt,
-		&i.CompletedAt,
-		&i.CompletionPushedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getProviderCredentials = `-- name: GetProviderCredentials :one
 SELECT provider, client_id, client_secret, configured_by, created_at, updated_at FROM provider_credentials WHERE provider = $1
 `
@@ -609,6 +572,56 @@ func (q *Queries) ListExpiringWatchChannels(ctx context.Context, arg ListExpirin
 	return items, nil
 }
 
+const listExternalEventsForAccount = `-- name: ListExternalEventsForAccount :many
+SELECT id, household_id, account_id, occurrence_id, external_id, calendar_id, ical_uid, recurrence_id, etag, remote_updated_at, payload_hash, local_revision, remote_deleted_at, tombstoned_at, completed_at, completion_pushed_at, created_at, updated_at FROM external_events
+WHERE household_id = $1 AND account_id = $2 AND occurrence_id IS NOT NULL
+`
+
+type ListExternalEventsForAccountParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	AccountID   uuid.UUID `json:"account_id"`
+}
+
+// Every live mapping of an account, whatever calendar it was written to.
+func (q *Queries) ListExternalEventsForAccount(ctx context.Context, arg ListExternalEventsForAccountParams) ([]ExternalEvent, error) {
+	rows, err := q.db.Query(ctx, listExternalEventsForAccount, arg.HouseholdID, arg.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ExternalEvent{}
+	for rows.Next() {
+		var i ExternalEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.HouseholdID,
+			&i.AccountID,
+			&i.OccurrenceID,
+			&i.ExternalID,
+			&i.CalendarID,
+			&i.IcalUid,
+			&i.RecurrenceID,
+			&i.Etag,
+			&i.RemoteUpdatedAt,
+			&i.PayloadHash,
+			&i.LocalRevision,
+			&i.RemoteDeletedAt,
+			&i.TombstonedAt,
+			&i.CompletedAt,
+			&i.CompletionPushedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExternalEventsForCalendar = `-- name: ListExternalEventsForCalendar :many
 SELECT id, household_id, account_id, occurrence_id, external_id, calendar_id, ical_uid, recurrence_id, etag, remote_updated_at, payload_hash, local_revision, remote_deleted_at, tombstoned_at, completed_at, completion_pushed_at, created_at, updated_at FROM external_events
 WHERE household_id = $1 AND account_id = $2 AND calendar_id = $3
@@ -781,7 +794,8 @@ func (q *Queries) MarkWatchDegraded(ctx context.Context, channelID string) error
 
 const refreshExternalEventETags = `-- name: RefreshExternalEventETags :exec
 UPDATE external_events AS e
-SET etag = r.etag, remote_deleted_at = NULL, updated_at = now()
+SET payload_hash = CASE WHEN e.etag IS DISTINCT FROM r.etag THEN NULL ELSE e.payload_hash END,
+    etag = r.etag, remote_deleted_at = NULL, updated_at = now()
 FROM (
     SELECT unnest($3::text[]) AS external_id,
            unnest($4::text[]) AS etag
@@ -801,6 +815,9 @@ type RefreshExternalEventETagsParams struct {
 
 // Records the validators a CalDAV server reported on a pull. An object the
 // server lists is there, so a deletion recorded earlier no longer holds.
+//
+// A validator that differs from the stored one means the object is no longer
+// what Upkeepd wrote. The cleared hash makes the next push write it again.
 func (q *Queries) RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error {
 	_, err := q.db.Exec(ctx, refreshExternalEventETags,
 		arg.HouseholdID,

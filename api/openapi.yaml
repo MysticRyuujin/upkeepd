@@ -1341,6 +1341,9 @@ paths:
 
         Adding a required field, changing a data type, or removing a choice can
         leave existing assets reporting needs_details.
+
+        A field with a key that the type did not have before is refused when an
+        asset of the type holds a former value under that key. Use another key.
       requestBody:
         required: true
         content:
@@ -1359,6 +1362,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AssetType" }
+        "409":
+          description: >
+            A new field has a key under which assets of the type hold former
+            values (`asset_field_key_in_use`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "404": { $ref: "#/components/responses/NotFound" }
 
     delete:

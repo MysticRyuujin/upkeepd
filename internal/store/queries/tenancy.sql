@@ -388,6 +388,15 @@ WHERE household_id = $1 AND asset_type_id = $2
 ORDER BY id
 LIMIT $3;
 
+-- Which of the given keys hold a value on an asset of the type.
+-- name: ListAssetAttributeKeysInUse :many
+SELECT DISTINCT attr.key::text AS key
+FROM assets, jsonb_each(assets.attributes) AS attr
+WHERE assets.household_id = $1 AND assets.asset_type_id = $2
+  AND attr.key = ANY(sqlc.arg(keys)::text[])
+  AND attr.value <> 'null'::jsonb
+ORDER BY key;
+
 -- name: CountAssetTypes :one
 SELECT count(*) FROM asset_types WHERE household_id = $1;
 
