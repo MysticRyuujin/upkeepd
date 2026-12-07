@@ -15,7 +15,7 @@ const (
 	StatePlanned OccurrenceState = "planned"
 	// StateOpen is due and awaiting action.
 	StateOpen OccurrenceState = "open"
-	// StateSnoozed suppresses reminders without moving the recurrence anchor.
+	// StateSnoozed defers the occurrence without moving the recurrence anchor.
 	StateSnoozed OccurrenceState = "snoozed"
 
 	StateCompleted OccurrenceState = "completed"
@@ -51,7 +51,7 @@ var transitions = map[OccurrenceState][]OccurrenceState{
 func (s OccurrenceState) IsTerminal() bool { return len(transitions[s]) == 0 }
 
 // IsResolved reports whether the occurrence no longer needs user action.
-// Reminders, agenda queries, and calendar projection all use it.
+// Agenda queries and calendar projection use it.
 func (s OccurrenceState) IsResolved() bool {
 	switch s {
 	case StateCompleted, StateSkipped, StateCancelled, StateSuperseded:
@@ -116,7 +116,7 @@ func (o *Occurrence) Transition(to OccurrenceState) error {
 // ErrSnoozeNotFuture rejects a snooze that would end at once.
 var ErrSnoozeNotFuture = errors.New("invalid snooze")
 
-// Snooze suppresses reminders until until. It never changes DueAt, because
+// Snooze defers the occurrence until until. It never changes DueAt, because
 // the recurrence anchor must stay where it is: snoozing a bin-day reminder
 // does not move bin day. Rescheduling is a separate, explicit operation.
 func (o *Occurrence) Snooze(until time.Time, now time.Time) error {

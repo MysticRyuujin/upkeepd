@@ -20,6 +20,12 @@
 !.env.example
 /data/
 
+# These hold the instance secret and every household's data.
+backups/
+upkeepd-*.tar.gz
+*.dump
+instance.key
+
 # Go
 *.test
 *.out

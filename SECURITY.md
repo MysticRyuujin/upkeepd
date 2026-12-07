@@ -18,9 +18,12 @@ own risk.
 
 ## Trust boundaries operators must preserve
 
-- `instance.key` in the data directory decrypts every stored calendar
-  credential. Protect it like a password, and back it up apart
-  from the database.
+- `instance.key` in the data directory decrypts every stored secret: calendar
+  credentials, the mail relay password, the sign-on and Google client
+  secrets, and two-factor seeds. Completion links are derived from it too.
+  Protect it like a password. `scripts/backup.sh` puts it in the same archive
+  as the database, because a restore needs both. Store that archive like a
+  password database.
 - Published feed URLs and completion links are bearer credentials. Anyone who
   has one can read the feed or complete the chore. Revoke a feed to take its
   URL back. Revoking a feed that carried completion links, or removing a
@@ -45,8 +48,8 @@ own risk.
   that account.
 - Without an SMTP relay, an account's address is never confirmed. Such an
   account is taken over, with all its earlier credentials revoked, by the
-  first person who proves the address through single sign-on. Configure a
-  relay on an instance where users do not trust each other.
+  first person who proves the address through single sign-on or a password
+  reset. Configure a relay on an instance where users do not trust each other.
 - CalDAV accounts refuse private network addresses unless the operator sets
   `UPKEEPD_CALDAV_ALLOW_PRIVATE=true` and a household administrator also turns
   on `allow_private` for the account. With the setting on, every household

@@ -15,8 +15,8 @@ APP_PASSWORD=integration-app
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 
 cleanup() {
-    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-    docker rm -f "$CALDAV_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -fv "$CONTAINER" >/dev/null 2>&1 || true
+    docker rm -fv "$CALDAV_CONTAINER" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 cleanup
@@ -39,7 +39,7 @@ done
 # the role the tests need actually exists before running them.
 for _ in $(seq 1 30); do
     if docker exec "$CONTAINER" psql -U postgres -d upkeepd -tAc \
-        "SELECT 1 FROM pg_roles WHERE rolname='upkeepd'" 2>/dev/null | grep -q 1; then
+        "SELECT 1 FROM pg_roles WHERE rolname='upkeepd'" 2>/dev/null | grep 1 >/dev/null; then
         break
     fi
     sleep 1

@@ -42,15 +42,19 @@ Proton Calendar, or any CalDAV server.
 - Meters, so a car or a water heater is a first-class thing, with reading
   corrections and rollover handling
 - Households with invitations by email, editable roles, and shared assignable
-  chores. A household is who you share with, not where a thing is: locations
-  are assets, and one agenda covers all of them
+  chores. Invitations need an SMTP relay. A household is who you share with,
+  not where a thing is: locations are assets, and one agenda covers all of
+  them
 - Profiles with a name, an address, and a picture, pulled from your identity
   provider where you sign in with one
 - Installable PWA with an agenda grouped by what is actually late, a month
   calendar, and a dark theme that follows your system
 - Published ICS feeds every calendar can subscribe to, Proton included
-- Two-way sync with Google Calendar, Google Tasks, and CalDAV servers
-  including Nextcloud, Fastmail, Radicale, and iCloud
+- Two-way sync with Google Calendar and Google Tasks: move an event to
+  reschedule a chore, tick a task to complete it
+- Events written to CalDAV servers including Nextcloud, Fastmail, Radicale,
+  and iCloud. Upkeepd owns those events and writes over edits made on the
+  server
 - Complete a chore straight from your calendar
 - Local accounts with TOTP set up by QR code, backed by recovery codes and,
   if you want it, a code by email that you can switch off per account;
@@ -75,9 +79,12 @@ One container plus a database. `docker compose up` bundles Postgres, so a
 fresh install needs no database setup. If you already run Postgres, or use a
 managed service, delete the `db` service and point `DATABASE_URL` at yours.
 
-The administrator account is created at startup, not by whoever registers
-first. Set `UPKEEPD_ADMIN_EMAIL` and `UPKEEPD_ADMIN_PASSWORD`, or leave the
-password empty and read the generated one from the log once. Registration is
+The administrator account is created at startup when the instance has no
+enabled administrator, not by whoever registers first. Set
+`UPKEEPD_ADMIN_EMAIL` and `UPKEEPD_ADMIN_PASSWORD`, or leave the password
+empty and read the generated one from the log once. If an account already
+holds that address, a restart makes it an administrator, and nobody else can
+take the address. Registration is
 invitation-only by default; `UPKEEPD_REGISTRATION` and **Admin -> Who may
 join** change that.
 
@@ -86,7 +93,8 @@ Two optional pieces are worth setting up, both in
 [docs/OPERATIONS.md](docs/OPERATIONS.md):
 
 - **SMTP**, without which invitations, password resets, and email confirmation
-  all refuse rather than failing silently.
+  all refuse rather than failing silently. Upkeepd sends account mail only. It
+  does not send reminders by email or push.
 - **OpenID Connect**, for "sign in with Google" or with your own identity
   provider.
 

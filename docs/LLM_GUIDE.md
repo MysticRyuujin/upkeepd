@@ -171,8 +171,8 @@ Use `POST /households/{householdID}/occurrences/{occurrenceID}/complete` only fo
 Omit `performed_at` to use the current server time. Do not use a future completion time.
 Use `meter_value` when the completed maintenance needs an actual reading.
 Use `/skip` to dismiss an occurrence without recording work.
-Use `/snooze` with `days` or `until` to delay reminders.
-Snooze does not change the recurrence rule.
+Use `/snooze` with `days` or `until` to defer an occurrence in the agenda. `days` is at most 3650.
+Snooze does not move the due date or change the recurrence rule.
 
 Read meters and recent readings before adding a value.
 A reading forecasts each task on that meter again. Read the agenda afterward: an occurrence can have a new ID and date.
@@ -184,6 +184,7 @@ Success returns JSON or an empty HTTP 204 response. Re-read affected records to 
 HTTP 404 can mean missing data or missing household access. A write that refers to a record that does not exist also returns 404.
 An unknown API path returns 404 and a wrong method returns 405, both in the JSON error envelope.
 HTTP 409 needs conflict handling. Read the message and any impact fields.
+A delete of a record that is still in use returns 409 `in_use`.
 HTTP 401 requires a working token. HTTP 403 can mean insufficient token scope.
 For HTTP 429, respect `Retry-After` when present.
 After a timeout or server error, a write might have committed. Read before retrying.
@@ -228,7 +229,8 @@ Keep any configuration containing a token out of source control.
 The token never appears in a tool schema or tool argument.
 Set `UPKEEPD_MCP_READ_ONLY=true` to omit all mutation tools.
 Pair it with a `read` token, so the instance enforces what the client omits.
-Schedule preview remains available because it saves no data, though the API requires write scope for its POST request.
+Schedule preview stays in the tool list because it saves no data.
+The API needs the `write` scope for that POST, so preview returns 403 with a `read` token.
 
 MCP inputs have path and query values at the top level, using snake_case names.
 JSON request data goes under `body`.

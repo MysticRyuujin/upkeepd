@@ -59,19 +59,19 @@ A task owns schedule revisions. A revision describes one of five schedule kinds:
 Occurrences are materialized schedule results. Completions record work and its actual time.
 Fixed schedules project into a finite window. Other schedules generally know only their next occurrence.
 Schedule replacement creates a revision and supersedes unresolved occurrences from the old revision.
-Snooze changes reminder timing. It does not change the recurrence rule.
+Snooze defers an occurrence in the agenda until a later time. It does not move the due date or change the recurrence rule.
 Overdue state is derived from due time, completion state, snooze, and any due window.
 
 Instants use PostgreSQL `timestamptz`. Local wall time and an IANA zone are stored beside occurrences.
 Recurrence uses the schedule's zone, not the browser or request's location.
-See [known issues](KNOWN_ISSUES.md) for current projection and concurrent-update limits.
+See [known issues](KNOWN_ISSUES.md) for current projection and meter limits.
 
 ## Authentication and isolation
 
 Browser sessions use HTTP-only cookies and origin checks for state changes.
 Users can authenticate with passwords, second factors, passkeys, or configured OIDC.
 Automation uses API tokens. The server stores hashes and checks the current user on each authenticated request.
-Tokens use their owner's household access. Existing optional scopes can further restrict their operations.
+Tokens use their owner's household access. Each token carries at least one scope: `read`, `write`, or `admin`. The scope limits its operations.
 Token-authenticated requests bypass browser origin checks after authentication succeeds.
 
 Household handlers check membership before opening a scoped transaction.
@@ -123,14 +123,16 @@ Shared feeds cannot include those write capabilities.
 A completion link's GET renders a confirmation page. POST records the action.
 Retiring an occurrence revokes its completion links and marks provider events for removal.
 
-Google Calendar and Tasks use provider credentials configured for the instance.
+Google Calendar and Tasks use an OAuth client configured for the instance.
+Upkeepd writes events and tasks to Google. It reads back an event that is moved and a task that is ticked.
 CalDAV connections store the user's provider credential encrypted under the instance secret.
+Upkeepd writes events to a CalDAV calendar and writes over an edit made on the server.
 Tests point the Google client at a stub server through `google.Endpoints`. See [known issues](KNOWN_ISSUES.md) for open defects.
 
 ## Files and documentation
 
 PostgreSQL stores attachment and avatar metadata. The data directory stores their bytes and the instance encryption key.
-Backups require both database and files. Stop writers during the current backup workflow.
+Backups require both database and files. Stop the application during a backup, or accept the limits of `--live`.
 
 Swagger UI is bundled locally and reads the embedded OpenAPI JSON endpoint.
 The API and LLM guides are embedded directly from their repository sources.

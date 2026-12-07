@@ -138,7 +138,7 @@ Some conflicts include extra fields such as asset deletion impact.
 | 403 | Check the token scope or required authentication step. |
 | 404 | Check the ID and membership. Inaccessible household objects also return 404. So does a write that refers to a record that does not exist, and a path that names no API route. |
 | 405 | Use a method from the `Allow` header. |
-| 409 | Read the conflict details and current state before trying again. |
+| 409 | Read the conflict details and current state before trying again. A delete of a record that is still in use returns `in_use`. |
 | 429 | Respect `Retry-After` when supplied. |
 | 5xx or network error | Read current state before retrying a write with an unknown outcome. |
 
@@ -157,9 +157,10 @@ Account routes add these cases:
 - `POST /auth/email/send-verification` returns 429 `link_just_sent` when a link was sent in the last 2 minutes.
 - `POST /households/{householdID}/invites` returns 400 when the household has 20 invitations waiting. Revoke one, or wait for one to be accepted or to expire.
 
-Task routes add this case:
+Task routes add these cases:
 
 - A `fixed` schedule refuses an `rrule` longer than 512 characters, one with `BYHOUR`, `BYMINUTE`, or `BYSECOND`, and one with more than 4 `BYSETPOS` positions. `local_time` carries the time of day.
+- `POST /households/{householdID}/occurrences/{occurrenceID}/snooze` takes `days` from 1 through 3650, or `until`, a time in the future. A larger `days` returns 400.
 
 Membership and calendar routes add these cases:
 

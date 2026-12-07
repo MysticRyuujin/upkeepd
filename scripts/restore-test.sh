@@ -31,7 +31,7 @@ docker run -d --name "$CONTAINER" \
 
 for _ in $(seq 1 60); do
     docker exec "$CONTAINER" psql -U postgres -d upkeepd -tAc \
-        "SELECT 1 FROM pg_roles WHERE rolname='upkeepd'" 2>/dev/null | grep -q 1 && break
+        "SELECT 1 FROM pg_roles WHERE rolname='upkeepd'" 2>/dev/null | grep 1 >/dev/null && break
     sleep 1
 done
 

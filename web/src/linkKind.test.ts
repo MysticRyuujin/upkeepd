@@ -4,7 +4,7 @@ import { describeLink } from "./linkKind";
 describe("describeLink", () => {
   it.each([
     [
-      "https://drive.google.com/drive/folders/1CPxJBjdc4an2dlLsorSMtq6R1HEolLSu",
+      "https://drive.google.com/drive/folders/1ExampleFolderIdExampleFolderId00",
       "folder",
       "Google Drive folder",
     ],
@@ -14,7 +14,7 @@ describe("describeLink", () => {
       "Google Drive folder",
     ],
     [
-      "https://drive.google.com/file/d/1LEqRHxo6QLHhIrbgH4vBM7AsjjY0cnMt/view?usp=drivesdk",
+      "https://drive.google.com/file/d/1ExampleFileIdExampleFileIdExamp0/view?usp=drivesdk",
       "file",
       "Google Drive file",
     ],

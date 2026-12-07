@@ -1901,10 +1901,10 @@ paths:
       - $ref: "#/components/parameters/OccurrenceID"
     post:
       tags: [occurrences]
-      summary: Snooze reminders for an occurrence
+      summary: Snooze an occurrence
       description: >
-        Suppresses reminders without moving the due date. Snoozing bin day is not
-        moving bin day; rescheduling is a separate operation.
+        Defers the occurrence in the agenda without moving the due date. Snoozing
+        bin day is not moving bin day; rescheduling is a separate operation.
       requestBody:
         required: true
         content:
@@ -4424,8 +4424,8 @@ components:
 
 
         On Google this is the user's own choice, capped by the scopes granted.
-        CalDAV decides from what the server advertises, because a server that
-        cannot hold a VTODO gives the user nothing to choose between.
+        A CalDAV account stores `both` and has no choice to make. Upkeepd
+        writes events to a CalDAV server, not to-dos.
 
     CalendarAccount:
       type: object

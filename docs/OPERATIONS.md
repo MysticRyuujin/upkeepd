@@ -93,7 +93,9 @@ A restore rolls Upkeepd back while Google and any CalDAV server still hold
 newer events. Upkeepd writes a private marker into every event it owns and
 reconciles against it on the next sync. Press **Sync** on each calendar
 account in Settings → Integrations before trusting the calendar state, and
-expect the first sync to be slower than usual.
+expect the first sync to be slower than usual. A Google event for a chore
+that the restored database does not have stays in the calendar. Delete it by
+hand.
 
 ## Verifying backups
 
@@ -111,8 +113,8 @@ An untested backup is a guess.
 
 ## Upgrades
 
-Back up before you upgrade. A new version can add numbered schema migrations,
-and goose does not run them in reverse.
+Back up before you upgrade. After the first release, a new version can add
+numbered schema migrations, and goose does not run them in reverse.
 
 Migrations run automatically at startup, under a Postgres advisory lock, so
 several replicas starting together cannot race on the schema.
@@ -127,6 +129,33 @@ upkeepd migrate              # as a job, before rollout
 With automatic migration disabled, an instance whose schema does not match the
 binary fails `/readyz` rather than serving against a schema it does not
 understand.
+
+### A database from before the first release
+
+Until the first release, the schema is one file,
+`internal/store/migrations/00001_schema.sql`, and it changes in place. Goose
+sees that file as applied and does not run it again. A database that exists
+is thus not changed by an upgrade, and `/readyz` still reports
+`"schema":"ok"`. Migrate such a database by hand:
+
+- Compare its schema with `00001_schema.sql` and apply the difference, or
+- Start from an empty database and import a JSON export of each household.
+  An export carries assets, tasks, meters, and history. It does not carry
+  accounts, members, feeds, or calendar connections.
+
+The current schema has no reminder tables. `notification_settings`,
+`push_subscriptions`, and `reminder_log` are not read by anything. Drop them
+from a database that still has them.
+
+### Changes an upgrade makes visible
+
+- CalDAV servers on a private network stop syncing until you set
+  `UPKEEPD_CALDAV_ALLOW_PRIVATE=true`. See the next section.
+- The address in `UPKEEPD_ADMIN_EMAIL` is reserved. See [first run](#first-run).
+- The service worker cache has a new name. An installed app drops its old
+  cache and downloads the app again at its next start, which needs a
+  connection to the server.
+- Upkeepd does not send reminders by email or push.
 
 ### CalDAV servers on a private network
 
@@ -192,13 +221,16 @@ as you would a backup.
 
 ## Email
 
-Three flows arrive by email, and all three refuse with a clear message when no
-relay is configured rather than accepting a request whose message would never
-be sent:
+Four flows arrive by email. The first three refuse with a clear message when
+no relay is configured rather than accepting a request whose message would
+never be sent. The fourth is not offered without a relay.
 
 - household invitations
 - password resets
 - email address confirmation
+- sign-in codes by email, for an account that has them on
+
+Upkeepd sends no other mail. It does not send reminders.
 
 Set it up either way:
 
@@ -369,7 +401,7 @@ generated and written to the log once:
 
 ```text
 level=WARN msg="created an administrator account with a generated password"
-  email=admin@upkeepd.local password=hQ7mTvKp3xRnW2sdYb9F
+  email=admin@upkeepd.local password=<generated-password>
   action="sign in and change it now; it is not shown again"
 ```
 
@@ -382,7 +414,7 @@ is in a log file, and it stops working as soon as you replace it.
 Only a generated password sets that flag. One you supplied in
 `UPKEEPD_ADMIN_PASSWORD` does not, because it was never written to a log.
 
-Three further points, all deliberate:
+Four further points, all deliberate:
 
 - The password is applied only when the account is created. Changing it in the
   app is not undone by the next restart.
@@ -439,11 +471,13 @@ that household's own audit log. It does not cover membership changes,
 deletion, export, integrations, or calendar feeds. The registry and the grant
 refuse API tokens. See [architecture](ARCHITECTURE.md#instance-administration).
 
-Three guards stop an instance locking itself out, each returning 409:
+Four guards stop an instance locking itself out, each returning 409:
 
-- you cannot disable your own account
+- you cannot demote, disable, or delete your own account
 - you cannot remove the last administrator
-- you cannot delete your own account
+- you cannot demote, disable, or delete the account `UPKEEPD_ADMIN_EMAIL`
+  names
+- you cannot delete an account that is the only owner of a household
 
 Disabling an account revokes its live sessions as well as barring login.
 Leaving them running would mean a disabled account keeps working until its

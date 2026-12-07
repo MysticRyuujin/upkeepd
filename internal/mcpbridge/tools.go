@@ -33,7 +33,7 @@ var operations = []operation{
 	{"preview_schedule", "POST", household + "/schedule/preview", "Calculate dates without saving. Send Schedule directly as body, not nested under schedule.", true},
 	{"complete_occurrence", "POST", household + "/occurrences/{occurrenceID}/complete", "Record work actually done. Use an occurrence ID, not a task ID. Read the task afterward to confirm the next occurrence.", false},
 	{"skip_occurrence", "POST", household + "/occurrences/{occurrenceID}/skip", "Skip this occurrence without recording completed work. Read the task afterward to confirm the next occurrence.", false},
-	{"snooze_occurrence", "POST", household + "/occurrences/{occurrenceID}/snooze", "Delay reminders. This does not replace the recurring schedule.", false},
+	{"snooze_occurrence", "POST", household + "/occurrences/{occurrenceID}/snooze", "Hide the occurrence from the agenda until a date. This does not replace the recurring schedule.", false},
 	{"list_meters", "GET", household + "/meters", "Read meters, units, and asset IDs before recording readings or scheduling maintenance by usage.", true},
 	{"create_meter", "POST", household + "/meters", "Create a meter belonging to an existing asset. Choose the unit and whether readings are cumulative.", false},
 	{"list_meter_readings", "GET", household + "/meters/{meterID}/readings", "Read recent values before recording a reading. Use the meter's existing unit.", true},

@@ -104,10 +104,10 @@ echo "one occurrence projected, as expected"
 
 echo "== complete, then replay =="
 first=$(call POST "/households/$HH/occurrences/$OCC/complete" '{}')
-echo "$first" | grep -q next_due || fail "completing produced no next occurrence"
+echo "$first" | grep next_due >/dev/null || fail "completing produced no next occurrence"
 again=$(call POST "/households/$HH/occurrences/$OCC/complete" '{}')
 # A calendar link can be followed more than once, so this has to be harmless.
-echo "$again" | grep -q '"already_complete":true' || fail "a replayed completion was not idempotent"
+echo "$again" | grep '"already_complete":true' >/dev/null || fail "a replayed completion was not idempotent"
 echo "completion is idempotent"
 
 echo "== agenda =="
@@ -162,9 +162,9 @@ echo "GET renders a confirmation and changes nothing"
 
 echo "== completion link: POST completes, replay is harmless =="
 curl -sS -H "Sec-Fetch-Site: same-origin" -X POST "$BASE/d/$TOKEN" \
-    | grep -q "Done" || fail "POST did not complete the occurrence"
+    | grep "Done" >/dev/null || fail "POST did not complete the occurrence"
 curl -sS -H "Sec-Fetch-Site: same-origin" -X POST "$BASE/d/$TOKEN" \
-    | grep -q "Already done" || fail "a replayed completion was not idempotent"
+    | grep "Already done" >/dev/null || fail "a replayed completion was not idempotent"
 echo "POST completes, replay says already done"
 
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
@@ -216,13 +216,13 @@ print(sum(1 for h in json.load(sys.stdin) if h['id'] == '$HH'))
         -d '{"reason":""}' "$API/admin/households/$ORPHAN/open")
     [ "$code" = "400" ] || fail "opening with no reason got $code, want 400"
     grant=$(call POST "/admin/households/$ORPHAN/open" '{"reason":"Smoke test"}')
-    echo "$grant" | grep -q expires_at || fail "opening a household returned no expiry"
+    echo "$grant" | grep expires_at >/dev/null || fail "opening a household returned no expiry"
     echo "opening requires a reason and reports an expiry"
 
     echo "== the household can see it =="
-    call GET "/households/$ORPHAN/audit" | grep -q 'admin.household.open' \
+    call GET "/households/$ORPHAN/audit" | grep 'admin.household.open' >/dev/null \
         || fail "the open is not in the household's own audit log"
-    call GET "/households/$ORPHAN/audit" | grep -q 'Smoke test' \
+    call GET "/households/$ORPHAN/audit" | grep 'Smoke test' >/dev/null \
         || fail "the reason is not recorded"
     echo "the open and its reason are in the household's own log"
 

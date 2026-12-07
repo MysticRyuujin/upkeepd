@@ -1,230 +1,178 @@
 # Known issues
 
-Source review dated 2026-09-06, against commit `ad41d9b` with a clean working
-tree. The review covered authentication, API handlers, services, SQL,
-scheduling, workers, calendar clients, frontend flows, and deployment scripts.
-Generated database code was checked against its queries where relevant.
-This is a source review with test runs, not a live Google or OIDC acceptance
-test.
+This file lists open defects and limits. It does not list fixed defects.
+Remove an entry in the change that fixes it.
+Each entry was checked against the source on 2026-12-06.
+The checks were source reading and test runs, not live tests against Google, iCloud, or an OIDC provider.
 
-Always record the commit a review was taken against. An earlier edition of this
-document was dated 2026-09-05 and described the tree as it was before commit
-`7576ea5`. Most of its findings were already fixed by the time anyone read it,
-which sent work at problems that no longer existed.
+## Accounts and sign-in
 
-P1 means fix before release. P2 means a correctness issue with a narrower
-trigger.
+- **Failed logins lock password sign-in for an account.**
+  Ten failed password attempts for one address in 15 minutes block password
+  sign-in for that account. The block ends when the failures are older than
+  15 minutes. Anyone who knows the address can cause it. Passkey and SSO
+  sign-in are not affected.
 
-## P1 findings
+- **Sensitive changes do not ask for the credential again.**
+  A signed-in session can change the email address, turn off two-factor, add
+  or delete a passkey, and create an API token with no further proof. Only a
+  password change asks for the current password.
 
-None open.
+- **There is no session list.**
+  A user cannot see their sessions or revoke one of them. Workaround: change
+  the password. That revokes every other session of the account.
 
-## P2 findings
+- **An unverified account loses its credentials when another person proves its address.**
+  This happens when somebody signs in with SSO at that address, or completes a
+  password reset for it. Sessions, API tokens, passkeys, two-factor, the
+  password, and linked identities are all revoked. On an instance with no
+  mail relay, no self-registered account can verify its address, so this
+  applies to each of them. Workaround: configure a mail relay.
 
-1. **`due_local` and `tzdb_version` have no drift detector.**
-   The `due_local` column ([`localStamp`](../internal/service/occurrence_time.go))
-   and the revision's `tzdb_version`
-   ([schema](../internal/store/migrations/00001_schema.sql)) were both added so
-   a time zone database update could be detected rather than silently shifting
-   stored occurrences.
-   Nothing compares a stored reading against a recomputed one, and nothing reads
-   `tzdb_version` back at all, so a tzdb change still moves stored occurrences
-   without saying so.
-   The comments now describe that rather than promising the detector. Building
-   it means deciding what to do when the answer is yes, which is a product
-   question: reproject and move somebody's chores, or report and let them
-   choose.
+- **An email change sends mail with no rate limit.**
+  Each `PATCH /me` with a new `email` sends a confirmation message to that
+  address. The 2-minute limit on `POST /auth/email/send-verification` does not
+  apply to it. A signed-in user can send many messages to one address.
 
-2. **An administrator's grant does not reach back into what it created.**
-   Opening a household is time-boxed, but the effects of what is done inside it
-   are not. Nothing an administrator creates during the window is removed when
-   the window closes.
-   Connecting an integration is refused for exactly that reason, so the gap is
-   narrow. It is still worth naming: a grant bounds access, not consequences.
+- **A disabled account keeps its feeds and calendar accounts.**
+  Disabling an account revokes its sessions and blocks sign-in and API tokens.
+  The feeds it created stay readable, and the calendar accounts it connected
+  continue to sync. Workaround: remove the member from the household, or
+  delete the account.
+
+- **Members removed by an earlier build keep their feeds and calendar accounts.**
+  Removal now revokes both. A member who was removed before that change keeps
+  the feeds and calendar accounts they created. Nothing cleans these up later.
+  Workaround: revoke those feeds and disconnect those accounts in Settings.
+
+## Instance administration
+
+- **An administrator's grant does not reach back into what it created.**
+  A grant to open a household expires after an hour. Records that the
+  administrator creates during that hour stay when the grant ends.
+  Connecting an integration and creating a feed are refused for this reason,
+  so the gap is narrow. A grant limits access, not consequences.
+
+## Scheduling
+
+- **`due_local` and `tzdb_version` have no drift detector.**
+  The `due_local` column ([`localStamp`](../internal/service/occurrence_time.go))
+  and the revision's `tzdb_version`
+  ([schema](../internal/store/migrations/00001_schema.sql)) exist so that a
+  time zone database update can be detected. Nothing compares a stored value
+  with a recomputed one, and nothing reads `tzdb_version`. A tzdb change thus
+  moves stored occurrences with no report. A detector needs a product
+  decision first: move the chores, or report the change and let the user
+  choose.
+
+- **Projection top-up can starve.**
+  Each tick tops up at most 50 fixed-schedule tasks in a household, in a fixed
+  order. A task whose rule gives no later date stays in that list. When a
+  household has 50 or more such tasks, its other tasks can stop gaining new
+  occurrences. Workaround: archive or reschedule tasks whose rule has ended.
+
+- **A recurrence rule that can never match is slow to evaluate.**
+  A rule such as `FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=31` passes validation. Each
+  evaluation costs between about 40 and 400 ms of CPU, and the top-up
+  evaluates the rule again on each tick. Workaround: reschedule or archive the
+  task.
+
+## Meter tasks
+
+- **A meter task with no completion measures from zero.**
+  The threshold is counted from the reading at the last completion. Before
+  the first completion the baseline is 0, not the reading when the task was
+  created. A task on a meter that already reads more than the threshold is
+  due at once. Workaround: complete the first occurrence.
+
+- **Skip does not move a meter task that is past its threshold.**
+  A skip records no completion, so the baseline stays the same and the task
+  is due again at once. Workaround: complete the occurrence, or change the
+  schedule.
+
+- **A meter occurrence moved in Google Calendar does not keep its new date.**
+  The next reading on that meter retires the moved occurrence and projects
+  the forecast date.
+
+- **A shifted meter task that is due now can change date around a weekend.**
+  A due-now forecast on a weekend shifts to a business day. Each later
+  reading can retire that occurrence and project another date.
+
+- **A deleted meter can make an old completion value look valid.**
+  A completion value becomes the baseline only when the task watched one
+  meter at that time. When a task watched two meters and one is deleted, the
+  old completion looks like a one-meter completion. Its value can then
+  become the baseline of the meter that remains.
+
+- **Creating a meter task while its asset is deleted can deadlock.**
+  Postgres aborts one of the two requests, and that request returns an
+  error. Send the request again.
+
+## Calendar sync
+
+- **A fixed-schedule occurrence moved in Google Calendar is projected again on its original date.**
+  The move changes the due date of that occurrence. A later projection sees
+  no occurrence on the original date and creates one, so the chore shows
+  twice. Workaround: skip the extra occurrence.
+
+- **CalDAV sync writes every event on every sync.**
+  There is no check for an unchanged event, and the sync reads the stored
+  mapping of each occurrence in a separate query. A large household makes
+  each sync slow and loads the server.
+
+- **CalDAV sync is write-only for dates and text.**
+  An event that is moved or edited on the server is written over at the next
+  sync. Upkeepd writes events, not to-dos, so most CalDAV clients cannot mark
+  a chore done. Use the completion link in the event.
+
+- **The calendar home on another origin is not tested against iCloud.**
+  Upkeepd lets a CalDAV server name a calendar home on another host when the
+  account is connected. iCloud needs this rule. The tests use a stub server
+  and Radicale only.
+
+- **A provider change that cannot be applied is dropped after 8 attempts.**
+  A sync job that cannot apply one change from Google or a CalDAV server
+  fails and runs again. On the eighth attempt it logs the change at the error
+  level and continues without it.
+
+## Feeds and completion links
+
+- **Revoking a feed withdraws completion links only when that feed carried them.**
+  Revoking a feed with no completion links leaves every completion link of
+  the household valid. To withdraw the links, revoke a feed that carries
+  them, or remove a member.
+
+## Asset types
+
+- **A new field can take the key of a field that was removed earlier.**
+  A field key comes from its label. When a new field has the label of a field
+  that was removed in an earlier save, it gets the same key. Assets keep the
+  values of removed fields, so the old values show under the new field.
+
+## Operations
+
+- **`scripts/restore.sh` passes the admin database URL on the command line.**
+  Other local users can read the URL, with its password, in the process list
+  while the restore runs. `scripts/backup.sh` does not have this problem.
+  Workaround: put the password in `PGPASSWORD` or `~/.pgpass` and leave it out
+  of `UPKEEPD_ADMIN_DATABASE_URL`.
+
+## Frontend
+
+- **Modals do not trap focus.**
+  The Tab key can move focus to the page behind an open modal.
+
+- **Requests are not sequenced.**
+  When two requests for the same view are in flight, a slow earlier response
+  can replace the result of a later one. Reload the view to correct it.
 
 ## Test gaps
 
-These behaviours are correct in the source, and nothing would catch a
-regression:
+The source handles these cases, but no test fails if that changes:
 
-- The occurrence row lock in complete, skip and snooze.
-- The sync cursor held back by an apply failure, on both the Calendar and the
-  Tasks pull.
+- The occurrence row lock in complete, skip, and snooze.
+- The sync cursor held back by an apply failure, on the Google Calendar pull
+  and the Google Tasks pull.
 - The shared batch deadline in the job worker.
-
-## Resolved
-
-Each entry names the code that closed it and the test that holds it, so a later
-reader can confirm rather than assume.
-
-### Closed since the 2026-09-05 review
-
-- **Completing a future fixed occurrence recreated it.** `project` reads
-  `ResolvedDueInstants` and skips an instant the user already closed.
-  `TestCompletingEarlyDoesNotReprojectTheSameDate`.
-- **Concurrent occurrence actions overwrote a completed state.**
-  `GetOccurrenceForUpdate` locks the row for complete, skip and snooze. No test.
-- **Concurrent removals could leave no owner or administrator.**
-  `LockHouseholdOwners` and `LockBootstrap` serialize the count and the write.
-  `TestDeleteAccountRefusesSoleOwnerUnderRLS`, `TestLastOwnerCannotBeDemoted`.
-- **Fixed schedules stopped gaining occurrences.** `TasksNeedingProjection` and
-  `ExtendProjections` top up the window from the tick.
-  `TestProjectionIsToppedUpAsTheHorizonApproaches`,
-  `TestFreshlyProjectedTaskIsNotToppedUpAgain`.
-- **Skip stopped advancing a completion-based task.**
-  `LatestSkippedOccurrence` is read whether or not a completion exists.
-  `TestSkipDoesNotAnchorTheSchedule`,
-  `TestSkipAfterACompletionStillAdvancesTheSchedule`.
-- **The completion response reported a distant next due date.**
-  `NextDueOccurrence` sorts ascending with a limit of one.
-  `TestCompleteReportsTheEarliestNextDue`.
-- **Completion links changed on every feed or sync pass.** The secret is derived
-  from the instance secret and the occurrence, so it is stable.
-  `TestCompletionLinkIsStableAcrossRenders`.
-- **Google sync advanced past failed local updates.** An apply failure blocks
-  the cursor write on both pull paths. No test.
-- **Import warnings could not recover from SQL errors.** Each fallible insert
-  runs in a savepoint. `TestASavepointKeepsTheTransactionUsable`.
-- **Queued jobs could outlive their lease.** The claim is capped to the
-  concurrency limit and the whole batch shares one deadline. No test.
-- **A transient OIDC discovery failure disabled SSO indefinitely.**
-  `discoveryRetryAfter` bounds a cached failure, and success is still cached
-  separately. `TestFailedDiscoveryIsRetriedAfterAWhile`,
-  `TestSuccessfulDiscoveryStaysCached`.
-- **Email verification was not bound to its address.** The token stores the
-  destination and consumption compares it.
-  `TestVerificationIsBoundToTheAddressItWasSentTo`.
-- **Chunked requests lost optional JSON fields.** `decodeOptionalJSON` reads
-  from the stream and treats an initial EOF as an absent body.
-  `TestChunkedCompletionBodyIsRead`.
-- **Task PATCH could not clear nullable fields.** The `optional[T]` wrapper
-  distinguishes an explicit null from an omitted key.
-  `TestTaskPatchClearsNullableFields`.
-- **Deleting the sole owner of a household orphaned it.** The guard runs under
-  `AsInstanceAdmin`. `TestDeleteAccountRefusesSoleOwnerUnderRLS`.
-- **Docker dependency installation was not deterministic.** `npm ci` with no
-  fallback. Held by CI.
-
-### Closed since the 2026-09-06 review
-
-- **The Google client could not be pointed at a fake server.** Its URLs live
-  in `google.Endpoints`, and the service holds one, so a test can use a stub.
-  `TestTombstonedItemsAreDeletedThroughTheirOwnAPI`,
-  `TestUnchangedTaskIsNotSentAgain`.
-
-- **Whoever registered first owned the server.** `is_admin` was derived from
-  the users table being empty, so on a public URL the administrator was
-  decided by a race with strangers. It is passed to `CreateUser` explicitly
-  now, and only the startup bootstrap passes true. That bootstrap keys on "no
-  enabled administrator" rather than "no users", so it also recovers an
-  instance whose last administrator was disabled or deleted.
-  `TestRegistrationNeverGrantsAdmin`, `TestBootstrapCreatesAnAdministrator`,
-  `TestBootstrapRecoversAnInstanceWhoseAdminWasDisabled`.
-
-- **Every API token had full account access.** Scopes existed and were
-  enforced, but the create form never sent any and an empty list meant
-  everything, so every token issued could reach `/admin` and the
-  account-security routes. Scopes are required now, at the handler and the
-  service, and a token stored without them reads as read and write.
-  `TestAPITokenRequiresAScope`, `TestStoredUnscopedTokenIsReadAndWrite`.
-
-- **Anyone who found the URL could create an account**, through the form or
-  through SSO against a public issuer. Registration has a policy now, invite
-  by default, applied to both paths. An invitation registers and joins in one
-  transaction, so a link cannot be spent twice.
-  `TestInviteOnlyRefusesRegistrationWithoutOne`,
-  `TestInviteIsSpentByTheRegistrationThatUsedIt`,
-  `TestFailedRegistrationLeavesNoAccount`.
-
-- **Importing an export was a second, unguarded way to create a household.**
-  `transfer.Import` builds the household and its owner directly, so gating
-  only `POST /households` would have left it open.
-  `TestHouseholdCreationCanBeLimitedToAdmins`.
-
-- **A signed-in user could not change their password.** Only the emailed reset
-  could set one, which strands an account whose mailbox is unreachable and
-  left `credentials.must_change` written but never read.
-  `POST /auth/password/change` spares the caller's own session, so a forced
-  change does not sign you out as you complete it.
-  `TestChangePasswordKeepsTheCallerSignedIn`.
-
-- **Every chore appeared twice in Google Calendar.** An account now chooses
-  events, tasks, or both. Narrowing retires what the dropped surface already
-  wrote, so turning tasks off removes them rather than abandoning them in
-  somebody's list. `TestNarrowingSurfacesRetiresTheOneDropped`,
-  `TestWideningBeyondTheGrantedScopesIsRefused`.
-
-- **Any signed-in user could replace the instance Google OAuth client.**
-  `PUT /integrations/google` had no authorisation beyond a session, while the
-  mail relay and single sign-on both sit behind `requireAdmin`. A member of any
-  household could point the instance at a client they controlled and collect the
-  next household's calendar authorisation. Found by trying to configure it.
-  `TestOnlyAnAdministratorSetsTheGoogleClient`.
-- **No administrator could rotate those credentials.** Whoever wrote the row
-  first kept it, which was standing in for the missing check above and left an
-  instance unable to replace a leaked secret. The gate replaces the rule.
-  `TestGoogleCredentialsNeedAnAdministrator`.
-
-- **A break-glass grant could mint a calendar feed.** The URL is the credential
-  and a private feed carries completion links, so one made during the window
-  outlived it entirely. Refused, like the integration routes.
-  `TestGrantDoesNotCoverWhatOutlivesIt`.
-- **A grant overwrote a real membership below owner.** An administrator who
-  genuinely belonged to a household lost their own member routes the moment they
-  opened it. Real membership and granted authority are tracked apart.
-  `TestAGrantDoesNotDisturbRealMembership`.
-- **Expired grants were never swept.** Wired into the prune job, which its query
-  comment already claimed. `TestPruneSweepsExpiredAdminGrants`.
-- **A household scope could forge an administration audit entry.** The
-  instance-wide view keys on `by_instance_admin`, and the policy now refuses to
-  let anything but administration set it.
-  `TestAHouseholdCannotForgeAnAdminAuditEntry`.
-- **Accepting an invitation lost its admin token scope** when the URL-substring
-  check went, so a write-scoped token could add itself to a household.
-  `TestSensitiveRoutesNeedAnAdminScopedToken`.
-- **A replayed completion link still reported no next due date.** The fix landed
-  in `Tasks.Complete`, which the link path never reaches on a second tap.
-- **A Google task deleted by hand was never restored.** The push skips on a
-  payload hash, and the pull ignored a deleted task instead of marking its
-  mapping, so the hash went on matching a task that was gone.
-- **A granted household was missing from the global agenda**, so it was
-  reachable by URL and not from the interface.
-
-- **A household with no members could not be seen or reclaimed.** Instance
-  administration has a household registry: it lists every household, says which
-  have nobody left, and can grant a member or delete one.
-  `TestAdminReclaimsAnOrphanedHousehold`,
-  `TestAdminDeletesAnOrphanedHousehold`.
-  Reading a household's contents is separate: an expiring, audited grant, which
-  does not cover membership changes, deletion, export or connecting an
-  integration. `TestAdminNeedsAGrantToReadHouseholdData`,
-  `TestGrantDoesNotCoverWhatOutlivesIt`, `TestAGrantExpires`,
-  `TestHouseholdAdminRoutesRefuseAnAPIToken`.
-- **A household admin could invite an owner and outrank everybody.** The invite
-  role is rank-checked like the role and removal routes.
-  `TestInviteCannotOutrankTheInviter`.
-- **A password reset was not bound to the address it was sent to.** The token
-  stores the destination and consumption compares it; an unbound token is
-  refused. `TestResetLinkIsBoundToTheAddressItWasSentTo`,
-  `TestResetLinkWithNoRecordedAddressIsRefused`.
-- **Google Tasks deletions were sent to the Calendar API.** Deletion dispatches
-  on the mapping's surface. `TestTaskMappingsAreDistinguishableFromCalendarOnes`.
-  This also closed the duplicate task a retired occurrence produced, because the
-  tombstoned mapping is now actually removed.
-- **The Google Tasks push rewrote every task on every pass.** The payload is
-  hashed and unchanged tasks are skipped.
-  `TestTaskPayloadHashTracksWhatGoogleCanSee`.
-- **`oauth_states` admitted every operation in token-lookup mode.** Lookup mode
-  admits the consuming delete and nothing else.
-- **A backup taken while the app was writing could archive a row without its
-  file.** The script refuses a live instance unless `--live` accepts it, and the
-  comment describes what the ordering does rather than what it does not.
-- **The token scope requirement was inferred from the URL path.** It is declared
-  at the route now. `TestSensitiveRoutesNeedAnAdminScopedToken`,
-  `TestOrdinaryRoutesStillTakeAWriteToken`.
-- **A reprojected occurrence kept its old local reading.** The upsert refreshes
-  `due_local`, `due_timezone` and `all_day` on conflict.
-- **A query comment was generated onto the wrong query.** Moved to the query it
-  describes.
-- **`audit_log` had no writer.** Instance administration writes to it, and a
-  household can read its own at `GET /households/{householdID}/audit`.
+- The wait for the job worker at shutdown.
+- The credential-epoch check on passkey sign-in.

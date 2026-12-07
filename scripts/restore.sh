@@ -7,7 +7,7 @@
 # After restoring, Upkeepd is older than the calendars it syncs with. Google or
 # a CalDAV server may hold events this database has never seen. Upkeepd
 # reconciles on the next sync using the marker it writes into every event it
-# owns, so run a full reconciliation before trusting the calendar state.
+# owns, so run Sync for each calendar account before trusting the calendar state.
 set -euo pipefail
 
 ARCHIVE=${1:?usage: restore.sh <backup.tar.gz>}
