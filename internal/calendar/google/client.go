@@ -44,8 +44,48 @@ func (e *APIError) RateLimited() bool {
 }
 
 // AuthFailed reports a credential the user must fix. Retrying cannot help.
+//
+// A 401 always is one. Google also answers 403 for a spent quota and for an
+// API that is not enabled, so a 403 counts only with a reason that names the
+// grant or the permission.
 func (e *APIError) AuthFailed() bool {
-	return e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+	if e.Status == http.StatusUnauthorized {
+		return true
+	}
+	if e.Status != http.StatusForbidden {
+		return false
+	}
+	switch e.Reason {
+	case "insufficientPermissions", "forbidden",
+		"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "PERMISSION_DENIED":
+		return true
+	}
+	return false
+}
+
+// QuotaExceeded reports a rate limit or a spent quota. The request is good,
+// and the same one succeeds later.
+func (e *APIError) QuotaExceeded() bool {
+	if e.Status == http.StatusTooManyRequests {
+		return true
+	}
+	if e.Status != http.StatusForbidden {
+		return false
+	}
+	switch e.Reason {
+	case "rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "dailyLimitExceeded",
+		"RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED":
+		return true
+	}
+	return false
+}
+
+// NotConfigured reports an API that is not enabled in the Cloud project the
+// OAuth client belongs to. An administrator fixes it there, and a reconnect
+// does not.
+func (e *APIError) NotConfigured() bool {
+	return e.Status == http.StatusForbidden &&
+		(e.Reason == "accessNotConfigured" || e.Reason == "SERVICE_DISABLED")
 }
 
 // Duplicate reports an event id that already exists.
@@ -116,13 +156,20 @@ func (c *Client) request(ctx context.Context, method, endpoint string, query url
 	return nil
 }
 
+// parseAPIError reads either error body Google sends. The older one names the
+// reason in errors[0].reason. The newer one carries a status, such as
+// PERMISSION_DENIED, and may name a finer reason in a details entry.
 func parseAPIError(status int, body []byte) error {
 	var envelope struct {
 		Error struct {
 			Message string `json:"message"`
+			Status  string `json:"status"`
 			Errors  []struct {
 				Reason string `json:"reason"`
 			} `json:"errors"`
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
 		} `json:"error"`
 	}
 	_ = json.Unmarshal(body, &envelope)
@@ -130,6 +177,14 @@ func parseAPIError(status int, body []byte) error {
 	reason := ""
 	if len(envelope.Error.Errors) > 0 {
 		reason = envelope.Error.Errors[0].Reason
+	}
+	for _, detail := range envelope.Error.Details {
+		if reason == "" {
+			reason = detail.Reason
+		}
+	}
+	if reason == "" {
+		reason = envelope.Error.Status
 	}
 	message := envelope.Error.Message
 	if message == "" {

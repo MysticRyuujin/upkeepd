@@ -36,14 +36,84 @@ func TestAPIErrorClassification(t *testing.T) {
 		"503 is worth retrying":          {503, "", (*APIError).RateLimited, true},
 		"400 is not":                     {400, "", (*APIError).RateLimited, false},
 		"401 needs the user":             {401, "", (*APIError).AuthFailed, true},
-		"403 needs the user":             {403, "", (*APIError).AuthFailed, true},
-		"409 is a duplicate":             {409, "", (*APIError).Duplicate, true},
-		"400 duplicate is a duplicate":   {400, "duplicate", (*APIError).Duplicate, true},
+		"403 for a missing scope does":   {403, "insufficientPermissions", (*APIError).AuthFailed, true},
+		"403 for a permission does":      {403, "forbidden", (*APIError).AuthFailed, true},
+		// Google answers 403 for these too, and a reconnect fixes none of them.
+		"403 rate limit is not auth":      {403, "rateLimitExceeded", (*APIError).AuthFailed, false},
+		"403 user rate limit is not auth": {403, "userRateLimitExceeded", (*APIError).AuthFailed, false},
+		"403 quota is not auth":           {403, "quotaExceeded", (*APIError).AuthFailed, false},
+		"403 daily limit is not auth":     {403, "dailyLimitExceeded", (*APIError).AuthFailed, false},
+		"403 disabled API is not auth":    {403, "accessNotConfigured", (*APIError).AuthFailed, false},
+		"403 with no reason is not auth":  {403, "", (*APIError).AuthFailed, false},
+		"403 rate limit is a quota":       {403, "rateLimitExceeded", (*APIError).QuotaExceeded, true},
+		"403 user rate limit is a quota":  {403, "userRateLimitExceeded", (*APIError).QuotaExceeded, true},
+		"403 quota is a quota":            {403, "quotaExceeded", (*APIError).QuotaExceeded, true},
+		"403 daily limit is a quota":      {403, "dailyLimitExceeded", (*APIError).QuotaExceeded, true},
+		"429 is a quota":                  {429, "", (*APIError).QuotaExceeded, true},
+		"403 for a permission is not":     {403, "forbidden", (*APIError).QuotaExceeded, false},
+		"403 disabled API":                {403, "accessNotConfigured", (*APIError).NotConfigured, true},
+		"403 disabled API, newer reason":  {403, "SERVICE_DISABLED", (*APIError).NotConfigured, true},
+		"403 quota is not a disabled API": {403, "quotaExceeded", (*APIError).NotConfigured, false},
+		"409 is a duplicate":              {409, "", (*APIError).Duplicate, true},
+		"400 duplicate is a duplicate":    {400, "duplicate", (*APIError).Duplicate, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := &APIError{Status: tc.status, Reason: tc.reason}
 			if got := tc.check(err); got != tc.want {
 				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Google sends two error bodies. Both must give the reason the
+// classification reads, or a quota failure in the newer one would read as a
+// 403 with no reason.
+func TestAPIErrorReasonIsReadFromBothBodies(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body   string
+		reason string
+		check  func(*APIError) bool
+	}{
+		"older body": {
+			`{"error":{"code":403,"message":"Rate Limit Exceeded",
+			  "errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`,
+			"rateLimitExceeded", (*APIError).QuotaExceeded,
+		},
+		"newer body with a details reason": {
+			`{"error":{"code":403,"message":"Google Tasks API has not been used in project 1 before or it is disabled.",
+			  "status":"PERMISSION_DENIED",
+			  "details":[{"@type":"type.googleapis.com/google.rpc.Help"},
+			    {"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}`,
+			"SERVICE_DISABLED", (*APIError).NotConfigured,
+		},
+		"both, where the older reason wins": {
+			`{"error":{"code":403,"message":"disabled","status":"PERMISSION_DENIED",
+			  "errors":[{"reason":"accessNotConfigured"}],
+			  "details":[{"reason":"SERVICE_DISABLED"}]}}`,
+			"accessNotConfigured", (*APIError).NotConfigured,
+		},
+		"newer body with a status only": {
+			`{"error":{"code":403,"message":"Request had insufficient authentication scopes.",
+			  "status":"PERMISSION_DENIED"}}`,
+			"PERMISSION_DENIED", (*APIError).AuthFailed,
+		},
+		"newer body for a spent quota": {
+			`{"error":{"code":403,"message":"Quota exceeded","status":"RESOURCE_EXHAUSTED",
+			  "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"}]}}`,
+			"RATE_LIMIT_EXCEEDED", (*APIError).QuotaExceeded,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var apiErr *APIError
+			if err := parseAPIError(403, []byte(tc.body)); !errors.As(err, &apiErr) {
+				t.Fatalf("parseAPIError = %v, want an APIError", err)
+			}
+			if apiErr.Reason != tc.reason {
+				t.Errorf("reason = %q, want %q", apiErr.Reason, tc.reason)
+			}
+			if !tc.check(apiErr) {
+				t.Errorf("%+v was not classified as expected", apiErr)
 			}
 		})
 	}
@@ -321,6 +391,12 @@ func TestSetupGuideInsistsOnProductionPublishing(t *testing.T) {
 	}
 	if !strings.Contains(steps, RedirectPath) {
 		t.Error("the guide does not give the exact redirect URI")
+	}
+	// Both, because the default surface is Tasks and it is a separate API.
+	for _, api := range []string{"Google Calendar API", "Google Tasks API"} {
+		if !strings.Contains(steps, api) {
+			t.Errorf("the guide does not tell the user to enable the %s", api)
+		}
 	}
 }
 

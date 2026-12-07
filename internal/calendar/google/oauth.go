@@ -159,7 +159,7 @@ func RedirectURI(baseURL string) string {
 // SetupSteps is the wizard content, kept beside the code that implements the
 // flow so the two cannot drift apart.
 //
-// Step 3 is the one people miss, and it fails in a way that looks like an
+// The publishing step is the one people miss, and it fails in a way that looks like an
 // Upkeepd bug: a project left in Testing expires refresh tokens after seven
 // days, so every calendar integration silently breaks about a week after it
 // was set up and working.
@@ -167,6 +167,7 @@ func SetupSteps(baseURL string) []string {
 	return []string{
 		"Create a project at console.cloud.google.com.",
 		"Enable the Google Calendar API for that project.",
+		"Enable the Google Tasks API for that project.",
 		"Configure the OAuth consent screen as External.",
 		"Set the publishing status to In Production. This step is not optional: " +
 			"a project left in Testing expires refresh tokens after seven days, " +

@@ -31,6 +31,8 @@ type fakeGoogle struct {
 
 	mu       sync.Mutex
 	requests []string
+	// handle answers a request in place of the defaults when it returns true.
+	handle func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newFakeGoogle(t *testing.T) *fakeGoogle {
@@ -55,10 +57,12 @@ func (f *fakeGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	call := r.Method + " " + r.URL.Path
 	f.mu.Lock()
 	f.requests = append(f.requests, call)
+	handle := f.handle
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	switch {
+	case handle != nil && handle(w, r):
 	case r.Method == http.MethodDelete:
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPatch:
@@ -194,7 +198,7 @@ func TestUnchangedTaskIsNotSentAgain(t *testing.T) {
 	g.endpoints = fake.endpoints()
 	account = withAccessToken(t, g, account)
 
-	first, err := g.SyncTasks(ctx, discardLog(), account)
+	first, err := g.SyncTasks(ctx, discardLog(), account, false)
 	if err != nil {
 		t.Fatalf("first SyncTasks: %v", err)
 	}
@@ -204,7 +208,7 @@ func TestUnchangedTaskIsNotSentAgain(t *testing.T) {
 	}
 
 	fake.reset()
-	second, err := g.SyncTasks(ctx, discardLog(), account)
+	second, err := g.SyncTasks(ctx, discardLog(), account, false)
 	if err != nil {
 		t.Fatalf("second SyncTasks: %v", err)
 	}
@@ -337,7 +341,7 @@ func TestWithdrawnLinksAreRewrittenOnTheNextSync(t *testing.T) {
 	g.endpoints = fake.endpoints()
 	account = withAccessToken(t, g, account)
 
-	if _, err := g.SyncTasks(ctx, discardLog(), account); err != nil {
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
 		t.Fatalf("first SyncTasks: %v", err)
 	}
 	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
@@ -347,7 +351,7 @@ func TestWithdrawnLinksAreRewrittenOnTheNextSync(t *testing.T) {
 	}
 
 	fake.reset()
-	second, err := g.SyncTasks(ctx, discardLog(), account)
+	second, err := g.SyncTasks(ctx, discardLog(), account, false)
 	if err != nil {
 		t.Fatalf("second SyncTasks: %v", err)
 	}

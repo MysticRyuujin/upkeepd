@@ -197,20 +197,57 @@ func TestPutUsesConditionalHeaders(t *testing.T) {
 	if seen.Get("If-Match") != "" {
 		t.Error("a create sent If-Match as well")
 	}
-	if etag != "etag-2" {
-		t.Errorf("etag = %q, want etag-2 unquoted", etag)
+	// As the server gave it. The quotes are part of the entity tag, and a
+	// server compares If-Match with them.
+	if etag != `"etag-2"` {
+		t.Errorf("etag = %q, want the quoted \"etag-2\"", etag)
 	}
 
 	// Updating: If-Match means the write only lands if the resource is still
 	// what was read, so an edit made on the server is reported, not discarded.
-	if _, err := c.Put(context.Background(), "/cal/a/x.ics", "BEGIN:VCALENDAR", "etag-1", false); err != nil {
+	if _, err := c.Put(context.Background(), "/cal/a/x.ics", "BEGIN:VCALENDAR", `"etag-1"`, false); err != nil {
 		t.Fatalf("Put update: %v", err)
 	}
-	if seen.Get("If-Match") != "etag-1" {
-		t.Errorf("If-Match = %q, want etag-1", seen.Get("If-Match"))
+	if seen.Get("If-Match") != `"etag-1"` {
+		t.Errorf("If-Match = %q, want the quoted \"etag-1\"", seen.Get("If-Match"))
 	}
 	if seen.Get("If-None-Match") != "" {
 		t.Error("an update sent If-None-Match as well")
+	}
+}
+
+func TestIfMatchValue(t *testing.T) {
+	for stored, want := range map[string]string{
+		`"abc"`: `"abc"`,
+		// Stored before the quotes were kept.
+		"abc": `"abc"`,
+		// A weak validator never satisfies If-Match, whole or with the
+		// closing quote lost to the old trim.
+		`W/"abc"`: "",
+		`W/"abc`:  "",
+		"":        "",
+	} {
+		if got := IfMatch(stored); got != want {
+			t.Errorf("IfMatch(%q) = %q, want %q", stored, got, want)
+		}
+	}
+
+	var seen http.Header
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	if _, err := c.Put(context.Background(), "/cal/a/x.ics", "BEGIN:VCALENDAR", `W/"abc"`, false); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, sent := seen["If-Match"]; sent {
+		t.Errorf("a weak validator was sent as If-Match: %q", seen.Get("If-Match"))
+	}
+	if err := c.Delete(context.Background(), "/cal/a/x.ics", "abc"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if seen.Get("If-Match") != `"abc"` {
+		t.Errorf("Delete If-Match = %q, want the quoted \"abc\"", seen.Get("If-Match"))
 	}
 }
 
@@ -235,6 +272,18 @@ func TestUnauthorizedIsDistinct(t *testing.T) {
 	// Retrying cannot fix a rejected credential; the user has to fix it.
 	if _, err := c.Get(context.Background(), "/cal/a/x.ics"); !errors.Is(err, ErrUnauthorized) {
 		t.Errorf("err = %v, want ErrUnauthorized", err)
+	}
+}
+
+// A 403 refuses one request. Only a 401 says the credentials are bad, and
+// only that disconnects an account.
+func TestForbiddenIsNotUnauthorized(t *testing.T) {
+	c := stub(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	})
+	_, err := c.Get(context.Background(), "/cal/a/x.ics")
+	if !errors.Is(err, ErrForbidden) || errors.Is(err, ErrUnauthorized) {
+		t.Errorf("err = %v, want ErrForbidden and not ErrUnauthorized", err)
 	}
 }
 
@@ -272,8 +321,8 @@ func TestSyncCollectionReportsDeletions(t *testing.T) {
 		t.Fatalf("SyncCollection: %v", err)
 	}
 
-	if len(res.Changed) != 1 || res.Changed[0].ETag != "e1" {
-		t.Errorf("changed = %+v, want one object with etag e1", res.Changed)
+	if len(res.Changed) != 1 || res.Changed[0].ETag != `"e1"` {
+		t.Errorf("changed = %+v, want one object with the quoted etag \"e1\"", res.Changed)
 	}
 	// This is why sync-collection is preferred over an ETag listing: a
 	// deletion is announced explicitly rather than inferred from absence.
@@ -415,8 +464,20 @@ func TestAgainstRealServer(t *testing.T) {
 		t.Errorf("stale conditional write err = %v, want ErrPreconditionFailed", err)
 	}
 
-	if err := c.Delete(ctx, href, ""); err != nil {
-		t.Fatalf("Delete: %v", err)
+	// The current one, exactly as read, must be accepted for an update and
+	// for a delete. Sent without its quotes, a real server refuses both.
+	updated, err := c.Put(ctx, href, strings.Replace(body, "Bins out", "Bins in", 1), got.ETag, false)
+	if err != nil {
+		t.Fatalf("update with the ETag just read: %v", err)
+	}
+	if updated == "" {
+		if got, err = c.Get(ctx, href); err != nil {
+			t.Fatalf("Get after update: %v", err)
+		}
+		updated = got.ETag
+	}
+	if err := c.Delete(ctx, href, updated); err != nil {
+		t.Fatalf("Delete with the current ETag: %v", err)
 	}
 	if _, err := c.Get(ctx, href); !errors.Is(err, ErrNotFound) {
 		t.Errorf("after delete, Get = %v, want ErrNotFound", err)

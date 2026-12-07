@@ -285,7 +285,13 @@ func IsApple(account dbgen.CalendarAccount) bool {
 }
 
 // Sync pushes occurrences to a CalDAV server and reads changes back.
-func (c *CalDAV) Sync(ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount) (SyncResult, error) {
+//
+// giveUp is set on the last attempt of a sync job. A change read from the
+// server that still cannot be applied is then logged and dropped, so one
+// object cannot hold the sync position, and the push behind it, for ever.
+func (c *CalDAV) Sync(
+	ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount, giveUp bool,
+) (SyncResult, error) {
 	var res SyncResult
 
 	client, err := c.clientFor(account)
@@ -297,7 +303,17 @@ func (c *CalDAV) Sync(ctx context.Context, log *slog.Logger, account dbgen.Calen
 	}
 	_, calendarHref := splitBoundHref(*account.TargetCalendarID)
 
-	if err := c.pull(ctx, log, client, account, calendarHref, &res); err != nil {
+	if err := c.pull(ctx, log, client, account, calendarHref, giveUp, &res); err != nil {
+		return res, err
+	}
+	// Before the push, so a chore that moved does not show twice.
+	deleted, err := c.deleteTombstoned(ctx, log, client, account)
+	res.Deleted += deleted
+	if errors.Is(err, caldav.ErrUnauthorized) {
+		c.markDisconnected(ctx, account, "the server rejected the stored credentials")
+		return res, ErrAccountDisconnected
+	}
+	if err != nil {
 		return res, err
 	}
 	if err := c.push(ctx, log, client, account, calendarHref, &res); err != nil {
@@ -373,7 +389,8 @@ func (c *CalDAV) push(
 			}
 
 			body := ics.Render(ics.Calendar{
-				Name: "Upkeepd",
+				Name:   "Upkeepd",
+				Stored: true,
 				Events: []ics.Event{{
 					// Stable for the life of the occurrence. A CalDAV server
 					// matches on UID, so changing it reads as delete plus
@@ -404,6 +421,21 @@ func (c *CalDAV) push(
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
+			if state.IsResolved() && item.prior == nil {
+				// Its object was deleted when it closed, or never written.
+				// Writing one now would put the deleted event back.
+				continue
+			}
+			if state.IsResolved() && state != domain.StateCompleted {
+				// A mapping recorded after the occurrence closed, by a push
+				// that read it while it was open. The next pass deletes it.
+				if err := q.TombstoneExternalEventByID(ctx, dbgen.TombstoneExternalEventByIDParams{
+					HouseholdID: account.HouseholdID, ID: item.prior.ID,
+				}); err != nil {
+					return err
+				}
+				continue
+			}
 			pending = append(pending, item)
 		}
 		return nil
@@ -413,22 +445,26 @@ func (c *CalDAV) push(
 	}
 
 	for _, item := range pending {
-		create := item.prior == nil
-		ifMatch := ""
 		href := item.href
 		if item.prior != nil {
 			href = item.prior.ExternalID
-			if item.prior.Etag != nil {
-				ifMatch = *item.prior.Etag
-			}
 		}
 
-		etag, err := client.Put(ctx, href, item.body, ifMatch, create)
+		etag, created, err := writeObject(ctx, client, href, item.body, item.prior)
 		switch {
+		case errors.Is(err, caldav.ErrPreconditionFailed) && created:
+			// The object is there and Upkeepd has no record of it: a write
+			// whose response was lost. It is recorded with its current
+			// validator, and the next pass updates it.
+			current, getErr := client.Get(ctx, href)
+			if getErr != nil {
+				log.Warn("caldav get", "occurrence", item.occ.ID, "error", getErr)
+				continue
+			}
+			etag = current.ETag
 		case errors.Is(err, caldav.ErrPreconditionFailed):
-			// Somebody changed it on the server since it was read. Overwriting
-			// would discard their edit, so leave it and let the next pull
-			// bring the change in first.
+			// Somebody changed it on the server since it was read. The next
+			// pull stores the new validator, and the push after it writes.
 			log.Info("caldav conflict, deferring to the server copy",
 				"occurrence", item.occ.ID, "href", href)
 			continue
@@ -438,11 +474,9 @@ func (c *CalDAV) push(
 		case err != nil:
 			log.Warn("caldav put", "occurrence", item.occ.ID, "error", err)
 			continue
-		}
-
-		if create {
+		case created:
 			res.Created++
-		} else {
+		default:
 			res.Updated++
 		}
 
@@ -461,6 +495,84 @@ func (c *CalDAV) push(
 	return nil
 }
 
+// writeObject puts one object and returns the validator to store for it. An
+// empty one means the server gave none, and the next write reads it first.
+//
+// created reports a write sent as a create: there is no mapping, or the object
+// was deleted on the server, which is written again as on Google.
+func writeObject(
+	ctx context.Context, client *caldav.Client, href, body string, prior *dbgen.ExternalEvent,
+) (etag string, created bool, err error) {
+	create := prior == nil || prior.RemoteDeletedAt.Valid
+	ifMatch := ""
+	if !create {
+		if prior.Etag != nil {
+			ifMatch = caldav.IfMatch(*prior.Etag)
+		}
+		if ifMatch == "" {
+			// No stored validator that If-Match can carry, so the current one
+			// is read. A server that gives only a weak one gets an
+			// unconditional write.
+			current, err := client.Get(ctx, href)
+			switch {
+			case errors.Is(err, caldav.ErrNotFound):
+				create = true
+			case err != nil:
+				return "", false, err
+			default:
+				ifMatch = caldav.IfMatch(current.ETag)
+			}
+		}
+	}
+
+	etag, err = client.Put(ctx, href, body, ifMatch, create)
+	if err != nil {
+		return "", create, err
+	}
+	if etag == "" {
+		// Read back. The validator stored before this write no longer names
+		// the object, so keeping it would refuse the next update.
+		if current, err := client.Get(ctx, href); err == nil {
+			etag = current.ETag
+		}
+	}
+	return etag, create, nil
+}
+
+// deleteTombstoned removes from the server the objects of retired mappings,
+// one batch of them, and reports how many it removed. A rejected credential
+// comes back as caldav.ErrUnauthorized.
+func (c *CalDAV) deleteTombstoned(
+	ctx context.Context, log *slog.Logger, client *caldav.Client, account dbgen.CalendarAccount,
+) (int, error) {
+	pending, err := tombstonedEvents(ctx, c.db, account)
+	if err != nil {
+		return 0, err
+	}
+	deleted := 0
+	for _, mapping := range pending {
+		// No If-Match. The object is being withdrawn whatever was done to it
+		// on the server since, and a stale ETag must not keep it there.
+		err := client.Delete(ctx, mapping.ExternalID, "")
+		if errors.Is(err, caldav.ErrUnauthorized) {
+			return deleted, err
+		}
+		if err != nil {
+			log.Warn("delete caldav object", "href", mapping.ExternalID, "error", err)
+			continue
+		}
+		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+			return dbgen.New(tx).DeleteExternalEvent(ctx, dbgen.DeleteExternalEventParams{
+				HouseholdID: account.HouseholdID, ID: mapping.ID,
+			})
+		}); err != nil {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
 // pull reads server-side changes.
 //
 // sync-collection is used where the server has it, because a deletion is
@@ -472,6 +584,7 @@ func (c *CalDAV) pull(
 	client *caldav.Client,
 	account dbgen.CalendarAccount,
 	calendarHref string,
+	giveUp bool,
 	res *SyncResult,
 ) error {
 	var cursor dbgen.SyncCursor
@@ -528,8 +641,20 @@ func (c *CalDAV) pull(
 	var applyFailures []error
 	for chunk := range slices.Chunk(sync.Changed, multiGetBatch) {
 		hrefs := make([]string, 0, len(chunk))
+		etags := make([]string, 0, len(chunk))
 		for _, obj := range chunk {
 			hrefs = append(hrefs, obj.Href)
+			etags = append(etags, obj.ETag)
+		}
+		// The validator of every object the server lists, so an edit made
+		// there does not refuse every later write of that object.
+		if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+			return dbgen.New(tx).RefreshExternalEventETags(ctx, dbgen.RefreshExternalEventETagsParams{
+				HouseholdID: account.HouseholdID, AccountID: account.ID,
+				ExternalIds: hrefs, Etags: etags,
+			})
+		}); err != nil {
+			return err
 		}
 		// One request per batch rather than one per object: a first sync of a
 		// full calendar is hundreds of objects, and a home server on a
@@ -586,7 +711,11 @@ func (c *CalDAV) pull(
 	if len(applyFailures) > 0 {
 		// The token is a high-water mark, so advancing it past an object that
 		// was not applied drops that change for good.
-		return errors.Join(applyFailures...)
+		if !giveUp {
+			return errors.Join(applyFailures...)
+		}
+		log.Error("giving up on caldav changes that cannot be applied",
+			"account", account.ID, "error", errors.Join(applyFailures...))
 	}
 
 	if sync.NextToken != "" {
@@ -679,7 +808,7 @@ func LimitsFor(account dbgen.CalendarAccount) Limits {
 			TwoWay:        true,
 			CompletionVia: "VTODO where the server supports it, or the link in the event",
 			Caveats: []string{
-				"Events moved on the server are read back as a reschedule.",
+				"An event moved or edited on the server is written over at the next sync.",
 				"Deleting an event does not mark the chore done.",
 			},
 		}

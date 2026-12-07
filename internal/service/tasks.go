@@ -661,6 +661,13 @@ func (s *Tasks) Delete(
 				return err
 			}
 		}
+		// The entry kept for the last completion goes too. Its occurrence is
+		// about to be deleted, and nothing would retire it afterwards.
+		if err := q.TombstoneExternalEventsForTask(ctx, dbgen.TombstoneExternalEventsForTaskParams{
+			HouseholdID: householdID, TaskID: taskID,
+		}); err != nil {
+			return err
+		}
 
 		// The same lock an upload takes. Without it a file committed between
 		// the key query and the delete is cascaded with its key unseen, and

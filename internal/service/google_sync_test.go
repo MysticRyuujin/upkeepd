@@ -1,0 +1,357 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/MysticRyuujin/upkeepd/internal/calendar/google"
+	"github.com/MysticRyuujin/upkeepd/internal/domain"
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
+)
+
+const testEventCalendar = "upkeepd-calendar"
+
+// googleSyncFixture is a household with one Google account that syncs against
+// a fake Google. An account with the Calendar scope writes to
+// testEventCalendar.
+func googleSyncFixture(t *testing.T, scopes ...string) (*fixture, *Google, *fakeGoogle, dbgen.CalendarAccount) {
+	t.Helper()
+	f := newFixture(t)
+	ctx := context.Background()
+
+	account, _ := seedGoogleAccount(t, f.db, f.household, f.user, scopes)
+	if hasScope(scopes, google.ScopeCalendar) {
+		target := testEventCalendar
+		if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+			return dbgen.New(tx).SetAccountTargetCalendar(ctx, dbgen.SetAccountTargetCalendarParams{
+				HouseholdID: f.household, ID: account.ID, TargetCalendarID: &target,
+			})
+		}); err != nil {
+			t.Fatalf("set the target calendar: %v", err)
+		}
+		account.TargetCalendarID = &target
+	}
+
+	secret := make([]byte, 32)
+	g, err := NewGoogle(f.db, NewLinks(f.db, f.tasks, f.clock, secret), f.clock, secret, "https://upkeepd.test")
+	if err != nil {
+		t.Fatalf("NewGoogle: %v", err)
+	}
+	fake := newFakeGoogle(t)
+	g.endpoints = fake.endpoints()
+	return f, g, fake, withAccessToken(t, g, account)
+}
+
+func (f *fixture) calendarAccount(t *testing.T, id uuid.UUID) dbgen.CalendarAccount {
+	t.Helper()
+	ctx := context.Background()
+	var row dbgen.CalendarAccount
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		var err error
+		row, err = dbgen.New(tx).GetCalendarAccount(ctx, dbgen.GetCalendarAccountParams{
+			HouseholdID: f.household, ID: id,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("read the account: %v", err)
+	}
+	return row
+}
+
+func refuse(status int, body string) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method == http.MethodGet {
+			return false
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+		return true
+	}
+}
+
+const (
+	rateLimitBody = `{"error":{"code":403,"message":"Rate Limit Exceeded",
+		"errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`
+	disabledAPIBody = `{"error":{"code":403,"status":"PERMISSION_DENIED",
+		"message":"Google Tasks API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/tasks.googleapis.com/overview?project=1 then retry.",
+		"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}`
+	missingScopeBody = `{"error":{"code":403,"message":"Insufficient Permission",
+		"errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`
+)
+
+// Google answers 403 for a spent quota. The account is still good, so it
+// stays connected, and the error reaches the job so its backoff applies.
+func TestGoogleQuotaFailureIsReturnedAndDoesNotDisconnect(t *testing.T) {
+	t.Run("tasks", func(t *testing.T) {
+		f, g, fake, account := googleSyncFixture(t, google.ScopeTasks)
+		f.oneTimeTask(t, "Test the sump pump")
+		fake.handle = refuse(http.StatusForbidden, rateLimitBody)
+
+		_, err := g.SyncTasks(context.Background(), discardLog(), account, false)
+		var apiErr *google.APIError
+		if !errors.As(err, &apiErr) || !apiErr.QuotaExceeded() {
+			t.Fatalf("SyncTasks = %v, want the quota failure", err)
+		}
+		if f.calendarAccount(t, account.ID).DisconnectedAt.Valid {
+			t.Fatal("a quota failure disconnected the account")
+		}
+	})
+
+	t.Run("events", func(t *testing.T) {
+		f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+		f.oneTimeTask(t, "Test the sump pump")
+		f.oneTimeTask(t, "Clean the gutters")
+		fake.handle = refuse(http.StatusForbidden, rateLimitBody)
+
+		_, err := g.Push(context.Background(), discardLog(), account)
+		var apiErr *google.APIError
+		if !errors.As(err, &apiErr) || !apiErr.QuotaExceeded() {
+			t.Fatalf("Push = %v, want the quota failure", err)
+		}
+		if f.calendarAccount(t, account.ID).DisconnectedAt.Valid {
+			t.Fatal("a quota failure disconnected the account")
+		}
+		if calls := fake.calls(); len(calls) != 1 {
+			t.Errorf("requests after the quota was spent = %d, want the push to stop at the first:\n%s",
+				len(calls), strings.Join(calls, "\n"))
+		}
+	})
+}
+
+// An API that is not enabled in the Cloud project is the administrator's to
+// fix. The account keeps its grant and shows why its sync fails.
+func TestGoogleDisabledAPIIsShownAndDoesNotDisconnect(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeTasks)
+	ctx := context.Background()
+	fake.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, disabledAPIBody)
+		return true
+	}
+
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err == nil || errors.Is(err, ErrAccountDisconnected) {
+		t.Fatalf("SyncTasks = %v, want an error that is not a disconnect", err)
+	}
+	row := f.calendarAccount(t, account.ID)
+	if row.DisconnectedAt.Valid {
+		t.Fatal("a disabled API disconnected the account")
+	}
+	if row.LastError == nil || !strings.Contains(*row.LastError, "not enabled") ||
+		!strings.Contains(*row.LastError, "tasks.googleapis.com") {
+		t.Fatalf("last_error = %v, want a message that names the API to enable", row.LastError)
+	}
+
+	if err := g.ClearError(ctx, row); err != nil {
+		t.Fatalf("ClearError: %v", err)
+	}
+	if row = f.calendarAccount(t, account.ID); row.LastError != nil {
+		t.Errorf("last_error after a sync that worked = %q, want none", *row.LastError)
+	}
+}
+
+func TestGoogleMissingScopeDisconnects(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeTasks)
+	f.oneTimeTask(t, "Test the sump pump")
+	fake.handle = refuse(http.StatusForbidden, missingScopeBody)
+
+	if _, err := g.SyncTasks(context.Background(), discardLog(), account, false); !errors.Is(err, ErrAccountDisconnected) {
+		t.Fatalf("SyncTasks = %v, want ErrAccountDisconnected", err)
+	}
+	if !f.calendarAccount(t, account.ID).DisconnectedAt.Valid {
+		t.Fatal("a missing scope did not disconnect the account")
+	}
+}
+
+// Somebody drags Tuesday's event onto the slot next week's occurrence already
+// holds. The move cannot be stored, and it must not fail the pull: the sync
+// token would stay where it is and every later sync would stop at this event.
+func TestRemoteRescheduleOntoATakenSlotDoesNotHoldTheCursor(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+	ctx := context.Background()
+
+	task, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household,
+		Title:       "Bins out",
+		Schedule: ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "America/Chicago",
+			LocalTime: 9 * time.Hour, RRule: "FREQ=WEEKLY;BYDAY=TU",
+		},
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	open := f.unresolved(t, task.ID)
+	if len(open) < 2 {
+		t.Fatalf("open occurrences = %d, want at least 2", len(open))
+	}
+	moved, taken := open[0], open[1]
+	if !moved.DueAt.Time.Before(taken.DueAt.Time) {
+		moved, taken = taken, moved
+	}
+
+	eventID := eventIDFor(moved.ID)
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
+			HouseholdID: f.household, AccountID: account.ID, OccurrenceID: &moved.ID,
+			ExternalID: eventID, CalendarID: testEventCalendar, PayloadHash: []byte("as last pushed"),
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("map the event: %v", err)
+	}
+
+	fake.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		_ = json.NewEncoder(w).Encode(google.EventPage{
+			Items: []google.Event{{
+				ID:     eventID,
+				Status: "confirmed",
+				Start:  google.EventTime{DateTime: taken.DueAt.Time.Format(time.RFC3339)},
+				ExtendedProperties: &google.ExtendedProperties{Private: map[string]string{
+					google.MarkerKey: "1", google.MarkerOccurrence: moved.ID.String(),
+				}},
+			}},
+			NextSyncToken: "token-2",
+		})
+		return true
+	}
+
+	if _, err := g.Pull(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("Pull = %v, want nil", err)
+	}
+
+	var cursor dbgen.SyncCursor
+	var mapping dbgen.ExternalEvent
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		var err error
+		if cursor, err = q.GetSyncCursor(ctx, dbgen.GetSyncCursorParams{
+			AccountID: account.ID, CalendarID: testEventCalendar,
+		}); err != nil {
+			return err
+		}
+		mapping, err = q.GetExternalEventByID(ctx, dbgen.GetExternalEventByIDParams{
+			AccountID: account.ID, ExternalID: eventID,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("read the cursor and the mapping: %v", err)
+	}
+	if cursor.SyncToken == nil || *cursor.SyncToken != "token-2" {
+		t.Errorf("sync token = %v, want token-2", cursor.SyncToken)
+	}
+	// An unchanged hash would make the next push skip the event, and it would
+	// stay on the day the occurrence is not on.
+	if mapping.PayloadHash != nil {
+		t.Error("the payload hash was kept, so the next push would not put the event back")
+	}
+	for _, occ := range f.unresolved(t, task.ID) {
+		if occ.ID == moved.ID && !occ.DueAt.Time.Equal(moved.DueAt.Time) {
+			t.Errorf("the occurrence moved to %s", occ.DueAt.Time)
+		}
+	}
+}
+
+// A completed chore's event is kept and marked done. The push must not cancel
+// it on the same pass, or on any later one.
+func TestCompletedEventIsMarkedDoneAndNotCancelled(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
+	ctx := context.Background()
+	task := f.oneTimeTask(t, "Descale the kettle")
+
+	var mu sync.Mutex
+	var patches []google.Event
+	fake.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost && r.Method != http.MethodPatch {
+			return false
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if r.Method == http.MethodPatch {
+			var event google.Event
+			_ = json.Unmarshal(raw, &event)
+			mu.Lock()
+			patches = append(patches, event)
+			mu.Unlock()
+		}
+		_, _ = w.Write(raw)
+		return true
+	}
+
+	if res, err := g.Push(ctx, discardLog(), account); err != nil || res.Created != 1 {
+		t.Fatalf("first Push = %+v, %v; want one event created", res, err)
+	}
+	if _, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: f.unresolved(t, task.ID)[0].ID,
+		Source: dbgen.CompletionSourceWeb, ActorUserID: &f.user,
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	for pass := 1; pass <= 2; pass++ {
+		if _, err := g.Push(ctx, discardLog(), account); err != nil {
+			t.Fatalf("Push %d after the completion: %v", pass, err)
+		}
+	}
+
+	if len(patches) != 1 || patches[0].Summary != completedSummary("Descale the kettle") {
+		t.Fatalf("patches = %+v, want one that marks the event done", patches)
+	}
+	for _, call := range fake.calls() {
+		if strings.HasPrefix(call, "DELETE ") {
+			t.Errorf("the completed event was deleted: %s", call)
+		}
+	}
+	if live := liveMappings(t, f.db, f.household, account.ID); !live[eventIDFor(f.occurrences(t, task.ID)[0].ID)] {
+		t.Error("the completed event's mapping was retired")
+	}
+}
+
+// Deleting a task cascades its occurrences away, which only clears the
+// mapping's occurrence. The kept completion has to be retired first, or
+// nothing ever deletes it at the provider.
+func TestDeletingATaskRetiresItsKeptCompletion(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	task := f.oneTimeTask(t, "Descale the kettle")
+	account, _ := seedGoogleAccount(t, f.db, f.household, f.user, []string{google.ScopeCalendar})
+
+	occ := f.unresolved(t, task.ID)[0]
+	if err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		_, err := dbgen.New(tx).UpsertExternalEvent(ctx, dbgen.UpsertExternalEventParams{
+			HouseholdID: f.household, AccountID: account.ID, OccurrenceID: &occ.ID,
+			ExternalID: "kept", CalendarID: testEventCalendar,
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("map the event: %v", err)
+	}
+	if _, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: occ.ID,
+		Source: dbgen.CompletionSourceWeb, ActorUserID: &f.user,
+	}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if !liveMappings(t, f.db, f.household, account.ID)["kept"] {
+		t.Fatal("the completion was not kept")
+	}
+
+	if err := f.tasks.Delete(ctx, f.household, task.ID, nil); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	live, found := liveMappings(t, f.db, f.household, account.ID)["kept"]
+	if !found || live {
+		t.Errorf("after the delete, mapping found = %v, live = %v; want it kept and retired", found, live)
+	}
+}

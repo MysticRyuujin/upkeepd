@@ -20,7 +20,7 @@ import (
 )
 
 // fakeCalDAV answers discovery for one calendar at /cal/chores/ and records
-// every write.
+// every write and every GET.
 type fakeCalDAV struct {
 	srv *httptest.Server
 
@@ -30,6 +30,8 @@ type fakeCalDAV struct {
 	onPut, onDelete func()
 	// calendarHref replaces the href of the one calendar in the home.
 	calendarHref string
+	// handle answers a request in place of the defaults when it returns true.
+	handle func(w http.ResponseWriter, r *http.Request) bool
 }
 
 func newFakeCalDAV(t *testing.T) *fakeCalDAV {
@@ -50,6 +52,12 @@ func (f *fakeCalDAV) serve(w http.ResponseWriter, r *http.Request) {
 </d:multistatus>`, href, inner)
 	}
 
+	if r.Method == http.MethodGet {
+		f.mu.Lock()
+		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
+		f.mu.Unlock()
+	}
+
 	switch {
 	case r.Method == http.MethodPut || r.Method == http.MethodDelete:
 		f.mu.Lock()
@@ -58,9 +66,13 @@ func (f *fakeCalDAV) serve(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			hook = f.onDelete
 		}
+		handle := f.handle
 		f.mu.Unlock()
 		if hook != nil {
 			hook()
+		}
+		if handle != nil && handle(w, r) {
+			return
 		}
 		if r.Method == http.MethodPut {
 			w.Header().Set("ETag", `"v1"`)
@@ -68,6 +80,7 @@ func (f *fakeCalDAV) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case f.handle != nil && f.handle(w, r):
 	case r.Method == "PROPFIND" && r.URL.Path == "/":
 		prop("/", `<d:current-user-principal><d:href>/p/</d:href></d:current-user-principal>`)
 	case r.Method == "PROPFIND" && r.URL.Path == "/p/":
@@ -133,7 +146,7 @@ func TestCalDAVPrivateNetworkNeedsTheInstanceSetting(t *testing.T) {
 	}
 
 	// The same stored account, after the operator turns the setting off.
-	_, err = forbidding.Sync(ctx, discardLog(), account)
+	_, err = forbidding.Sync(ctx, discardLog(), account, false)
 	if !errors.Is(err, notify.ErrBlockedAddress) {
 		t.Fatalf("sync of a private account on an instance that forbids it = %v, want ErrBlockedAddress", err)
 	}
@@ -182,7 +195,7 @@ func TestRunningCalDAVSyncStopsWhenItsAccountIsRevoked(t *testing.T) {
 		})
 	}
 
-	if _, err := c.Sync(ctx, discardLog(), account); !errors.Is(err, ErrAccountDisconnected) {
+	if _, err := c.Sync(ctx, discardLog(), account, false); !errors.Is(err, ErrAccountDisconnected) {
 		t.Fatalf("sync across the revocation = %v, want ErrAccountDisconnected", err)
 	}
 	if puts := server.written(http.MethodPut); len(puts) != 1 {

@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/MysticRyuujin/upkeepd/internal/calendar/google"
@@ -142,6 +144,12 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 			if prior, ok := priorByOccurrence[occ.ID]; ok {
 				item.prior = &prior
 			}
+			// The event of a completed chore is kept and marked done by
+			// pushCompletions. Cancelling it here would delete the record it
+			// is kept for.
+			if item.prior != nil && item.prior.CompletedAt.Valid {
+				continue
+			}
 			// A closed chore with no event of its own has nothing to cancel.
 			// Writing one anyway inserts a dead event, or, when the id is still
 			// held by the event just deleted for it, touches that one again.
@@ -173,10 +181,8 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 
 		written, created, err := g.writeEvent(ctx, client, calendarID, item.event, item.prior)
 		if err != nil {
-			var apiErr *google.APIError
-			if errors.As(err, &apiErr) && apiErr.AuthFailed() {
-				g.markDisconnected(ctx, account, apiErr.Error())
-				return res, ErrAccountDisconnected
+			if stop := g.accountFault(ctx, account, err); stop != nil {
+				return res, stop
 			}
 			// One bad event must not stop the rest of the calendar syncing.
 			log.Warn("push event", "occurrence", item.occ.ID, "error", err)
@@ -323,6 +329,9 @@ func (g *Google) pushDeletions(
 			err = client.DeleteEvent(ctx, mapping.CalendarID, mapping.ExternalID)
 		}
 		if err != nil {
+			if stop := g.accountFault(ctx, account, err); stop != nil {
+				return stop
+			}
 			log.Warn("delete remote item",
 				"item", mapping.ExternalID, "surface", mapping.CalendarID, "error", err)
 			continue
@@ -345,7 +354,13 @@ func (g *Google) pushDeletions(
 // A notification is only a hint that something moved, never the change itself,
 // and notifications are dropped when nobody is listening, so this is what
 // actually keeps the two sides in agreement.
-func (g *Google) Pull(ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount) (SyncResult, error) {
+//
+// giveUp is set on the last attempt of a sync job. An event that still cannot
+// be applied is then logged and dropped, so one event cannot hold the sync
+// token, and the push and the Tasks sync behind it, for ever.
+func (g *Google) Pull(
+	ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount, giveUp bool,
+) (SyncResult, error) {
 	var res SyncResult
 
 	// Same gate as SyncTasks, and for the same reason. A tasks-only account
@@ -413,11 +428,8 @@ func (g *Google) Pull(ctx context.Context, log *slog.Logger, account dbgen.Calen
 				res.FullResync = true
 				syncToken, pageToken = "", ""
 				continue
-			case errors.As(err, &apiErr) && apiErr.AuthFailed():
-				g.markDisconnected(ctx, account, apiErr.Error())
-				return res, ErrAccountDisconnected
 			default:
-				return res, err
+				return res, cmp.Or(g.accountFault(ctx, account, err), err)
 			}
 		}
 
@@ -444,7 +456,11 @@ func (g *Google) Pull(ctx context.Context, log *slog.Logger, account dbgen.Calen
 	// event failed to apply would drop that change for good, so the cursor
 	// stays where it is and the job retries the same window.
 	if len(applyFailures) > 0 {
-		return res, errors.Join(applyFailures...)
+		if !giveUp {
+			return res, errors.Join(applyFailures...)
+		}
+		log.Error("giving up on remote events that cannot be applied",
+			"account", account.ID, "error", errors.Join(applyFailures...))
 	}
 
 	// Stored only after every page has been consumed. Saving it earlier would
@@ -556,19 +572,40 @@ func (g *Google) applyRemote(
 		if windowEnd.Valid {
 			windowEnd.Time = windowEnd.Time.Add(start.Sub(occ.DueAt.Time))
 		}
-		_, err = q.RescheduleOccurrence(ctx, dbgen.RescheduleOccurrenceParams{
-			HouseholdID: account.HouseholdID,
-			ID:          occ.ID,
-			DueAt:       pgtype.Timestamptz{Time: start, Valid: true},
-			// The wall clock in the occurrence's own zone, the way the
-			// projector stores it. The UTC reading is a different clock, and
-			// every local-date view would read it as such.
-			DueLocal:    localStamp(start, occ.DueTimezone),
-			WindowEndAt: windowEnd,
+		// In a savepoint, because a refused move must leave the transaction
+		// usable for the statement that answers it.
+		err = attempt(ctx, tx, func(q *dbgen.Queries) error {
+			_, err := q.RescheduleOccurrence(ctx, dbgen.RescheduleOccurrenceParams{
+				HouseholdID: account.HouseholdID,
+				ID:          occ.ID,
+				DueAt:       pgtype.Timestamptz{Time: start, Valid: true},
+				// The wall clock in the occurrence's own zone, the way the
+				// projector stores it. The UTC reading is a different clock,
+				// and every local-date view would read it as such.
+				DueLocal:    localStamp(start, occ.DueTimezone),
+				WindowEndAt: windowEnd,
+			})
+			return err
 		})
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, integrityViolationClass) {
+			// The move cannot be stored, most often because the chore already
+			// has an occurrence at that time. Retrying fails the same way, so
+			// the sync goes on, and the cleared hash makes the next push put
+			// the event back on its real date.
+			log.Warn("remote reschedule refused",
+				"occurrence", occ.ID, "to", start, "error", err)
+			return q.ClearExternalEventPayloadHash(ctx, dbgen.ClearExternalEventPayloadHashParams{
+				HouseholdID: account.HouseholdID, ID: mapping.ID,
+			})
+		}
 		return err
 	})
 }
+
+// integrityViolationClass begins every SQLSTATE for a constraint a write
+// broke: 23505 for a unique one, 23514 for a check.
+const integrityViolationClass = "23"
 
 // remoteMove reports where the user put an event, and whether that differs
 // from where Upkeepd wrote it.
@@ -662,6 +699,9 @@ func (g *Google) pushCompletions(
 			})
 		}
 		if err != nil {
+			if stop := g.accountFault(ctx, account, err); stop != nil {
+				return stop
+			}
 			log.Warn("mark remote item done",
 				"item", mapping.ExternalID, "surface", mapping.CalendarID, "error", err)
 			continue

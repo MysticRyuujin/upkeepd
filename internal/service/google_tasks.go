@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -55,7 +56,12 @@ func taskListID(calendarID string) (string, bool) {
 }
 
 // SyncTasks pushes companion tasks and pulls completions back.
-func (g *Google) SyncTasks(ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount) (SyncResult, error) {
+//
+// giveUp is as for Pull: on a job's last attempt, a task that still cannot be
+// applied is logged and dropped.
+func (g *Google) SyncTasks(
+	ctx context.Context, log *slog.Logger, account dbgen.CalendarAccount, giveUp bool,
+) (SyncResult, error) {
 	var res SyncResult
 
 	// Both the account's choice and what Google granted. A user can untick
@@ -73,12 +79,12 @@ func (g *Google) SyncTasks(ctx context.Context, log *slog.Logger, account dbgen.
 
 	listID, err := g.taskList(ctx, client, account)
 	if err != nil {
-		return res, err
+		return res, cmp.Or(g.accountFault(ctx, account, err), err)
 	}
 
 	// Pull first: a completion made on the phone should win over a push that
 	// would otherwise recreate the task as outstanding.
-	if err := g.pullTaskCompletions(ctx, log, client, account, listID, &res); err != nil {
+	if err := g.pullTaskCompletions(ctx, log, client, account, listID, giveUp, &res); err != nil {
 		return res, err
 	}
 	if err := g.pushTasks(ctx, log, client, account, listID, &res); err != nil {
@@ -229,10 +235,8 @@ func (g *Google) pushTasks(
 			}
 		}
 		if err != nil {
-			var apiErr *google.APIError
-			if errors.As(err, &apiErr) && apiErr.AuthFailed() {
-				g.markDisconnected(ctx, account, apiErr.Error())
-				return ErrAccountDisconnected
+			if stop := g.accountFault(ctx, account, err); stop != nil {
+				return stop
 			}
 			log.Warn("push google task", "occurrence", item.occ.ID, "error", err)
 			continue
@@ -268,6 +272,7 @@ func (g *Google) pullTaskCompletions(
 	client *google.Client,
 	account dbgen.CalendarAccount,
 	listID string,
+	giveUp bool,
 	res *SyncResult,
 ) error {
 	cursorKey := taskSurfacePrefix + listID
@@ -303,12 +308,7 @@ func (g *Google) pullTaskCompletions(
 			MaxResults: 100,
 		})
 		if err != nil {
-			var apiErr *google.APIError
-			if errors.As(err, &apiErr) && apiErr.AuthFailed() {
-				g.markDisconnected(ctx, account, apiErr.Error())
-				return ErrAccountDisconnected
-			}
-			return err
+			return cmp.Or(g.accountFault(ctx, account, err), err)
 		}
 
 		for _, task := range page.Items {
@@ -332,7 +332,11 @@ func (g *Google) pullTaskCompletions(
 	// apply is never offered again once it moves past. Leave it where it is
 	// and let the job retry the same window.
 	if len(applyFailures) > 0 {
-		return errors.Join(applyFailures...)
+		if !giveUp {
+			return errors.Join(applyFailures...)
+		}
+		log.Error("giving up on google tasks that cannot be applied",
+			"account", account.ID, "error", errors.Join(applyFailures...))
 	}
 
 	// Stored only after every page, for the same reason as the calendar sync:

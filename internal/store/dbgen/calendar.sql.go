@@ -29,6 +29,22 @@ func (q *Queries) CalendarAccountRevoked(ctx context.Context, arg CalendarAccoun
 	return revoked, err
 }
 
+const clearExternalEventPayloadHash = `-- name: ClearExternalEventPayloadHash :exec
+UPDATE external_events SET payload_hash = NULL, updated_at = now()
+WHERE household_id = $1 AND id = $2
+`
+
+type ClearExternalEventPayloadHashParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Makes the next push write the event again, whatever it last sent.
+func (q *Queries) ClearExternalEventPayloadHash(ctx context.Context, arg ClearExternalEventPayloadHashParams) error {
+	_, err := q.db.Exec(ctx, clearExternalEventPayloadHash, arg.HouseholdID, arg.ID)
+	return err
+}
+
 const consumeOAuthState = `-- name: ConsumeOAuthState :one
 DELETE FROM oauth_states
 WHERE state_hash = $1 AND expires_at > now()
@@ -868,6 +884,38 @@ func (q *Queries) MarkWatchDegraded(ctx context.Context, channelID string) error
 	return err
 }
 
+const refreshExternalEventETags = `-- name: RefreshExternalEventETags :exec
+UPDATE external_events AS e
+SET etag = r.etag, remote_deleted_at = NULL, updated_at = now()
+FROM (
+    SELECT unnest($3::text[]) AS external_id,
+           unnest($4::text[]) AS etag
+) AS r
+WHERE e.household_id = $1
+  AND e.account_id = $2
+  AND e.external_id = r.external_id
+  AND (e.etag IS DISTINCT FROM r.etag OR e.remote_deleted_at IS NOT NULL)
+`
+
+type RefreshExternalEventETagsParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	AccountID   uuid.UUID `json:"account_id"`
+	ExternalIds []string  `json:"external_ids"`
+	Etags       []string  `json:"etags"`
+}
+
+// Records the validators a CalDAV server reported on a pull. An object the
+// server lists is there, so a deletion recorded earlier no longer holds.
+func (q *Queries) RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error {
+	_, err := q.db.Exec(ctx, refreshExternalEventETags,
+		arg.HouseholdID,
+		arg.AccountID,
+		arg.ExternalIds,
+		arg.Etags,
+	)
+	return err
+}
+
 const resealCalendarAccount = `-- name: ResealCalendarAccount :one
 UPDATE calendar_accounts
 SET refresh_token = $3, access_token = $4, updated_at = now()
@@ -1007,6 +1055,28 @@ func (q *Queries) SetAccountTargetCalendar(ctx context.Context, arg SetAccountTa
 	return err
 }
 
+const setCalendarAccountError = `-- name: SetCalendarAccountError :exec
+UPDATE calendar_accounts
+SET last_error = $3, updated_at = now()
+WHERE household_id = $1 AND id = $2
+  AND disconnected_at IS NULL
+  AND last_error IS DISTINCT FROM $3
+`
+
+type SetCalendarAccountErrorParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+	LastError   *string   `json:"last_error"`
+}
+
+// A fault at the provider that is not a lost credential, so the account stays
+// connected. NULL clears it after a sync that worked. A disconnected account
+// keeps the reason it was disconnected for.
+func (q *Queries) SetCalendarAccountError(ctx context.Context, arg SetCalendarAccountErrorParams) error {
+	_, err := q.db.Exec(ctx, setCalendarAccountError, arg.HouseholdID, arg.ID, arg.LastError)
+	return err
+}
+
 const setCalendarAccountSurfaces = `-- name: SetCalendarAccountSurfaces :one
 UPDATE calendar_accounts
 SET surfaces = $3, updated_at = now()
@@ -1142,6 +1212,47 @@ type TombstoneExternalEventParams struct {
 // lets the next reconciliation recreate the event as an orphan.
 func (q *Queries) TombstoneExternalEvent(ctx context.Context, arg TombstoneExternalEventParams) error {
 	_, err := q.db.Exec(ctx, tombstoneExternalEvent, arg.HouseholdID, arg.OccurrenceID)
+	return err
+}
+
+const tombstoneExternalEventByID = `-- name: TombstoneExternalEventByID :exec
+UPDATE external_events
+SET tombstoned_at = COALESCE(tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+WHERE household_id = $1 AND id = $2
+`
+
+type TombstoneExternalEventByIDParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// Retires one mapping, for the sync that finds it attached to an occurrence
+// that is already closed.
+func (q *Queries) TombstoneExternalEventByID(ctx context.Context, arg TombstoneExternalEventByIDParams) error {
+	_, err := q.db.Exec(ctx, tombstoneExternalEventByID, arg.HouseholdID, arg.ID)
+	return err
+}
+
+const tombstoneExternalEventsForTask = `-- name: TombstoneExternalEventsForTask :exec
+UPDATE external_events AS e
+SET tombstoned_at = COALESCE(e.tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+FROM task_occurrences AS o
+WHERE e.household_id = $1
+  AND o.household_id = e.household_id
+  AND o.id = e.occurrence_id
+  AND o.task_id = $2
+`
+
+type TombstoneExternalEventsForTaskParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	TaskID      uuid.UUID `json:"task_id"`
+}
+
+// Retires every mapping of a task that is about to be deleted. The cascade
+// only clears occurrence_id, and a mapping left like that is never deleted at
+// the provider.
+func (q *Queries) TombstoneExternalEventsForTask(ctx context.Context, arg TombstoneExternalEventsForTaskParams) error {
+	_, err := q.db.Exec(ctx, tombstoneExternalEventsForTask, arg.HouseholdID, arg.TaskID)
 	return err
 }
 

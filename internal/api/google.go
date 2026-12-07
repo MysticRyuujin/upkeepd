@@ -203,8 +203,14 @@ func (s *Server) handleListCalendarAccounts(w http.ResponseWriter, r *http.Reque
 			// widening past it needs the consent screen, not this API.
 			"surfaces_permitted": service.SurfacesFromScopes(a.Scopes),
 		}
-		if a.DisconnectedAt.Valid && a.LastError != nil {
+		switch {
+		case a.LastError == nil:
+		case a.DisconnectedAt.Valid:
 			entry["needs_reconnect_because"] = *a.LastError
+		default:
+			// A fault a reconnect does not fix, such as an API that is not
+			// enabled in the Google Cloud project.
+			entry["sync_error"] = *a.LastError
 		}
 		out = append(out, entry)
 	}

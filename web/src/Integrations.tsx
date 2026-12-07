@@ -331,6 +331,9 @@ function AccountsCard({
                     {account.needs_reconnect_because}
                   </p>
                 )}
+                {account.sync_error && (
+                  <p className="text-sm text-danger">{account.sync_error}</p>
+                )}
               </div>
               <Button
                 variant="secondary"

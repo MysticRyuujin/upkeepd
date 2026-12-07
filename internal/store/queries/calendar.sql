@@ -103,6 +103,16 @@ UPDATE calendar_accounts
 SET disconnected_at = now(), last_error = $3, updated_at = now()
 WHERE household_id = $1 AND id = $2;
 
+-- A fault at the provider that is not a lost credential, so the account stays
+-- connected. NULL clears it after a sync that worked. A disconnected account
+-- keeps the reason it was disconnected for.
+-- name: SetCalendarAccountError :exec
+UPDATE calendar_accounts
+SET last_error = sqlc.narg(last_error), updated_at = now()
+WHERE household_id = $1 AND id = $2
+  AND disconnected_at IS NULL
+  AND last_error IS DISTINCT FROM sqlc.narg(last_error);
+
 -- name: DeleteCalendarAccount :execrows
 DELETE FROM calendar_accounts WHERE household_id = $1 AND id = $2;
 
@@ -203,6 +213,44 @@ LIMIT sqlc.arg(max_rows);
 
 -- name: DeleteExternalEvent :exec
 DELETE FROM external_events WHERE household_id = $1 AND id = $2;
+
+-- Retires one mapping, for the sync that finds it attached to an occurrence
+-- that is already closed.
+-- name: TombstoneExternalEventByID :exec
+UPDATE external_events
+SET tombstoned_at = COALESCE(tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+WHERE household_id = $1 AND id = $2;
+
+-- Retires every mapping of a task that is about to be deleted. The cascade
+-- only clears occurrence_id, and a mapping left like that is never deleted at
+-- the provider.
+-- name: TombstoneExternalEventsForTask :exec
+UPDATE external_events AS e
+SET tombstoned_at = COALESCE(e.tombstoned_at, now()), occurrence_id = NULL, updated_at = now()
+FROM task_occurrences AS o
+WHERE e.household_id = $1
+  AND o.household_id = e.household_id
+  AND o.id = e.occurrence_id
+  AND o.task_id = $2;
+
+-- Records the validators a CalDAV server reported on a pull. An object the
+-- server lists is there, so a deletion recorded earlier no longer holds.
+-- name: RefreshExternalEventETags :exec
+UPDATE external_events AS e
+SET etag = r.etag, remote_deleted_at = NULL, updated_at = now()
+FROM (
+    SELECT unnest(sqlc.arg(external_ids)::text[]) AS external_id,
+           unnest(sqlc.arg(etags)::text[]) AS etag
+) AS r
+WHERE e.household_id = $1
+  AND e.account_id = $2
+  AND e.external_id = r.external_id
+  AND (e.etag IS DISTINCT FROM r.etag OR e.remote_deleted_at IS NOT NULL);
+
+-- Makes the next push write the event again, whatever it last sent.
+-- name: ClearExternalEventPayloadHash :exec
+UPDATE external_events SET payload_hash = NULL, updated_at = now()
+WHERE household_id = $1 AND id = $2;
 
 -- name: ListEventsForAccount :many
 SELECT * FROM external_events

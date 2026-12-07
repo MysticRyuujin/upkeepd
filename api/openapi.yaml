@@ -4412,6 +4412,13 @@ components:
         connected: { type: boolean }
         created_at: { type: string, format: date-time }
         needs_reconnect_because: { type: string }
+        sync_error:
+          type: string
+          description: >
+            Why the last sync of a connected account failed, when the cause is
+            one an administrator must fix at the provider. One case is a
+            Google API that is not enabled in the Cloud project. A sync that
+            works clears it.
         limits: { $ref: "#/components/schemas/ProviderLimits" }
         surfaces: { $ref: "#/components/schemas/CalendarSurface" }
         surfaces_permitted:

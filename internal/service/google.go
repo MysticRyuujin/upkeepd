@@ -411,6 +411,47 @@ func (g *Google) markDisconnected(ctx context.Context, account dbgen.CalendarAcc
 	})
 }
 
+// accountFault handles a failure that concerns the whole account and not the
+// one item being written. It returns the error the sync stops with, or nil
+// for a failure of that item alone.
+func (g *Google) accountFault(ctx context.Context, account dbgen.CalendarAccount, err error) error {
+	var apiErr *google.APIError
+	if !errors.As(err, &apiErr) {
+		return nil
+	}
+	switch {
+	case apiErr.AuthFailed():
+		g.markDisconnected(ctx, account, apiErr.Error())
+		return ErrAccountDisconnected
+	case apiErr.NotConfigured():
+		// The grant is good, so the account stays connected. Google's own
+		// message names the API and the page that enables it.
+		reason := "An API that Upkeepd needs is not enabled in the Google Cloud project. " +
+			"Enable it there, then sync again. Google said: " + apiErr.Message
+		_ = g.setAccountError(ctx, account, &reason)
+		return err
+	case apiErr.QuotaExceeded():
+		// Returned so the job backs off. Every further request in this pass
+		// would fail the same way and count against the same quota.
+		return err
+	}
+	return nil
+}
+
+func (g *Google) setAccountError(ctx context.Context, account dbgen.CalendarAccount, reason *string) error {
+	return g.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
+		return dbgen.New(tx).SetCalendarAccountError(ctx, dbgen.SetCalendarAccountErrorParams{
+			HouseholdID: account.HouseholdID, ID: account.ID, LastError: reason,
+		})
+	})
+}
+
+// ClearError removes the fault an earlier sync recorded, after one that
+// worked.
+func (g *Google) ClearError(ctx context.Context, account dbgen.CalendarAccount) error {
+	return g.setAccountError(ctx, account, nil)
+}
+
 // Disconnect withdraws access at Google and forgets the account.
 // isGoogleProvider reports whether an account's secret is a Google token.
 func isGoogleProvider(p dbgen.CalendarProvider) bool {

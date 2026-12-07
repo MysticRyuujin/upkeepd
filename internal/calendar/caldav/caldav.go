@@ -37,7 +37,10 @@ var (
 	ErrNotFound           = errors.New("caldav: resource not found")
 	ErrPreconditionFailed = errors.New("caldav: the resource changed since it was read")
 	ErrUnauthorized       = errors.New("caldav: credentials were rejected")
-	ErrNoCalendarHome     = errors.New("caldav: the server exposed no calendar home")
+	// ErrForbidden is a 403. The credentials are good and this one request is
+	// refused, so it says nothing about the account.
+	ErrForbidden      = errors.New("caldav: the server refused the request")
+	ErrNoCalendarHome = errors.New("caldav: the server exposed no calendar home")
 	// ErrForeignOrigin reports a redirect or an href that leads away from the
 	// scheme, host, and port the account was connected to.
 	ErrForeignOrigin = errors.New("caldav: the server pointed at another origin")
@@ -206,8 +209,10 @@ func (c *Client) request(
 	}
 
 	switch resp.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
 		return resp, raw, ErrUnauthorized
+	case http.StatusForbidden:
+		return resp, raw, ErrForbidden
 	case http.StatusNotFound:
 		return resp, raw, ErrNotFound
 	case http.StatusPreconditionFailed:
@@ -413,8 +418,26 @@ func (c *Client) ListCalendars(ctx context.Context, home string) ([]Calendar, er
 // Object is one calendar resource.
 type Object struct {
 	Href string
+	// ETag is the entity tag exactly as the server gave it, quotes and any
+	// weak prefix included. A server compares If-Match with the quoted form.
 	ETag string
 	Data string
+}
+
+// IfMatch is a stored ETag as an If-Match value, or "" when it cannot be one.
+//
+// A weak validator never satisfies If-Match (RFC 9110, 13.1.1), and neither
+// does a missing one. A bare value is one stored before the quotes were kept.
+func IfMatch(etag string) string {
+	etag = strings.TrimSpace(etag)
+	switch {
+	case etag == "", strings.HasPrefix(etag, "W/"):
+		return ""
+	case strings.HasPrefix(etag, `"`):
+		return etag
+	default:
+		return `"` + etag + `"`
+	}
 }
 
 // Put writes a calendar object.
@@ -429,8 +452,8 @@ func (c *Client) Put(ctx context.Context, href, data, ifMatch string, create boo
 	switch {
 	case create:
 		headers["If-None-Match"] = "*"
-	case ifMatch != "":
-		headers["If-Match"] = ifMatch
+	case IfMatch(ifMatch) != "":
+		headers["If-Match"] = IfMatch(ifMatch)
 	}
 
 	resp, _, err := c.request(ctx, http.MethodPut, href, "", []byte(data),
@@ -441,14 +464,14 @@ func (c *Client) Put(ctx context.Context, href, data, ifMatch string, create boo
 
 	// Servers may return the new ETag directly, or nothing at all, in which
 	// case the caller reads it back.
-	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
+	return strings.TrimSpace(resp.Header.Get("ETag")), nil
 }
 
 // Delete removes a calendar object.
 func (c *Client) Delete(ctx context.Context, href, ifMatch string) error {
 	headers := map[string]string{}
-	if ifMatch != "" {
-		headers["If-Match"] = ifMatch
+	if IfMatch(ifMatch) != "" {
+		headers["If-Match"] = IfMatch(ifMatch)
 	}
 	_, _, err := c.request(ctx, http.MethodDelete, href, "", nil, "", headers)
 	if errors.Is(err, ErrNotFound) {
@@ -466,7 +489,7 @@ func (c *Client) Get(ctx context.Context, href string) (Object, error) {
 	}
 	return Object{
 		Href: href,
-		ETag: strings.Trim(resp.Header.Get("ETag"), `"`),
+		ETag: strings.TrimSpace(resp.Header.Get("ETag")),
 		Data: string(raw),
 	}, nil
 }
@@ -498,7 +521,7 @@ func (c *Client) ListObjectETags(ctx context.Context, calendarHref string) ([]Ob
 		}
 		for _, ps := range r.PropStat {
 			if ps.ok() && ps.Prop.ETag != "" {
-				out = append(out, Object{Href: r.Href, ETag: strings.Trim(ps.Prop.ETag, `"`)})
+				out = append(out, Object{Href: r.Href, ETag: strings.TrimSpace(ps.Prop.ETag)})
 			}
 		}
 	}
@@ -548,7 +571,7 @@ func (c *Client) SyncCollection(ctx context.Context, calendarHref, syncToken str
 		for _, ps := range r.PropStat {
 			if ps.ok() && ps.Prop.ETag != "" {
 				out.Changed = append(out.Changed, Object{
-					Href: r.Href, ETag: strings.Trim(ps.Prop.ETag, `"`),
+					Href: r.Href, ETag: strings.TrimSpace(ps.Prop.ETag),
 				})
 			}
 		}
@@ -590,7 +613,7 @@ func (c *Client) MultiGet(ctx context.Context, calendarHref string, hrefs []stri
 			if ps.ok() && ps.Prop.CalendarData != "" {
 				out = append(out, Object{
 					Href: r.Href,
-					ETag: strings.Trim(ps.Prop.ETag, `"`),
+					ETag: strings.TrimSpace(ps.Prop.ETag),
 					Data: ps.Prop.CalendarData,
 				})
 			}

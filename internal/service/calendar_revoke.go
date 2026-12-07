@@ -192,30 +192,12 @@ func (c *CalDAV) RemoveRemote(ctx context.Context, log *slog.Logger, account dbg
 		if revoked, err := stillRevoked(ctx, c.db, account); err != nil || !revoked {
 			return err
 		}
-		pending, err := tombstonedEvents(ctx, c.db, account)
+		deleted, err := c.deleteTombstoned(ctx, log, client, account)
+		if errors.Is(err, caldav.ErrUnauthorized) {
+			return ErrAccountDisconnected
+		}
 		if err != nil {
 			return err
-		}
-		deleted := 0
-		for _, mapping := range pending {
-			// No If-Match. The object is being withdrawn whatever was done to
-			// it on the server since, and a stale ETag must not keep it there.
-			err := client.Delete(ctx, mapping.ExternalID, "")
-			if errors.Is(err, caldav.ErrUnauthorized) {
-				return ErrAccountDisconnected
-			}
-			if err != nil {
-				log.Warn("delete caldav object", "href", mapping.ExternalID, "error", err)
-				continue
-			}
-			if err := c.db.InHousehold(ctx, []string{account.HouseholdID.String()}, func(tx pgx.Tx) error {
-				return dbgen.New(tx).DeleteExternalEvent(ctx, dbgen.DeleteExternalEventParams{
-					HouseholdID: account.HouseholdID, ID: mapping.ID,
-				})
-			}); err != nil {
-				return err
-			}
-			deleted++
 		}
 		if deleted == 0 {
 			break

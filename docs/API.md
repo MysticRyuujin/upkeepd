@@ -164,6 +164,7 @@ Membership and calendar routes add these cases:
 - `user_id` on a feed must name a member of the household. Another user gets 400.
 - The same removal, and `DELETE /households/{householdID}/feeds/{feedID}` for a feed with completion links, withdraws every completion link of the household. An old link returns 410. Feeds and synced calendars carry new links after their next read or sync.
 - `POST /households/{householdID}/calendar-accounts/caldav` with `allow_private: true` returns 400 unless the instance sets `UPKEEPD_CALDAV_ALLOW_PRIVATE`. `capabilities.caldav_private` on `GET /me` reports the setting.
+- A connected calendar account carries `sync_error` when its last sync failed for a cause an administrator must fix at the provider, such as a Google API that is not enabled. The next sync that works removes it.
 - A CalDAV server must answer on the origin of `server_url`. A redirect or an href to another scheme, host, or port is refused. The calendar home is the one exception, and only when the account is connected.
 
 Creation requests have no general idempotency key. A blind retry can create duplicates.

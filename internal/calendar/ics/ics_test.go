@@ -37,6 +37,22 @@ func TestCalendarStructure(t *testing.T) {
 	}
 }
 
+// RFC 4791, 4.1: an object stored in a calendar collection carries no METHOD.
+func TestStoredObjectHasNoMethod(t *testing.T) {
+	out := string(Render(Calendar{Name: "Upkeepd", Stored: true, Events: []Event{{
+		UID:     "occ-1@upkeepd",
+		Summary: "Bins out",
+		Start:   time.Date(2026, 10, 6, 7, 0, 0, 0, time.UTC),
+		End:     time.Date(2026, 10, 6, 7, 30, 0, 0, time.UTC),
+	}}}))
+	if strings.Contains(out, "METHOD") {
+		t.Errorf("a stored object carries METHOD:\n%s", out)
+	}
+	if !strings.Contains(out, "UID:occ-1@upkeepd") {
+		t.Errorf("a stored object lost its event:\n%s", out)
+	}
+}
+
 func TestLinesUseCRLF(t *testing.T) {
 	out := render(Event{UID: "a", Summary: "x", Start: time.Now(), End: time.Now()})
 	// RFC 5545 requires CRLF. A bare LF is accepted by some parsers and

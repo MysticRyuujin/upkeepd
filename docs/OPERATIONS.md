@@ -325,6 +325,20 @@ Move to the second layout when each member needs their own sync.
 
 A project cannot be switched to or from Personal mode after it is created.
 
+Enable both the Google Calendar API and the Google Tasks API in the project.
+When an API is not enabled, Google refuses each request for it. The account
+stays connected, its sync fails, and Settings → Integrations shows Google's
+message, which names the API and the page that enables it. The message goes
+away after the next sync that works.
+
+A spent quota or a rate limit also leaves the account connected. The sync job
+fails and runs again later with a longer wait each time. Upkeepd disconnects
+an account only when Google rejects the grant or reports a missing permission.
+
+A completed chore keeps its event, with a check mark in front of the title.
+Upkeepd keeps the event of the latest completion of each task and deletes the
+older ones.
+
 Events always go to a calendar of their own, named **Upkeepd**, never to the
 account's primary calendar. An account that starts with Tasks only gets that
 calendar at the first sync after events are turned on. Each member hides it in
@@ -448,6 +462,25 @@ when the account is connected and again at every sync. Turn the variable on
 only when you trust every household administrator on the instance: the server
 address is theirs to type, and Upkeepd sends requests to it from inside your
 network.
+
+Upkeepd owns the events it writes to a CalDAV calendar:
+
+- An event that is moved or edited on the server is written over at the next
+  sync. Upkeepd does not read a move back as a new due date.
+- An event that is deleted on the server is written again while its chore is
+  open.
+- A chore that is skipped, rescheduled, archived, or deleted loses its event at
+  the next sync.
+- A completed chore keeps its event. Upkeepd keeps the event of the latest
+  completion of each task and deletes the older ones.
+
+Upkeepd disconnects a CalDAV account only when the server answers 401. A 403
+on one event fails that event and the sync continues.
+
+A sync job that cannot apply a change from a provider fails and runs again, 8
+times in all. On the last attempt it logs the change at the error level and
+drops it, so one bad event does not stop every later sync of that account.
+This applies to Google and CalDAV accounts.
 
 Upkeepd sends the account password only to the scheme, host, and port of the
 server URL. It refuses a redirect or a link to anywhere else. Give the address

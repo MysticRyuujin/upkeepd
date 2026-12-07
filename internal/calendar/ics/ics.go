@@ -58,6 +58,9 @@ type Calendar struct {
 	RefreshInterval time.Duration
 	Timezone        string
 	Events          []Event
+	// Stored renders an object for a CalDAV collection instead of a feed. RFC
+	// 4791, 4.1 forbids METHOD in a stored object, and some servers refuse it.
+	Stored bool
 }
 
 // Render writes the calendar as an iCalendar stream.
@@ -72,9 +75,11 @@ func Render(c Calendar) []byte {
 	write(&b, "VERSION", "2.0")
 	write(&b, "PRODID", productID)
 	write(&b, "CALSCALE", "GREGORIAN")
-	// PUBLISH rather than REQUEST: this is a one-way feed, not an invitation
-	// that expects a reply.
-	write(&b, "METHOD", "PUBLISH")
+	if !c.Stored {
+		// PUBLISH rather than REQUEST: this is a one-way feed, not an
+		// invitation that expects a reply.
+		write(&b, "METHOD", "PUBLISH")
+	}
 	write(&b, "X-WR-CALNAME", c.Name)
 	write(&b, "NAME", c.Name)
 	if c.Description != "" {

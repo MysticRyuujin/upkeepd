@@ -161,10 +161,16 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 		return PermanentError(service.ErrAccountDisconnected)
 	}
 
+	// A change from the provider that cannot be applied holds the sync
+	// position, so the job fails and is retried. On the last attempt the sync
+	// drops such a change instead: one that failed every attempt would
+	// otherwise stop this account's sync for good.
+	giveUp := job.Attempts >= job.MaxAttempts
+
 	// CalDAV reaches the servers Google's API cannot: Nextcloud, Fastmail,
 	// Baikal, Radicale, and iCloud.
 	if account.Provider == dbgen.CalendarProviderCaldav {
-		res, err := s.caldav.Sync(ctx, s.log, account)
+		res, err := s.caldav.Sync(ctx, s.log, account, giveUp)
 		if err != nil {
 			if errors.Is(err, service.ErrAccountDisconnected) {
 				return PermanentError(err)
@@ -173,7 +179,8 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 		}
 		s.log.Info("synced caldav account",
 			"account", account.ID,
-			"created", res.Created, "updated", res.Updated, "pulled", res.Pulled)
+			"created", res.Created, "updated", res.Updated,
+			"deleted", res.Deleted, "pulled", res.Pulled)
 		return nil
 	}
 
@@ -191,7 +198,7 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 	// Pull before push. Reading first means a local change is written on top
 	// of the current remote state rather than over an edit made since the last
 	// sync, which is what makes the conflict rules meaningful.
-	pulled, pullErr := s.google.Pull(ctx, s.log, account)
+	pulled, pullErr := s.google.Pull(ctx, s.log, account, giveUp)
 	if pullErr != nil {
 		if errors.Is(pullErr, service.ErrAccountDisconnected) {
 			return PermanentError(pullErr)
@@ -209,12 +216,18 @@ func (s *Sync) handleSyncAccount(ctx context.Context, job Job) error {
 
 	// Tasks is a separate API with no push, so it is polled on the same pass.
 	// It is what supplies a real completion state, which Calendar has none of.
-	tasks, tasksErr := s.google.SyncTasks(ctx, s.log, account)
+	tasks, tasksErr := s.google.SyncTasks(ctx, s.log, account, giveUp)
 	if tasksErr != nil {
 		if errors.Is(tasksErr, service.ErrAccountDisconnected) {
 			return PermanentError(tasksErr)
 		}
 		return tasksErr
+	}
+
+	if account.LastError != nil {
+		if err := s.google.ClearError(ctx, account); err != nil {
+			s.log.Warn("clear calendar account error", "account", account.ID, "error", err)
+		}
 	}
 
 	s.log.Info("synced calendar account",

@@ -39,6 +39,8 @@ type Querier interface {
 	// would give the post-update row, whose avatar_path is the null just written,
 	// so the file on disk would never be removed.
 	ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error)
+	// Makes the next push write the event again, whatever it last sent.
+	ClearExternalEventPayloadHash(ctx context.Context, arg ClearExternalEventPayloadHashParams) error
 	ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignmentsParams) error
 	CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error)
 	// Whether a completion was recorded while its task watched this meter and no
@@ -515,6 +517,9 @@ type Querier interface {
 	// because an authenticator that keeps no counter reports zero every time, and
 	// that must not walk the stored value back down.
 	RecordWebAuthnUse(ctx context.Context, arg RecordWebAuthnUseParams) (int64, error)
+	// Records the validators a CalDAV server reported on a pull. An object the
+	// server lists is there, so a deletion recorded earlier no longer holds.
+	RefreshExternalEventETags(ctx context.Context, arg RefreshExternalEventETagsParams) error
 	ReleaseReminder(ctx context.Context, arg ReleaseReminderParams) error
 	RemoveMember(ctx context.Context, arg RemoveMemberParams) (int64, error)
 	RenameWebAuthnCredential(ctx context.Context, arg RenameWebAuthnCredentialParams) (int64, error)
@@ -570,6 +575,10 @@ type Querier interface {
 	SatisfySessionMFA(ctx context.Context, tokenHash []byte) error
 	SetAccountTargetCalendar(ctx context.Context, arg SetAccountTargetCalendarParams) error
 	SetAvatar(ctx context.Context, arg SetAvatarParams) error
+	// A fault at the provider that is not a lost credential, so the account stays
+	// connected. NULL clears it after a sync that worked. A disconnected account
+	// keeps the reason it was disconnected for.
+	SetCalendarAccountError(ctx context.Context, arg SetCalendarAccountErrorParams) error
 	SetCalendarAccountSurfaces(ctx context.Context, arg SetCalendarAccountSurfacesParams) (CalendarAccount, error)
 	SetCurrentRevision(ctx context.Context, arg SetCurrentRevisionParams) error
 	SetEmailSecondFactor(ctx context.Context, arg SetEmailSecondFactorParams) error
@@ -625,6 +634,13 @@ type Querier interface {
 	// Kept until the provider confirms removal. Dropping the mapping straight away
 	// lets the next reconciliation recreate the event as an orphan.
 	TombstoneExternalEvent(ctx context.Context, arg TombstoneExternalEventParams) error
+	// Retires one mapping, for the sync that finds it attached to an occurrence
+	// that is already closed.
+	TombstoneExternalEventByID(ctx context.Context, arg TombstoneExternalEventByIDParams) error
+	// Retires every mapping of a task that is about to be deleted. The cascade
+	// only clears occurrence_id, and a mapping left like that is never deleted at
+	// the provider.
+	TombstoneExternalEventsForTask(ctx context.Context, arg TombstoneExternalEventsForTaskParams) error
 	TouchAPIToken(ctx context.Context, id uuid.UUID) error
 	TouchFeed(ctx context.Context, id uuid.UUID) error
 	// Never inserts: an identity that was revoked must stay revoked.

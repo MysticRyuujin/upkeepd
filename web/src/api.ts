@@ -412,6 +412,8 @@ export interface CalendarAccount {
   connected?: boolean;
   created_at?: string;
   needs_reconnect_because?: string;
+  /** Why the last sync failed, for a fault a reconnect does not fix. */
+  sync_error?: string;
   limits: ProviderLimits;
   /** Which surfaces this account writes to. Google only. */
   surfaces?: CalendarSurface;
