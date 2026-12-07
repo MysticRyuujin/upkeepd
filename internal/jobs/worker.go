@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -173,7 +174,7 @@ func (w *Worker) runOne(ctx context.Context, job Job, deadline time.Time) {
 	defer cancel()
 
 	start := time.Now()
-	err := handler(runCtx, job)
+	err := w.call(runCtx, handler, job)
 	w.finish(ctx, job, err)
 
 	level := slog.LevelDebug
@@ -187,6 +188,24 @@ func (w *Worker) runOne(ctx context.Context, job Job, deadline time.Time) {
 		"duration", time.Since(start),
 		"error", err,
 	)
+}
+
+// call runs the handler and turns a panic into a failure of that one job. An
+// unrecovered panic in a job goroutine ends the process, and the job then
+// comes back with each restart.
+func (w *Worker) call(ctx context.Context, handler Handler, job Job) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			w.log.Error("job panicked",
+				"kind", job.Kind,
+				"id", job.ID,
+				"panic", p,
+				"stack", string(debug.Stack()),
+			)
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return handler(ctx, job)
 }
 
 func (w *Worker) finish(ctx context.Context, job Job, runErr error) {
@@ -263,7 +282,7 @@ func (w *Worker) reap(ctx context.Context) {
 				continue
 			}
 			if n > 0 {
-				w.log.Warn("returned abandoned jobs to the queue", "count", n)
+				w.log.Warn("recovered abandoned jobs", "count", n)
 			}
 		}
 	}

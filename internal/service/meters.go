@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/MysticRyuujin/upkeepd/internal/domain"
@@ -111,4 +113,195 @@ type ReadingSpan struct {
 // IsReset reports whether a reading should be recorded as a meter reset.
 func (s ReadingSpan) IsReset() bool {
 	return s.Cumulative && s.Next < s.Previous
+}
+
+// ReadingInput describes one meter reading to record.
+type ReadingInput struct {
+	MeterID uuid.UUID
+	Value   float64
+	// ObservedAt is when the reading was true. Zero means now. A reading
+	// written down last week and typed in today is still last week's reading,
+	// so the observation time is what the engine uses.
+	ObservedAt time.Time
+	Source     dbgen.CompletionSource
+	Note       *string
+	// ConfirmReset accepts a cumulative reading lower than the last one.
+	// Without it that is refused: a mistyped odometer is far more likely than
+	// a replaced one, and recording the drop silently rewrites the baseline
+	// every meter-driven forecast depends on.
+	ConfirmReset bool
+}
+
+// AddReading records a meter reading and brings the tasks that watch the meter
+// in line with it, inside the caller's transaction.
+//
+// A meter schedule is otherwise projected only when its occurrence closes, so
+// a reading that crossed a threshold, or moved the forecast, changed nothing
+// until then.
+func (s *Tasks) AddReading(
+	ctx context.Context, q *dbgen.Queries, householdID uuid.UUID, in ReadingInput,
+) (dbgen.MeterReading, error) {
+	meter, err := q.LockMeter(ctx, dbgen.LockMeterParams{HouseholdID: householdID, ID: in.MeterID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.MeterReading{}, ErrNotFound
+	}
+	if err != nil {
+		return dbgen.MeterReading{}, err
+	}
+
+	var resetFrom pgtype.Numeric
+	if previous, err := q.LatestMeterReading(ctx, dbgen.LatestMeterReadingParams{
+		HouseholdID: householdID, MeterID: in.MeterID,
+	}); err == nil {
+		span := ReadingSpan{
+			Previous:   NumericFloat(previous.Value),
+			Next:       in.Value,
+			Cumulative: meter.Cumulative,
+		}
+		// A cumulative counter that went backwards was replaced or rolled
+		// over. Recording that stops the drop being read as negative usage
+		// and skewing every forecast, but it is rare enough that it has to
+		// be meant rather than assumed.
+		if span.IsReset() {
+			if !in.ConfirmReset {
+				return dbgen.MeterReading{}, fmt.Errorf("%w: the last %s reading was %s. Confirm to record this as a replaced or rolled-over meter.",
+					ErrMeterWentBackwards, meter.Unit, formatNumeric(span.Previous))
+			}
+			resetFrom = previous.Value
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return dbgen.MeterReading{}, err
+	}
+
+	var value pgtype.Numeric
+	if err := value.Scan(formatNumeric(in.Value)); err != nil {
+		return dbgen.MeterReading{}, badInput("value is not a number")
+	}
+	observed := in.ObservedAt
+	if observed.IsZero() {
+		observed = s.clock.Now()
+	}
+
+	row, err := q.AddMeterReading(ctx, dbgen.AddMeterReadingParams{
+		HouseholdID: householdID,
+		MeterID:     in.MeterID,
+		Value:       value,
+		ObservedAt:  pgtype.Timestamptz{Time: observed, Valid: true},
+		Source:      in.Source,
+		Note:        in.Note,
+		ResetFrom:   resetFrom,
+	})
+	if err != nil {
+		return dbgen.MeterReading{}, err
+	}
+	return row, s.reprojectForMeter(ctx, q, householdID, in.MeterID)
+}
+
+// reprojectForMeter recomputes the forecast of every task that watches a meter.
+//
+// An occurrence the forecast still lands on is left alone, so a snooze on it
+// survives. One the forecast has moved away from is retired like any other
+// occurrence that stops being actionable, and the new date is projected.
+// Projection upserts by due instant, so without the retirement the task would
+// keep both.
+func (s *Tasks) reprojectForMeter(
+	ctx context.Context, q *dbgen.Queries, householdID, meterID uuid.UUID,
+) error {
+	ids, err := q.ListTasksWatchingMeter(ctx, dbgen.ListTasksWatchingMeterParams{
+		HouseholdID: householdID, MeterID: meterID,
+	})
+	if err != nil {
+		return err
+	}
+
+	const reason = "meter reading moved the forecast"
+	for _, id := range ids {
+		// Locked and read again: the list above is a snapshot, and a schedule
+		// edit that committed since may have dropped the meter. The task row
+		// comes before its occurrences, the order a schedule edit, an archive,
+		// and a delete take them in.
+		task, err := q.LockTask(ctx, dbgen.LockTaskParams{HouseholdID: householdID, ID: id})
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := q.LockLiveOccurrences(ctx, dbgen.LockLiveOccurrencesParams{
+			HouseholdID: householdID, TaskID: id,
+		}); err != nil {
+			return err
+		}
+		if task.CurrentRevisionID == nil || task.ArchivedAt.Valid {
+			continue
+		}
+		rev, err := q.GetScheduleRevision(ctx, dbgen.GetScheduleRevisionParams{
+			HouseholdID: householdID, ID: *task.CurrentRevisionID,
+		})
+		if err != nil {
+			return err
+		}
+		sched, err := scheduleFromRevision(ctx, q, householdID, rev)
+		if errors.Is(err, ErrInvalidZone) {
+			// A revision naming a zone this build's tzdb does not have must
+			// not stop the reading being recorded.
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		watches := false
+		for _, c := range sched.MeterConditions {
+			watches = watches || c.MeterID == meterID.String()
+		}
+		if !watches {
+			continue
+		}
+
+		hist, err := s.history(ctx, q, householdID, task.ID, rev, sched)
+		if err != nil {
+			return err
+		}
+		now := s.clock.Now()
+		var forecast pgtype.Timestamptz
+		due, err := domain.NextDue(sched, hist, now)
+		switch {
+		case err == nil:
+			forecast = pgtype.Timestamptz{Time: due, Valid: true}
+		case !errors.Is(err, domain.ErrNoNextDue):
+			return err
+		}
+
+		terminal := reason
+		moved, err := q.SupersedeMovedOccurrences(ctx, dbgen.SupersedeMovedOccurrencesParams{
+			HouseholdID:    householdID,
+			TaskID:         task.ID,
+			TerminalReason: &terminal,
+			Forecast:       forecast,
+			DueNow:         forecast.Valid && !due.After(now),
+			Now:            pgtype.Timestamptz{Time: now, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("supersede moved occurrences: %w", err)
+		}
+		for _, old := range moved {
+			if err := retire(ctx, q, householdID, old.ID, task.Title, reason); err != nil {
+				return err
+			}
+		}
+
+		live, err := q.CountOpenOccurrences(ctx, dbgen.CountOpenOccurrencesParams{
+			HouseholdID: householdID, TaskID: task.ID,
+		})
+		if err != nil {
+			return err
+		}
+		if live > 0 {
+			continue
+		}
+		if err := s.project(ctx, q, householdID, task, rev, sched); err != nil {
+			return err
+		}
+	}
+	return nil
 }

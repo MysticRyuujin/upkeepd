@@ -205,7 +205,8 @@ func (q *Queue) Fail(ctx context.Context, job Job, cause error) error {
 	})
 }
 
-// ReapExpired returns jobs whose worker died to the queue.
+// ReapExpired returns jobs whose worker died to the queue, or buries the ones
+// with no attempts left.
 func (q *Queue) ReapExpired(ctx context.Context) (int64, error) {
 	var n int64
 	err := q.db.Unscoped(ctx, func(tx pgx.Tx) error {

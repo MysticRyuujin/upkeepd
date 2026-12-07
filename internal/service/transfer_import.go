@@ -301,10 +301,17 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 			meterIDs[m.Ref] = row.ID
 			result.Meters++
 
-			for _, reading := range m.Readings {
-				var value pgtype.Numeric
+			readingIDs := map[string]uuid.UUID{}
+			inserted := make([]*uuid.UUID, len(m.Readings))
+			for i, reading := range m.Readings {
+				var value, resetFrom pgtype.Numeric
 				if err := value.Scan(formatNumeric(reading.Value)); err != nil {
 					continue
+				}
+				if reading.ResetFrom != nil {
+					if err := resetFrom.Scan(formatNumeric(*reading.ResetFrom)); err != nil {
+						continue
+					}
 				}
 				// Readings carry the same source enum completions do. An
 				// unrecognised value from another instance becomes "import",
@@ -316,18 +323,45 @@ func (t *Transfer) Import(ctx context.Context, owner uuid.UUID, doc Export) (Imp
 					dbgen.CompletionSourceGoogle:
 					source = dbgen.CompletionSource(reading.Source)
 				}
+				var added dbgen.MeterReading
 				if err := attempt(ctx, tx, func(q *dbgen.Queries) error {
-					_, err := q.AddMeterReading(ctx, dbgen.AddMeterReadingParams{
+					var err error
+					added, err = q.AddMeterReading(ctx, dbgen.AddMeterReadingParams{
 						HouseholdID: result.HouseholdID,
 						MeterID:     row.ID,
 						Value:       value,
 						ObservedAt:  pgtype.Timestamptz{Time: reading.ObservedAt, Valid: true},
 						Source:      source,
 						Note:        reading.Note,
+						ResetFrom:   resetFrom,
 					})
 					return err
 				}); err == nil {
 					result.Readings++
+					inserted[i] = &added.ID
+					if reading.Ref != "" {
+						readingIDs[reading.Ref] = added.ID
+					}
+				}
+			}
+
+			// Corrections are linked once every reading exists. The file
+			// orders readings by observation time, so a correction can come
+			// before the reading it replaces.
+			for i, reading := range m.Readings {
+				if inserted[i] == nil || reading.SupersedesRef == nil {
+					continue
+				}
+				replaced, ok := readingIDs[*reading.SupersedesRef]
+				if !ok || replaced == *inserted[i] {
+					result.Warnings = append(result.Warnings, fmt.Sprintf(
+						"meter %q: a correction names a reading that is not in the file, so both readings count", m.Name))
+					continue
+				}
+				if err := q.SetReadingSupersedes(ctx, dbgen.SetReadingSupersedesParams{
+					HouseholdID: result.HouseholdID, ID: *inserted[i], SupersedesID: &replaced,
+				}); err != nil {
+					return fmt.Errorf("link meter reading correction: %w", err)
 				}
 			}
 		}
@@ -535,7 +569,7 @@ func (t *Transfer) restoreTaskState(
 			archivedAt = pgtype.Timestamptz{Time: t.clock.Now(), Valid: true}
 		}
 
-		_, err = q.UpdateTask(ctx, dbgen.UpdateTaskParams{
+		updated, err := q.UpdateTask(ctx, dbgen.UpdateTaskParams{
 			HouseholdID:       householdID,
 			ID:                taskID,
 			TaskCategoryID:    current.TaskCategoryID,
@@ -546,7 +580,12 @@ func (t *Transfer) restoreTaskState(
 			ArchivedAt:        archivedAt,
 			SnoozeDefaultDays: days,
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		// Create projected the task as a live one. An archived task must not
+		// keep those occurrences on the agenda and in every calendar.
+		return t.tasks.ApplyArchive(ctx, q, householdID, updated, current.ArchivedAt.Valid)
 	})
 }
 

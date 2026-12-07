@@ -1,10 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -116,7 +118,7 @@ func (s *Tasks) Create(ctx context.Context, in NewTaskInput) (dbgen.Task, error)
 			return fmt.Errorf("create task: %w", err)
 		}
 
-		rev, err := insertRevision(ctx, q, in.HouseholdID, task.ID, in.Schedule)
+		rev, err := insertRevision(ctx, q, in.HouseholdID, task.ID, in.Schedule, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -163,7 +165,7 @@ func (s *Tasks) Reschedule(ctx context.Context, householdID, taskID uuid.UUID, i
 			return err
 		}
 
-		rev, err := insertRevision(ctx, q, householdID, taskID, in)
+		rev, err := insertRevision(ctx, q, householdID, taskID, in, s.clock.Now())
 		if err != nil {
 			return err
 		}
@@ -217,10 +219,18 @@ func validateMeterOwnership(
 	if assetID == nil {
 		return badInput("a meter schedule must apply to the asset that owns the meter")
 	}
+	// Locked, in id order, until the revision that names them commits. A
+	// reading takes the same lock before it lists the tasks watching its
+	// meter, so it either sees this revision or this revision sees it.
+	ids := make([]uuid.UUID, 0, len(conditions))
 	for _, condition := range conditions {
-		meter, err := q.GetMeter(ctx, dbgen.GetMeterParams{
+		ids = append(ids, condition.MeterID)
+	}
+	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	for _, id := range slices.Compact(ids) {
+		meter, err := q.LockMeter(ctx, dbgen.LockMeterParams{
 			HouseholdID: householdID,
-			ID:          condition.MeterID,
+			ID:          id,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return badInput("meter not found")
@@ -244,7 +254,7 @@ func (s *Tasks) project(
 	rev dbgen.ScheduleRevision,
 	sched domain.Schedule,
 ) error {
-	hist, err := s.history(ctx, q, householdID, task.ID, sched)
+	hist, err := s.history(ctx, q, householdID, task.ID, rev, sched)
 	if err != nil {
 		return err
 	}
@@ -277,7 +287,6 @@ func (s *Tasks) project(
 		resolved, err := q.ResolvedDueInstants(ctx, dbgen.ResolvedDueInstantsParams{
 			HouseholdID:        householdID,
 			ScheduleRevisionID: rev.ID,
-			Since:              pgtype.Timestamptz{Time: now, Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("resolved due instants: %w", err)
@@ -355,9 +364,24 @@ func (s *Tasks) history(
 	ctx context.Context,
 	q *dbgen.Queries,
 	householdID, taskID uuid.UUID,
+	rev dbgen.ScheduleRevision,
 	sched domain.Schedule,
 ) (domain.History, error) {
 	var h domain.History
+
+	if sched.Kind == domain.KindOneTime {
+		// A one-time schedule is closed by its own revision's occurrence, not
+		// by the task's history. Rescheduling a task that was once completed
+		// or skipped to a new date must produce that date.
+		closed, err := q.RevisionHasClosedOccurrence(ctx, dbgen.RevisionHasClosedOccurrenceParams{
+			HouseholdID: householdID, ScheduleRevisionID: rev.ID,
+		})
+		if err != nil {
+			return h, fmt.Errorf("closed occurrence of revision: %w", err)
+		}
+		h.Completed = closed
+		return h, nil
+	}
 
 	last, err := q.LatestCompletion(ctx, dbgen.LatestCompletionParams{
 		HouseholdID: householdID, TaskID: taskID,
@@ -385,6 +409,7 @@ func (s *Tasks) history(
 	if len(sched.MeterConditions) == 0 {
 		return h, nil
 	}
+	h.EffectiveFrom = rev.CreatedAt.Time
 
 	ids := make([]uuid.UUID, 0, len(sched.MeterConditions))
 	base := make(map[uuid.UUID]float64, len(sched.MeterConditions))
@@ -398,11 +423,24 @@ func (s *Tasks) history(
 			continue
 		}
 		// The threshold is measured from where the meter stood at the previous
-		// service, so a completion resets the cycle. Asked of each meter in
-		// turn rather than taken from completions.meter_value: that column
-		// holds one number, and a task watching two meters would otherwise
-		// give both the same baseline, which fires one threshold immediately
-		// and the other never.
+		// service, so a completion resets the cycle. The reading entered with
+		// the completion is what the person saw at the service, but it is one
+		// number with no meter named. It is this meter's only when the task
+		// watched this meter alone at the time: a task since moved to another
+		// meter must not take the old meter's value as its baseline.
+		if last.MeterValue.Valid {
+			measured, err := q.CompletionMeasuredMeter(ctx, dbgen.CompletionMeasuredMeterParams{
+				HouseholdID: householdID, OccurrenceID: last.OccurrenceID, MeterID: id,
+			})
+			if err != nil {
+				return h, fmt.Errorf("meter of completion: %w", err)
+			}
+			if measured {
+				base[id] = NumericFloat(last.MeterValue)
+				continue
+			}
+		}
+		// Otherwise each meter is asked what it read at the time.
 		reading, err := q.MeterReadingAt(ctx, dbgen.MeterReadingAtParams{
 			HouseholdID: householdID,
 			MeterID:     id,
@@ -412,12 +450,6 @@ func (s *Tasks) history(
 		case err == nil:
 			base[id] = NumericFloat(reading.Value)
 		case errors.Is(err, pgx.ErrNoRows):
-			// Nothing recorded that far back. The reading entered with the
-			// completion is the only baseline there is, and it is only
-			// unambiguous when the schedule watches a single meter.
-			if len(sched.MeterConditions) == 1 && last.MeterValue.Valid {
-				base[id] = NumericFloat(last.MeterValue)
-			}
 		default:
 			return h, fmt.Errorf("meter reading at completion: %w", err)
 		}
@@ -432,6 +464,7 @@ func insertRevision(
 	q *dbgen.Queries,
 	householdID, taskID uuid.UUID,
 	in ScheduleInput,
+	now time.Time,
 ) (dbgen.ScheduleRevision, error) {
 	var localTime pgtype.Time
 	if !in.AllDay {
@@ -480,6 +513,7 @@ func insertRevision(
 		Shift:        dbgen.DayShift(shift),
 		SeasonStart:  seasonStart,
 		SeasonEnd:    seasonEnd,
+		CreatedAt:    pgtype.Timestamptz{Time: now, Valid: true},
 	})
 	if err != nil {
 		return dbgen.ScheduleRevision{}, fmt.Errorf("create schedule revision: %w", err)
@@ -605,7 +639,9 @@ func (s *Tasks) Delete(
 	return s.db.InHousehold(ctx, []string{householdID.String()}, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
-		task, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: householdID, ID: taskID})
+		// The task row before its occurrences, as every other writer of both
+		// takes them.
+		task, err := q.LockTask(ctx, dbgen.LockTaskParams{HouseholdID: householdID, ID: taskID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

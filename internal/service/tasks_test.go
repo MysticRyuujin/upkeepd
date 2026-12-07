@@ -944,3 +944,178 @@ func TestCompletingATaskWithAStoredTimePartRule(t *testing.T) {
 		t.Error("completion produced no next occurrence")
 	}
 }
+
+func TestRescheduleToOneTimeIgnoresEarlierHistory(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	oneTime := func(due string) ScheduleInput {
+		on, err := time.Parse(time.DateOnly, due)
+		if err != nil {
+			t.Fatalf("parse %q: %v", due, err)
+		}
+		return ScheduleInput{Kind: domain.KindOneTime, Timezone: "UTC", LocalTime: 9 * time.Hour, DueOn: on}
+	}
+
+	task, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household, Title: "Renew the permit", Schedule: oneTime("2026-09-10"),
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	open := f.unresolved(t, task.ID)
+	if len(open) != 1 {
+		t.Fatalf("want 1 occurrence, got %d", len(open))
+	}
+	if _, err := f.tasks.Skip(ctx, f.household, open[0].ID, ""); err != nil {
+		t.Fatalf("Skip: %v", err)
+	}
+	if left := f.unresolved(t, task.ID); len(left) != 0 {
+		t.Fatalf("a skipped one-time task kept %d occurrences", len(left))
+	}
+
+	for _, due := range []string{"2026-10-10", "2026-11-10"} {
+		if err := f.tasks.Reschedule(ctx, f.household, task.ID, oneTime(due)); err != nil {
+			t.Fatalf("Reschedule to %s: %v", due, err)
+		}
+		open = f.unresolved(t, task.ID)
+		if len(open) != 1 {
+			t.Fatalf("rescheduled to %s: want 1 occurrence, got %d", due, len(open))
+		}
+		if got := open[0].DueAt.Time.UTC().Format(time.DateOnly); got != due {
+			t.Errorf("due %s, want %s", got, due)
+		}
+		if _, err := f.tasks.Complete(ctx, CompleteInput{
+			HouseholdID: f.household, OccurrenceID: open[0].ID, Source: dbgen.CompletionSourceWeb,
+		}); err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if left := f.unresolved(t, task.ID); len(left) != 0 {
+			t.Fatalf("a completed one-time task kept %d occurrences", len(left))
+		}
+	}
+}
+
+func TestCompletingAShiftedOccurrenceDoesNotBringItBack(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	task, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household,
+		Title:       "Weekend prep",
+		Schedule: ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "UTC", LocalTime: 9 * time.Hour,
+			RRule: "FREQ=WEEKLY;BYDAY=SA", Shift: domain.ShiftPrevBusiness,
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	open := f.unresolved(t, task.ID)
+	first := open[len(open)-1]
+	friday := time.Date(2026, time.September, 4, 9, 0, 0, 0, time.UTC)
+	if !first.DueAt.Time.Equal(friday) {
+		t.Fatalf("first occurrence due %s, want Saturday moved back to %s", first.DueAt.Time, friday)
+	}
+
+	// Done an hour after it was due, with the Saturday it stands for still
+	// ahead.
+	f.clock.Set(friday.Add(time.Hour))
+	res, err := f.tasks.Complete(ctx, CompleteInput{
+		HouseholdID: f.household, OccurrenceID: first.ID, Source: dbgen.CompletionSourceWeb,
+	})
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if want := friday.AddDate(0, 0, 7); res.NextDue == nil || !res.NextDue.Equal(want) {
+		t.Errorf("next due = %v, want the following week, %s", res.NextDue, want)
+	}
+	seen := map[int64]bool{}
+	for _, o := range f.unresolved(t, task.ID) {
+		if !o.DueAt.Time.After(f.clock.Now()) {
+			t.Errorf("a live occurrence is due %s, at or before the completion", o.DueAt.Time)
+		}
+		if seen[o.DueAt.Time.Unix()] {
+			t.Errorf("two live occurrences are due %s", o.DueAt.Time)
+		}
+		seen[o.DueAt.Time.Unix()] = true
+	}
+}
+
+// A snoozed row carries snoozed_until, and the table allows that only in the
+// snoozed state. Every path that retires occurrences in bulk must clear it.
+func TestSnoozedOccurrenceDoesNotBlockRescheduleArchiveOrDelete(t *testing.T) {
+	weekly := func(day string) ScheduleInput {
+		return ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "UTC", LocalTime: 9 * time.Hour,
+			RRule: "FREQ=WEEKLY;BYDAY=" + day,
+		}
+	}
+	snoozedTask := func(t *testing.T, f *fixture) (dbgen.Task, uuid.UUID) {
+		t.Helper()
+		ctx := context.Background()
+		task, err := f.tasks.Create(ctx, NewTaskInput{
+			HouseholdID: f.household, Title: "Vacuum", Schedule: weekly("MO"),
+		})
+		if err != nil {
+			t.Fatalf("Create: %v", err)
+		}
+		open := f.unresolved(t, task.ID)
+		if _, err := f.tasks.Snooze(ctx, f.household, open[0].ID, f.clock.Now().Add(48*time.Hour)); err != nil {
+			t.Fatalf("Snooze: %v", err)
+		}
+		return task, open[0].ID
+	}
+	stateOf := func(t *testing.T, f *fixture, taskID, occurrenceID uuid.UUID) dbgen.TaskOccurrence {
+		t.Helper()
+		for _, o := range f.occurrences(t, taskID) {
+			if o.ID == occurrenceID {
+				return o
+			}
+		}
+		t.Fatalf("occurrence %s not found", occurrenceID)
+		return dbgen.TaskOccurrence{}
+	}
+
+	t.Run("reschedule", func(t *testing.T) {
+		f := newFixture(t)
+		task, snoozed := snoozedTask(t, f)
+		if err := f.tasks.Reschedule(context.Background(), f.household, task.ID, weekly("TU")); err != nil {
+			t.Fatalf("Reschedule: %v", err)
+		}
+		got := stateOf(t, f, task.ID, snoozed)
+		if got.State != dbgen.OccurrenceStateSuperseded || got.SnoozedUntil.Valid {
+			t.Errorf("state = %s, snoozed_until set = %v; want superseded and cleared", got.State, got.SnoozedUntil.Valid)
+		}
+	})
+
+	t.Run("archive", func(t *testing.T) {
+		f := newFixture(t)
+		ctx := context.Background()
+		task, snoozed := snoozedTask(t, f)
+		err := f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			archived, err := q.UpdateTask(ctx, dbgen.UpdateTaskParams{
+				HouseholdID: f.household, ID: task.ID, Title: task.Title,
+				ArchivedAt: pgtype.Timestamptz{Time: f.clock.Now(), Valid: true},
+			})
+			if err != nil {
+				return err
+			}
+			return f.tasks.ApplyArchive(ctx, q, f.household, archived, false)
+		})
+		if err != nil {
+			t.Fatalf("archive: %v", err)
+		}
+		if got := stateOf(t, f, task.ID, snoozed); got.State != dbgen.OccurrenceStateSuperseded {
+			t.Errorf("state = %s, want superseded", got.State)
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		f := newFixture(t)
+		task, _ := snoozedTask(t, f)
+		if err := f.tasks.Delete(context.Background(), f.household, task.ID, nil); err != nil {
+			t.Fatalf("Delete: %v", err)
+		}
+	})
+}

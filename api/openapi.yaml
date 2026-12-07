@@ -1588,6 +1588,15 @@ paths:
         `confirm_reset` is set. A mistyped odometer is far more likely than a
         replaced one, and recording the drop silently rewrites the baseline
         every meter-driven forecast is built on.
+
+        Each task with a threshold on this meter is forecast again in the same
+        request. A reading that crosses a threshold makes the task due now. A
+        season moves that date to the season's opening, and a day shift moves
+        it off a weekend in the direction the schedule gives. When the
+        forecast date moves, the occurrence at the old date is retired, with
+        its completion link and calendar entry, and one is created at the new
+        date. When the date does not move, the occurrence is kept as it is,
+        with any snooze on it.
       requestBody:
         required: true
         content:
@@ -1824,7 +1833,11 @@ paths:
                 note: { type: string }
                 meter_value:
                   type: number
-                  description: The reading at completion, which resets the threshold cycle.
+                  description: >
+                    The reading at completion, which resets the threshold cycle.
+                    A schedule with one threshold measures the next cycle from
+                    this value. A schedule with several measures each meter
+                    from its own reading at the time of completion.
       responses:
         "200":
           description: Completed
@@ -2576,6 +2589,10 @@ paths:
         on import. Calendar credentials and feed tokens are excluded because
         they are tied to this instance. Attachment bytes are excluded; their
         metadata travels, and the files are covered by the backup script.
+
+        Each meter reading has a `ref`. A correction names the reading it
+        replaces in `supersedes_ref`, and a replaced or rolled-over counter
+        carries `reset_from`. An import accepts a file without these fields.
       responses:
         "200":
           description: The export document
@@ -4280,6 +4297,10 @@ components:
         shift:
           type: string
           enum: [none, next_business_day, previous_business_day]
+          description: >
+            Moves a due date that lands on a Saturday or Sunday to the next or
+            the previous weekday. The season is tested on the date before the
+            move. Dates that move onto the same weekday become one occurrence.
         season_start:
           type: string
           pattern: "^[0-1][0-9]-[0-3][0-9]$"

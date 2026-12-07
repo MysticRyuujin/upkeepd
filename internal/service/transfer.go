@@ -97,10 +97,16 @@ type ExportMeter struct {
 }
 
 type ExportMeterReading struct {
-	Value      float64   `json:"value"`
-	ObservedAt time.Time `json:"observed_at"`
-	Source     string    `json:"source,omitempty"`
-	Note       *string   `json:"note,omitempty"`
+	// Ref and SupersedesRef carry corrections: a reading that names another
+	// replaces it. ResetFrom marks a replaced or rolled-over counter. All
+	// three are absent from files written before they existed.
+	Ref           string    `json:"ref,omitempty"`
+	Value         float64   `json:"value"`
+	ObservedAt    time.Time `json:"observed_at"`
+	Source        string    `json:"source,omitempty"`
+	Note          *string   `json:"note,omitempty"`
+	SupersedesRef *string   `json:"supersedes_ref,omitempty"`
+	ResetFrom     *float64  `json:"reset_from,omitempty"`
 }
 
 type ExportTask struct {
@@ -275,10 +281,15 @@ func (t *Transfer) Export(ctx context.Context, householdID uuid.UUID) (Export, e
 				Readings: []ExportMeterReading{},
 			}
 			for _, r := range readings {
-				exported.Readings = append(exported.Readings, ExportMeterReading{
-					Value: NumericFloat(r.Value), ObservedAt: r.ObservedAt.Time,
-					Source: string(r.Source), Note: r.Note,
-				})
+				reading := ExportMeterReading{
+					Ref: r.ID.String(), Value: NumericFloat(r.Value), ObservedAt: r.ObservedAt.Time,
+					Source: string(r.Source), Note: r.Note, SupersedesRef: refOf(r.SupersedesID),
+				}
+				if r.ResetFrom.Valid {
+					from := NumericFloat(r.ResetFrom)
+					reading.ResetFrom = &from
+				}
+				exported.Readings = append(exported.Readings, reading)
 			}
 			out.Meters = append(out.Meters, exported)
 		}

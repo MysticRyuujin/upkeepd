@@ -312,7 +312,9 @@ func serve() error {
 	syncJobs.Register(worker)
 	attachmentJobs.Register(worker)
 
+	workerDone := make(chan struct{})
 	go func() {
+		defer close(workerDone)
 		if err := worker.Run(ctx); err != nil {
 			log.Error("job worker stopped", "error", err)
 		}
@@ -360,9 +362,12 @@ func serve() error {
 		}
 	}()
 
+	var listenErr error
 	select {
-	case err := <-errc:
-		return err
+	case listenErr = <-errc:
+		// Nothing else cancels the context on this path, and the worker and
+		// schedulers run until it is cancelled.
+		stop()
 	case <-ctx.Done():
 		log.Info("shutting down")
 	}
@@ -370,9 +375,19 @@ func serve() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	err = httpSrv.Shutdown(shutdownCtx)
+	if listenErr != nil {
+		err = listenErr
+	}
 	// After the listener, so no request can start a reset behind this, and
 	// before the pool closes under one.
 	enrollment.Close()
+	// A job still running writes its outcome through the pool, which the
+	// deferred Close takes away. Wait for the worker, within the same budget.
+	select {
+	case <-workerDone:
+	case <-shutdownCtx.Done():
+		log.Warn("job worker did not stop before the shutdown timeout")
+	}
 	return err
 }
 

@@ -320,7 +320,10 @@ func (q *Queries) ListHouseholdsForMaintenance(ctx context.Context) ([]ListHouse
 
 const reapExpiredLeases = `-- name: ReapExpiredLeases :execrows
 UPDATE jobs SET
-    state = 'pending',
+    state = CASE
+        WHEN attempts >= max_attempts THEN 'dead'::job_state
+        ELSE 'pending'::job_state
+    END,
     run_at = now(),
     lease_expires_at = NULL,
     last_error = 'worker lease expired',
@@ -330,6 +333,10 @@ WHERE state = 'running' AND lease_expires_at < now()
 
 // Recovers jobs whose worker died. The lease expiring is the only evidence
 // available: a crashed process cannot tell anyone it has gone.
+//
+// A job that has spent its attempts is buried, as FailJob would. A job that
+// kills its worker every time never reaches FailJob, so without this it is
+// claimed again for ever.
 func (q *Queries) ReapExpiredLeases(ctx context.Context) (int64, error) {
 	result, err := q.db.Exec(ctx, reapExpiredLeases)
 	if err != nil {

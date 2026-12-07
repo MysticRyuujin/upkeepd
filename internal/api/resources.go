@@ -356,75 +356,29 @@ func (s *Server) handleAddReading(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Value      float64    `json:"value"`
-		ObservedAt *time.Time `json:"observed_at"`
-		Note       *string    `json:"note"`
-		// ConfirmReset accepts a cumulative reading lower than the last one.
-		// Without it that is refused: a mistyped odometer is far more likely
-		// than a replaced one, and recording the drop silently rewrites the
-		// baseline every meter-driven forecast depends on.
-		ConfirmReset bool `json:"confirm_reset"`
+		Value        float64    `json:"value"`
+		ObservedAt   *time.Time `json:"observed_at"`
+		Note         *string    `json:"note"`
+		ConfirmReset bool       `json:"confirm_reset"`
 	}
 	if err := decodeJSON(w, r, &body); err != nil {
 		writeError(w, r, s.log, err)
 		return
 	}
 
-	// A reading written down last week and typed in today is still last
-	// week's reading, so the observation time is what the engine uses.
-	observed := s.clock.Now()
+	in := service.ReadingInput{
+		MeterID:      meterID,
+		Value:        body.Value,
+		Source:       dbgen.CompletionSourceWeb,
+		Note:         body.Note,
+		ConfirmReset: body.ConfirmReset,
+	}
 	if body.ObservedAt != nil {
-		observed = *body.ObservedAt
+		in.ObservedAt = *body.ObservedAt
 	}
 
 	s.scoped(w, r, dbgen.MemberRoleMember, func(q *dbgen.Queries, id uuid.UUID, _ service.Session) (any, int, error) {
-		meter, err := q.GetMeter(r.Context(), dbgen.GetMeterParams{HouseholdID: id, ID: meterID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, 0, service.ErrNotFound
-		}
-		if err != nil {
-			return nil, 0, err
-		}
-
-		var resetFrom pgtype.Numeric
-		if previous, err := q.LatestMeterReading(r.Context(), dbgen.LatestMeterReadingParams{
-			HouseholdID: id, MeterID: meterID,
-		}); err == nil {
-			span := service.ReadingSpan{
-				Previous:   service.NumericFloat(previous.Value),
-				Next:       body.Value,
-				Cumulative: meter.Cumulative,
-			}
-			// A cumulative counter that went backwards was replaced or rolled
-			// over. Recording that stops the drop being read as negative usage
-			// and skewing every forecast, but it is rare enough that it has to
-			// be meant rather than assumed.
-			if span.IsReset() {
-				if !body.ConfirmReset {
-					return nil, 0, fmt.Errorf("%w: the last %s reading was %s. Confirm to record this as a replaced or rolled-over meter.",
-						service.ErrMeterWentBackwards, meter.Unit,
-						strconv.FormatFloat(span.Previous, 'f', -1, 64))
-				}
-				resetFrom = previous.Value
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, 0, err
-		}
-
-		var value pgtype.Numeric
-		if err := value.Scan(strconv.FormatFloat(body.Value, 'f', -1, 64)); err != nil {
-			return nil, 0, badRequest("value is not a number")
-		}
-
-		row, err := q.AddMeterReading(r.Context(), dbgen.AddMeterReadingParams{
-			HouseholdID: id,
-			MeterID:     meterID,
-			Value:       value,
-			ObservedAt:  pgtype.Timestamptz{Time: observed, Valid: true},
-			Source:      dbgen.CompletionSourceWeb,
-			Note:        body.Note,
-			ResetFrom:   resetFrom,
-		})
+		row, err := s.tasks.AddReading(r.Context(), q, id, in)
 		return row, http.StatusCreated, err
 	})
 }

@@ -2068,6 +2068,34 @@ func (q *Queries) LockMembership(ctx context.Context, arg LockMembershipParams) 
 	return role, err
 }
 
+const lockMeter = `-- name: LockMeter :one
+SELECT id, household_id, asset_id, name, unit, cumulative, created_at, updated_at FROM meters WHERE household_id = $1 AND id = $2 FOR NO KEY UPDATE
+`
+
+type LockMeterParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// The meter, locked until the transaction ends. A reading is checked against
+// the one before it and then written, and the tasks watching the meter are
+// reprojected from it, so two readings for one meter must not interleave.
+func (q *Queries) LockMeter(ctx context.Context, arg LockMeterParams) (Meter, error) {
+	row := q.db.QueryRow(ctx, lockMeter, arg.HouseholdID, arg.ID)
+	var i Meter
+	err := row.Scan(
+		&i.ID,
+		&i.HouseholdID,
+		&i.AssetID,
+		&i.Name,
+		&i.Unit,
+		&i.Cumulative,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const meterReadingAt = `-- name: MeterReadingAt :one
 SELECT r.id, r.household_id, r.meter_id, r.value, r.observed_at, r.recorded_at, r.source, r.note, r.supersedes_id, r.reset_from FROM meter_readings r
 WHERE r.household_id = $1 AND r.meter_id = $2
@@ -2197,6 +2225,22 @@ func (q *Queries) SetMemberRole(ctx context.Context, arg SetMemberRoleParams) (H
 		&i.JoinedAt,
 	)
 	return i, err
+}
+
+const setReadingSupersedes = `-- name: SetReadingSupersedes :exec
+UPDATE meter_readings SET supersedes_id = $3
+WHERE household_id = $1 AND id = $2
+`
+
+type SetReadingSupersedesParams struct {
+	HouseholdID  uuid.UUID  `json:"household_id"`
+	ID           uuid.UUID  `json:"id"`
+	SupersedesID *uuid.UUID `json:"supersedes_id"`
+}
+
+func (q *Queries) SetReadingSupersedes(ctx context.Context, arg SetReadingSupersedesParams) error {
+	_, err := q.db.Exec(ctx, setReadingSupersedes, arg.HouseholdID, arg.ID, arg.SupersedesID)
+	return err
 }
 
 const sumAttachmentBytes = `-- name: SumAttachmentBytes :one

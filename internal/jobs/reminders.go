@@ -459,7 +459,7 @@ func (e *expiringPush) Send(ctx context.Context, msg notify.Message) error {
 
 // handlePrune clears out what has aged past usefulness.
 func (r *Reminders) handlePrune(ctx context.Context, _ Job) error {
-	return r.db.Unscoped(ctx, func(tx pgx.Tx) error {
+	if err := r.db.Unscoped(ctx, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 
 		// A slice, not a map: a failure part-way through would otherwise leave a
@@ -470,8 +470,9 @@ func (r *Reminders) handlePrune(ctx context.Context, _ Job) error {
 		}{
 			{"sessions", func() (int64, error) { return q.DeleteExpiredSessions(ctx) }},
 			{"login attempts", func() (int64, error) { return q.DeleteOldLoginAttempts(ctx) }},
+			{"auth tokens", func() (int64, error) { return q.DeleteExpiredAuthTokens(ctx) }},
+			{"auth challenges", func() (int64, error) { return q.DeleteExpiredAuthChallenges(ctx) }},
 			{"reminder log", func() (int64, error) { return q.DeleteOldReminderLog(ctx) }},
-			{"tombstones", func() (int64, error) { return q.DeleteExpiredTombstones(ctx) }},
 			{"admin household grants", func() (int64, error) {
 				return q.DeleteExpiredAdminGrants(ctx, pgtype.Timestamptz{Time: r.clock.Now(), Valid: true})
 			}},
@@ -491,14 +492,58 @@ func (r *Reminders) handlePrune(ctx context.Context, _ Job) error {
 				r.log.Debug("pruned", "what", name, "rows", n)
 			}
 		}
-
-		// Completion tokens are pruned outside the loop: they are a
-		// capability, so their expiry is deliberate rather than housekeeping.
-		if _, err := q.DeleteExpiredTokens(ctx); err != nil {
-			return fmt.Errorf("prune completion tokens: %w", err)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := r.pruneHouseholds(ctx); err != nil {
+		return err
+	}
+	// OAuth states are under row-level security. With no household scope, the
+	// only mode whose policies admit deleting one is the lookup mode the
+	// callback consumes them in.
+	return r.db.ByToken(ctx, func(tx pgx.Tx) error {
+		n, err := dbgen.New(tx).DeleteExpiredOAuthStates(ctx)
+		if err != nil {
+			return fmt.Errorf("prune oauth states: %w", err)
+		}
+		if n > 0 {
+			r.log.Debug("pruned", "what", "oauth states", "rows", n)
 		}
 		return nil
 	})
+}
+
+// pruneHouseholds sweeps the tables whose policies admit a delete only inside
+// a household scope. With no scope the same statements match no row and
+// report success.
+func (r *Reminders) pruneHouseholds(ctx context.Context) error {
+	var households []dbgen.ListHouseholdsForMaintenanceRow
+	if err := r.db.Maintenance(ctx, func(tx pgx.Tx) error {
+		var err error
+		households, err = dbgen.New(tx).ListHouseholdsForMaintenance(ctx)
+		return err
+	}); err != nil {
+		return fmt.Errorf("list households: %w", err)
+	}
+
+	var failures []error
+	for _, hh := range households {
+		err := r.db.InHousehold(ctx, []string{hh.ID.String()}, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			if _, err := q.DeleteExpiredTombstones(ctx); err != nil {
+				return fmt.Errorf("prune tombstones: %w", err)
+			}
+			if _, err := q.DeleteExpiredTokens(ctx); err != nil {
+				return fmt.Errorf("prune completion tokens: %w", err)
+			}
+			return nil
+		})
+		if err != nil {
+			failures = append(failures, fmt.Errorf("household %s: %w", hh.ID, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // Scheduler enqueues the recurring maintenance work.

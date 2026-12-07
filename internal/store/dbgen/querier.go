@@ -41,6 +41,10 @@ type Querier interface {
 	ClearAvatar(ctx context.Context, id uuid.UUID) (int64, error)
 	ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignmentsParams) error
 	CompleteJob(ctx context.Context, arg CompleteJobParams) (int64, error)
+	// Whether a completion was recorded while its task watched this meter and no
+	// other. Only then is the completion's single meter_value a reading of this
+	// meter.
+	CompletionMeasuredMeter(ctx context.Context, arg CompletionMeasuredMeterParams) (bool, error)
 	ConfirmPendingEmail(ctx context.Context, id uuid.UUID) error
 	ConfirmReminder(ctx context.Context, arg ConfirmReminderParams) error
 	ConfirmTOTP(ctx context.Context, arg ConfirmTOTPParams) error
@@ -400,6 +404,9 @@ type Querier interface {
 	ListTaskCategories(ctx context.Context, householdID uuid.UUID) ([]TaskCategory, error)
 	ListTaskCategoriesAcross(ctx context.Context, householdIds []uuid.UUID) ([]TaskCategory, error)
 	ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, error)
+	// Tasks whose current schedule has a threshold on this meter. In id order, so
+	// two readings that reach the same tasks lock them in the same order.
+	ListTasksWatchingMeter(ctx context.Context, arg ListTasksWatchingMeterParams) ([]uuid.UUID, error)
 	ListTombstonedEvents(ctx context.Context, arg ListTombstonedEventsParams) ([]ExternalEvent, error)
 	ListUnscheduledTasksAcross(ctx context.Context, householdIds []uuid.UUID) ([]Task, error)
 	ListUserSessions(ctx context.Context, arg ListUserSessionsParams) ([]Session, error)
@@ -434,6 +441,10 @@ type Querier interface {
 	// revoke that also raises the link epoch, and then issue links at the new
 	// epoch for a feed that no longer exists.
 	LockLiveFeed(ctx context.Context, arg LockLiveFeedParams) (uuid.UUID, error)
+	// Waits for any change in flight on a task's live occurrences. A completion
+	// holds its occurrence until it commits, and what follows must read the
+	// history that completion wrote.
+	LockLiveOccurrences(ctx context.Context, arg LockLiveOccurrencesParams) error
 	// Locked, so a write that names a member and that member's removal run one
 	// after the other: the removal either sees the write or the write sees the
 	// member gone.
@@ -442,9 +453,17 @@ type Querier interface {
 	// needed the user row for a foreign key would deadlock with it.
 	LockMemberUser(ctx context.Context, id uuid.UUID) error
 	LockMembership(ctx context.Context, arg LockMembershipParams) (MemberRole, error)
+	// The meter, locked until the transaction ends. A reading is checked against
+	// the one before it and then written, and the tasks watching the meter are
+	// reprojected from it, so two readings for one meter must not interleave.
+	LockMeter(ctx context.Context, arg LockMeterParams) (Meter, error)
 	// Locked, so a reconnect waits for the cleanup step that holds it, and the
 	// step sees a reconnect that came first as no row.
 	LockRevokedCalendarAccount(ctx context.Context, arg LockRevokedCalendarAccountParams) (uuid.UUID, error)
+	// A task's writers take this row first and its occurrences second. Not FOR
+	// UPDATE: every occurrence insert holds a key-share lock on the task, and a
+	// completion makes one while it holds an occurrence this caller waits for.
+	LockTask(ctx context.Context, arg LockTaskParams) (Task, error)
 	LockUser(ctx context.Context, id uuid.UUID) error
 	MarkCompletionPushed(ctx context.Context, arg MarkCompletionPushedParams) error
 	MarkEmailVerified(ctx context.Context, id uuid.UUID) error
@@ -472,6 +491,10 @@ type Querier interface {
 	PromoteDueOccurrences(ctx context.Context) (int64, error)
 	// Recovers jobs whose worker died. The lease expiring is the only evidence
 	// available: a crashed process cannot tell anyone it has gone.
+	//
+	// A job that has spent its attempts is buried, as FailJob would. A job that
+	// kills its worker every time never reaches FailJob, so without this it is
+	// claimed again for ever.
 	ReapExpiredLeases(ctx context.Context) (int64, error)
 	RecordCompletion(ctx context.Context, arg RecordCompletionParams) (Completion, error)
 	RecordLoginAttempt(ctx context.Context, arg RecordLoginAttemptParams) error
@@ -508,8 +531,8 @@ type Querier interface {
 	// task be completed early; without this the next projection would insert a
 	// second row beside the completed one.
 	//
-	// Bounded below because the projector only ever proposes dates after `since`,
-	// so a long-lived revision's older history is not worth carrying back.
+	// Bounded by the revision and by nothing else. A lower bound at the moment of
+	// projection leaves out an instant closed earlier the same day.
 	ResolvedDueInstants(ctx context.Context, arg ResolvedDueInstantsParams) ([]pgtype.Timestamptz, error)
 	// Completion keeps the entry instead of removing it: Google Tasks has a real
 	// completed state, and an event is the record of when the work happened. The
@@ -517,6 +540,10 @@ type Querier interface {
 	// completion belongs to when the older ones are swept.
 	RetainCompletedExternalEvent(ctx context.Context, arg RetainCompletedExternalEventParams) (int64, error)
 	RetryDeadJob(ctx context.Context, id int64) (int64, error)
+	// Whether this revision has an occurrence the user closed. A one-time
+	// schedule asks this of its own revision, not of the task: a task rescheduled
+	// to a new date has history, and that history must not close the new date.
+	RevisionHasClosedOccurrence(ctx context.Context, arg RevisionHasClosedOccurrenceParams) (bool, error)
 	RevokeAPIToken(ctx context.Context, arg RevokeAPITokenParams) (int64, error)
 	// Marks the accounts a departing member connected. A revoked account is
 	// written to by nothing but its cleanup job.
@@ -550,6 +577,7 @@ type Querier interface {
 	SetOccurrenceState(ctx context.Context, arg SetOccurrenceStateParams) (TaskOccurrence, error)
 	SetPassword(ctx context.Context, arg SetPasswordParams) error
 	SetPendingEmail(ctx context.Context, arg SetPendingEmailParams) (User, error)
+	SetReadingSupersedes(ctx context.Context, arg SetReadingSupersedesParams) error
 	SetUserAdmin(ctx context.Context, arg SetUserAdminParams) (User, error)
 	SetUserDisabled(ctx context.Context, arg SetUserDisabledParams) (User, error)
 	SumAttachmentBytes(ctx context.Context, householdID uuid.UUID) (int64, error)
@@ -557,6 +585,11 @@ type Querier interface {
 	// revision. Run after a schedule edit so stale projections, and the calendar
 	// events and completion tokens that point at them, are retired together.
 	SupersedeFutureOccurrences(ctx context.Context, arg SupersedeFutureOccurrencesParams) ([]TaskOccurrence, error)
+	// Supersedes the live occurrences of a task that a new forecast has left
+	// behind. An occurrence at the forecast instant stays, and so does one already
+	// due when the forecast is also "due now": that forecast is the moment of
+	// asking, so it never equals the instant stored the last time.
+	SupersedeMovedOccurrences(ctx context.Context, arg SupersedeMovedOccurrencesParams) ([]TaskOccurrence, error)
 	// Only the most recent completion per task survives. The rest are tombstoned
 	// like any other removal, so the existing deletion push takes them out of the
 	// provider rather than a second path having to.

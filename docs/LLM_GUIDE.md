@@ -175,6 +175,7 @@ Use `/snooze` with `days` or `until` to delay reminders.
 Snooze does not change the recurrence rule.
 
 Read meters and recent readings before adding a value.
+A reading forecasts each task on that meter again. Read the agenda afterward: an occurrence can have a new ID and date.
 A lower cumulative reading can require `confirm_reset`. Confirm a reset only when the user reports one.
 
 ## Results, retries, and limits

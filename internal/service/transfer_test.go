@@ -1,0 +1,173 @@
+package service
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/MysticRyuujin/upkeepd/internal/domain"
+	"github.com/MysticRyuujin/upkeepd/internal/store/dbgen"
+)
+
+func numeric(t *testing.T, v float64) pgtype.Numeric {
+	t.Helper()
+	var n pgtype.Numeric
+	if err := n.Scan(formatNumeric(v)); err != nil {
+		t.Fatalf("numeric %v: %v", v, err)
+	}
+	return n
+}
+
+func TestExportRoundTripKeepsCorrectionsResetsAndArchive(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	assetID, meterID := f.seedMeter(t)
+	now := f.clock.Now()
+	day := 24 * time.Hour
+
+	task, err := f.tasks.Create(ctx, NewTaskInput{
+		HouseholdID: f.household,
+		AssetID:     &assetID,
+		Title:       "Wash the truck",
+		Schedule: ScheduleInput{
+			Kind: domain.KindFixed, Timezone: "UTC", LocalTime: 9 * time.Hour,
+			RRule: "FREQ=WEEKLY;BYDAY=SA",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	err = f.db.InHousehold(ctx, []string{f.household.String()}, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		add := func(value float64, observed time.Time, supersedes *uuid.UUID, resetFrom pgtype.Numeric) (uuid.UUID, error) {
+			row, err := q.AddMeterReading(ctx, dbgen.AddMeterReadingParams{
+				HouseholdID: f.household, MeterID: meterID, Value: numeric(t, value),
+				ObservedAt: pgtype.Timestamptz{Time: observed, Valid: true},
+				Source:     dbgen.CompletionSourceWeb, SupersedesID: supersedes, ResetFrom: resetFrom,
+			})
+			return row.ID, err
+		}
+		if _, err := add(1000, now.Add(-10*day), nil, pgtype.Numeric{}); err != nil {
+			return err
+		}
+		typo, err := add(9000, now.Add(-5*day), nil, pgtype.Numeric{})
+		if err != nil {
+			return err
+		}
+		// Observed before the reading it replaces, so the export lists the
+		// correction first.
+		if _, err := add(1500, now.Add(-6*day), &typo, pgtype.Numeric{}); err != nil {
+			return err
+		}
+		if _, err := add(50, now.Add(-day), nil, numeric(t, 1500)); err != nil {
+			return err
+		}
+
+		current, err := q.GetTask(ctx, dbgen.GetTaskParams{HouseholdID: f.household, ID: task.ID})
+		if err != nil {
+			return err
+		}
+		archived, err := q.UpdateTask(ctx, dbgen.UpdateTaskParams{
+			HouseholdID: f.household, ID: task.ID, AssetID: current.AssetID, Title: current.Title,
+			ArchivedAt: pgtype.Timestamptz{Time: now, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+		return f.tasks.ApplyArchive(ctx, q, f.household, archived, false)
+	})
+	if err != nil {
+		t.Fatalf("seed readings and archive: %v", err)
+	}
+
+	transfer := NewTransfer(f.db, f.tasks, nil, f.clock, "")
+	doc, err := transfer.Export(ctx, f.household)
+	if err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+
+	check := func(t *testing.T, doc Export, wantLinks bool) {
+		t.Helper()
+		result, err := transfer.Import(ctx, f.user, doc)
+		if err != nil {
+			t.Fatalf("Import: %v", err)
+		}
+		if len(result.Warnings) > 0 {
+			t.Errorf("import warnings: %v", result.Warnings)
+		}
+		if result.Readings != 4 {
+			t.Errorf("imported %d readings, want 4", result.Readings)
+		}
+
+		err = f.db.InHousehold(ctx, []string{result.HouseholdID.String()}, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			meters, err := q.ListMeters(ctx, result.HouseholdID)
+			if err != nil {
+				return err
+			}
+			if len(meters) != 1 {
+				t.Fatalf("imported %d meters, want 1", len(meters))
+			}
+			readings, err := q.ListAllMeterReadings(ctx, dbgen.ListAllMeterReadingsParams{
+				HouseholdID: result.HouseholdID, MeterID: meters[0].ID,
+			})
+			if err != nil {
+				return err
+			}
+			byValue := map[float64]dbgen.MeterReading{}
+			for _, r := range readings {
+				byValue[NumericFloat(r.Value)] = r
+			}
+			if wantLinks {
+				correction, typo := byValue[1500], byValue[9000]
+				if correction.SupersedesID == nil || *correction.SupersedesID != typo.ID {
+					t.Errorf("the correction supersedes %v, want the reading it replaced, %s",
+						correction.SupersedesID, typo.ID)
+				}
+				if reset := byValue[50]; !reset.ResetFrom.Valid || NumericFloat(reset.ResetFrom) != 1500 {
+					t.Errorf("reset_from = %v, want 1500", reset.ResetFrom)
+				}
+			}
+
+			tasks, err := q.ListTasks(ctx, dbgen.ListTasksParams{
+				HouseholdID: result.HouseholdID, IncludeArchived: true,
+			})
+			if err != nil {
+				return err
+			}
+			if len(tasks) != 1 || !tasks[0].ArchivedAt.Valid {
+				t.Fatalf("want 1 archived task, got %+v", tasks)
+			}
+			live, err := q.CountOpenOccurrences(ctx, dbgen.CountOpenOccurrencesParams{
+				HouseholdID: result.HouseholdID, TaskID: tasks[0].ID,
+			})
+			if err != nil {
+				return err
+			}
+			if live != 0 {
+				t.Errorf("the archived task came back with %d live occurrences", live)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("read the imported household: %v", err)
+		}
+	}
+
+	t.Run("current file", func(t *testing.T) { check(t, doc, true) })
+
+	t.Run("file from before the reading references", func(t *testing.T) {
+		for i := range doc.Meters {
+			for j := range doc.Meters[i].Readings {
+				r := &doc.Meters[i].Readings[j]
+				r.Ref, r.SupersedesRef, r.ResetFrom = "", nil, nil
+			}
+		}
+		check(t, doc, false)
+	})
+}

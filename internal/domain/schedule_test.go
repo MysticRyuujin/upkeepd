@@ -36,8 +36,8 @@ func TestFixedWeeklyKeepsWallClockAcrossDST(t *testing.T) {
 		RRule:     "FREQ=WEEKLY;BYDAY=TU",
 	}
 
-	// US DST began 2026-03-08. A rule expanded in UTC would drift an hour
-	// across that boundary; expanded in the zone it stays at 09:00 local.
+	// US DST began 2026-03-08. The due time must stay at 09:00 local across
+	// that boundary, which moves its UTC instant by an hour.
 	before := mustTime(t, "2006-01-02 15:04", "2026-03-03 09:00", chicago)
 	next, err := NextDue(s, History{}, before)
 	if err != nil {
@@ -839,5 +839,223 @@ func TestFixedRuleExpansionIsBounded(t *testing.T) {
 				t.Errorf("NextDue took %s", took)
 			}
 		})
+	}
+}
+
+func TestPreviousBusinessDayShiftAdvancesPastTheShiftedDate(t *testing.T) {
+	newYork := mustLoad(t, "America/New_York")
+	s := Schedule{
+		Kind: KindFixed, Location: newYork, LocalTime: nineAM,
+		RRule: "FREQ=WEEKLY;BYDAY=SA", Shift: ShiftPrevBusiness,
+	}
+
+	// Wednesday. The Saturday instance moves back to Friday the 11th.
+	cursor := mustTime(t, "2006-01-02 15:04", "2026-12-09 12:00", newYork)
+	want := mustTime(t, "2006-01-02 15:04", "2026-12-11 09:00", newYork)
+	for range 4 {
+		next, err := NextDue(s, History{}, cursor)
+		if err != nil {
+			t.Fatalf("NextDue(%s): %v", cursor, err)
+		}
+		if !next.Equal(want) {
+			t.Fatalf("NextDue(%s) = %s, want %s", cursor, next, want)
+		}
+		cursor = next
+		want = want.AddDate(0, 0, 7)
+	}
+
+	// An hour after the shifted Friday, with Saturday still ahead: the
+	// instance that Friday stood for is past and must not come back.
+	after := mustTime(t, "2006-01-02 15:04", "2026-12-11 10:00", newYork)
+	next, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if want := mustTime(t, "2006-01-02 15:04", "2026-12-18 09:00", newYork); !next.Equal(want) {
+		t.Errorf("NextDue(%s) = %s, want %s", after, next, want)
+	}
+}
+
+func TestPreviousBusinessDayShiftCollapsesAWeekendOnce(t *testing.T) {
+	newYork := mustLoad(t, "America/New_York")
+	s := Schedule{
+		Kind: KindFixed, Location: newYork, LocalTime: nineAM,
+		RRule: "FREQ=DAILY", Shift: ShiftPrevBusiness,
+	}
+
+	// Saturday and Sunday both move back to Friday the 11th, which is also an
+	// instance of its own. Friday must appear once and Monday must follow.
+	cursor := mustTime(t, "2006-01-02 15:04", "2026-12-10 12:00", newYork)
+	for _, want := range []string{"2026-12-11 09:00", "2026-12-14 09:00", "2026-12-15 09:00"} {
+		next, err := NextDue(s, History{}, cursor)
+		if err != nil {
+			t.Fatalf("NextDue(%s): %v", cursor, err)
+		}
+		if !next.Equal(mustTime(t, "2006-01-02 15:04", want, newYork)) {
+			t.Fatalf("NextDue(%s) = %s, want %s", cursor, next, want)
+		}
+		cursor = next
+	}
+}
+
+func TestNextBusinessDayShiftSeesTheWeekendInstanceBehindIt(t *testing.T) {
+	newYork := mustLoad(t, "America/New_York")
+	s := Schedule{
+		Kind: KindFixed, Location: newYork, LocalTime: nineAM,
+		RRule: "FREQ=WEEKLY;BYDAY=SA", Shift: ShiftNextBusiness,
+	}
+
+	// Sunday. Saturday's instance is behind, but it is due on Monday.
+	after := mustTime(t, "2006-01-02 15:04", "2026-12-13 12:00", newYork)
+	next, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if want := mustTime(t, "2006-01-02 15:04", "2026-12-14 09:00", newYork); !next.Equal(want) {
+		t.Errorf("NextDue(%s) = %s, want %s", after, next, want)
+	}
+}
+
+func TestShiftedFixedScheduleTestsTheSeasonOnTheRuleDate(t *testing.T) {
+	s := Schedule{
+		Kind: KindFixed, Location: time.UTC, LocalTime: nineAM,
+		RRule: "FREQ=WEEKLY;BYDAY=SA", Shift: ShiftPrevBusiness,
+		SeasonStart: "08-01", SeasonEnd: "10-31",
+	}
+
+	// Saturday 2026-08-01 opens the season and moves back to Friday 07-31,
+	// outside it. The instance still counts.
+	after := time.Date(2026, time.July, 27, 12, 0, 0, 0, time.UTC)
+	next, err := NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if want := time.Date(2026, time.July, 31, 9, 0, 0, 0, time.UTC); !next.Equal(want) {
+		t.Errorf("opening instance = %s, want %s", next, want)
+	}
+
+	// Saturday 2026-10-31 closes the season. The one after it is outside, so
+	// the next date is the first Saturday of the following season, shifted.
+	after = time.Date(2026, time.October, 30, 12, 0, 0, 0, time.UTC)
+	next, err = NextDue(s, History{}, after)
+	if err != nil {
+		t.Fatalf("NextDue: %v", err)
+	}
+	if want := time.Date(2027, time.August, 6, 9, 0, 0, 0, time.UTC); !next.Equal(want) {
+		t.Errorf("instance after the season = %s, want %s", next, want)
+	}
+}
+
+func TestFixedScheduleAlwaysAdvances(t *testing.T) {
+	newYork := mustLoad(t, "America/New_York")
+	rules := []string{
+		"FREQ=DAILY",
+		"FREQ=WEEKLY;BYDAY=SA",
+		"FREQ=WEEKLY;BYDAY=SA,SU,MO",
+		"FREQ=MONTHLY;BYMONTHDAY=1",
+		"FREQ=MONTHLY;BYDAY=-1SU",
+	}
+	for _, rule := range rules {
+		for _, shift := range []DayShift{ShiftNone, ShiftNextBusiness, ShiftPrevBusiness} {
+			for _, allDay := range []bool{false, true} {
+				s := Schedule{Kind: KindFixed, Location: newYork, RRule: rule, Shift: shift, AllDay: allDay}
+				if !allDay {
+					s.LocalTime = nineAM
+				}
+				cursor := mustTime(t, "2006-01-02 15:04", "2026-12-09 12:00", newYork)
+				for step := range 60 {
+					next, err := NextDue(s, History{}, cursor)
+					if err != nil {
+						t.Fatalf("%s %s step %d: NextDue(%s): %v", rule, shift, step, cursor, err)
+					}
+					if !next.After(cursor) {
+						t.Fatalf("%s %s step %d: NextDue(%s) = %s, not after it", rule, shift, step, cursor, next)
+					}
+					if shift != ShiftNone {
+						if day := next.In(newYork).Weekday(); day == time.Saturday || day == time.Sunday {
+							t.Fatalf("%s %s step %d: %s is a %s", rule, shift, step, next, day)
+						}
+					}
+					cursor = next
+				}
+			}
+		}
+	}
+}
+
+func TestMidnightGapKeepsTheCalendarDate(t *testing.T) {
+	// Both zones start DST at midnight, so 00:00 on that date does not exist.
+	for _, tc := range []struct {
+		zone  string
+		year  int
+		month time.Month
+		day   int
+	}{
+		{"America/Santiago", 2026, time.September, 6},
+		{"America/Havana", 2026, time.March, 8},
+	} {
+		loc := mustLoad(t, tc.zone)
+		got := resolveLocal(tc.year, tc.month, tc.day, 0, loc)
+		if y, m, d := got.Date(); y != tc.year || m != tc.month || d != tc.day {
+			t.Errorf("%s: resolveLocal = %s, want it on %04d-%02d-%02d", tc.zone, got, tc.year, tc.month, tc.day)
+		}
+		if got.Hour() != 1 || got.Minute() != 0 {
+			t.Errorf("%s: resolveLocal = %s, want 01:00, the first instant of the day", tc.zone, got)
+		}
+		// The day before and the day after are ordinary.
+		for _, offset := range []int{-1, 1} {
+			near := resolveLocal(tc.year, tc.month, tc.day+offset, 0, loc)
+			if near.Day() != tc.day+offset || near.Hour() != 0 {
+				t.Errorf("%s: resolveLocal(day %+d) = %s, want midnight on that day", tc.zone, offset, near)
+			}
+		}
+	}
+}
+
+func TestAllDaySchedulesLandOnTheMidnightGapDate(t *testing.T) {
+	santiago := mustLoad(t, "America/Santiago")
+	gapDay := func(t *testing.T, label string, got time.Time) {
+		t.Helper()
+		if y, m, d := got.In(santiago).Date(); y != 2026 || m != time.September || d != 6 {
+			t.Errorf("%s = %s, want it on 2026-09-06", label, got)
+		}
+	}
+
+	after := Schedule{Kind: KindAfterCompletion, Location: santiago, AllDay: true, IntervalDays: 7}
+	done := mustTime(t, "2006-01-02 15:04", "2026-08-30 15:00", santiago)
+	due, err := NextDue(after, History{LastCompletedAt: done, Completed: true}, done.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("NextDue after completion: %v", err)
+	}
+	gapDay(t, "seven days after 08-30", due)
+
+	fixed := Schedule{Kind: KindFixed, Location: santiago, AllDay: true, RRule: "FREQ=WEEKLY;BYDAY=SU"}
+	due, err = NextDue(fixed, History{}, mustTime(t, "2006-01-02 15:04", "2026-09-01 12:00", santiago))
+	if err != nil {
+		t.Fatalf("NextDue fixed: %v", err)
+	}
+	gapDay(t, "weekly Sunday", due)
+	if end := fixed.WindowEnd(due); end.In(santiago).Day() != 7 {
+		t.Errorf("WindowEnd = %s, want the start of 09-07", end)
+	}
+
+	previous := mustTime(t, "2006-01-02 15:04", "2026-09-05 00:00", santiago)
+	if end := fixed.WindowEnd(previous); !end.After(previous) {
+		t.Errorf("WindowEnd(%s) = %s, want the all-day window to end after it starts", previous, end)
+	} else {
+		gapDay(t, "window end of 09-05", end)
+	}
+
+	// A Saturday all-day instance shifted forward passes the gap on Sunday.
+	shifted := Schedule{
+		Kind: KindFixed, Location: santiago, AllDay: true,
+		RRule: "FREQ=WEEKLY;BYDAY=SA", Shift: ShiftNextBusiness,
+	}
+	due, err = NextDue(shifted, History{}, mustTime(t, "2006-01-02 15:04", "2026-09-01 12:00", santiago))
+	if err != nil {
+		t.Fatalf("NextDue shifted: %v", err)
+	}
+	if want := mustTime(t, "2006-01-02 15:04", "2026-09-07 00:00", santiago); !due.Equal(want) {
+		t.Errorf("shifted Saturday = %s, want %s", due, want)
 	}
 }

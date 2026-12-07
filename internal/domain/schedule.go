@@ -132,6 +132,13 @@ type History struct {
 	// LastCompletedAt: a skip must never be recorded as work performed.
 	LastSkippedDueAt time.Time
 
+	// EffectiveFrom is when the schedule took effect. The time limit of a
+	// meter schedule nobody has completed or skipped counts from here. Zero
+	// means the moment of asking, which is right for a preview and wrong for
+	// a stored task: recomputed on a later day, the limit would move with it
+	// and never arrive.
+	EffectiveFrom time.Time
+
 	Meters map[string]MeterState
 }
 
@@ -295,10 +302,13 @@ func NextDue(s Schedule, h History, after time.Time) (time.Time, error) {
 		return time.Time{}, err
 	}
 
-	if s.Kind != KindFixed {
-		if due, err = applySeason(s, due); err != nil {
-			return time.Time{}, err
-		}
+	// A fixed schedule applies its season and shift per rule instance, where
+	// it can still move on to the next one.
+	if s.Kind == KindFixed {
+		return due, nil
+	}
+	if due, err = applySeason(s, due); err != nil {
+		return time.Time{}, err
 	}
 	return applyShift(s, due), nil
 }
@@ -314,16 +324,38 @@ func nextOneTime(s Schedule, h History) (time.Time, error) {
 	return resolveLocal(y, m, d, s.LocalTime, s.Location), nil
 }
 
+// fixedLookbackDays is how far before `after` the expansion starts. A weekend
+// instance shifts forward by up to two days, so one dated before `after` can
+// still be due after it.
+const fixedLookbackDays = 3
+
+// maxFixedProbes bounds the instances one call examines from the lookback on:
+// the lookback itself, a week of daily instances that a shift can collapse
+// onto a working day at or before `after`, and a few jumps to a season
+// opening.
+const maxFixedProbes = fixedLookbackDays + 7 + 4
+
 func nextFixed(s Schedule, after time.Time) (time.Time, error) {
 	rule, err := parseFixedRule(s.RRule)
 	if err != nil {
 		return time.Time{}, err
 	}
-	// Expand in the schedule's zone: "every Tuesday at 09:00" is wall-clock,
-	// so expanding in UTC would drift by an hour across a DST boundary.
-	dtstart := rule.OrigOptions.Dtstart
-	if dtstart.IsZero() {
-		dtstart = time.Date(1970, time.January, 1, 0, 0, 0, 0, s.Location)
+	// The rule supplies calendar dates and resolveLocal places each one in the
+	// schedule's zone, so the expansion runs on UTC dates. Expanded in the
+	// zone, a date whose midnight falls in a DST gap comes back as the day
+	// before.
+	dtstart := time.Date(1970, time.January, 1, 0, 0, 0, 0, time.UTC)
+	if start := rule.OrigOptions.Dtstart; !start.IsZero() {
+		y, m, d := start.In(s.Location).Date()
+		dtstart = time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	}
+	// UNTIL is an instant, compared here with midnight UTC of each date. Moved
+	// to its own wall-clock reading in the zone, it admits the same dates it
+	// would against midnight in the zone.
+	if until := rule.OrigOptions.Until; !until.IsZero() {
+		u := until.In(s.Location)
+		rule.OrigOptions.Until = time.Date(
+			u.Year(), u.Month(), u.Day(), u.Hour(), u.Minute(), u.Second(), 0, time.UTC)
 	}
 	// LocalTime is the time of day and the rule supplies only dates, so the
 	// time parts of a stored rule change no due date. Left in, the expansion
@@ -333,34 +365,45 @@ func nextFixed(s Schedule, after time.Time) (time.Time, error) {
 	rule.OrigOptions.Bysecond = nil
 	rule.DTStart(dtstart)
 
-	localAfter := after.In(s.Location)
-	y, m, d := localAfter.Date()
-	probe := time.Date(y, m, d, 0, 0, 0, 0, s.Location).Add(-time.Nanosecond)
+	y, m, d := after.In(s.Location).Date()
+	from := time.Date(y, m, d-fixedLookbackDays, 0, 0, 0, 0, time.UTC)
 
-	for range 3 {
-		next := rule.After(probe, false)
-		if next.IsZero() {
+	// One iterator for the whole search. Each fresh one walks from DTSTART.
+	next := rule.Iterator()
+	for probes := 0; probes < maxFixedProbes; {
+		at, ok := next()
+		if !ok {
 			return time.Time{}, ErrNoNextDue
 		}
-		y, m, d := next.In(s.Location).Date()
-		due := resolveLocal(y, m, d, s.LocalTime, s.Location)
-		if !due.After(after) {
-			probe = next
+		if at.Before(from) {
 			continue
 		}
-		active, err := inActiveSeason(s, due)
+		probes++
+		y, m, d := at.Date()
+
+		// The season is tested on the date the rule names. A shift may then
+		// carry the due date a day or two outside it.
+		nominal := resolveLocal(y, m, d, s.LocalTime, s.Location)
+		active, err := inActiveSeason(s, nominal)
 		if err != nil {
 			return time.Time{}, err
 		}
-		if active {
+		if !active {
+			opening, err := applySeason(s, nominal)
+			if err != nil {
+				return time.Time{}, err
+			}
+			oy, om, od := opening.In(s.Location).Date()
+			from = time.Date(oy, om, od, 0, 0, 0, 0, time.UTC)
+			continue
+		}
+
+		// Shifted before the comparison with `after`: a Saturday instance moved
+		// back to Friday must not be returned once that Friday has passed.
+		sy, sm, sd := shiftDay(s.Shift, time.Date(y, m, d, 0, 0, 0, 0, time.UTC)).Date()
+		if due := resolveLocal(sy, sm, sd, s.LocalTime, s.Location); due.After(after) {
 			return due, nil
 		}
-		opening, err := applySeason(s, due)
-		if err != nil {
-			return time.Time{}, err
-		}
-		oy, om, od := opening.In(s.Location).Date()
-		probe = time.Date(oy, om, od, 0, 0, 0, 0, s.Location).Add(-time.Nanosecond)
 	}
 	return time.Time{}, ErrNoNextDue
 }
@@ -383,13 +426,11 @@ func nextAfterCompletion(s Schedule, h History, after time.Time) (time.Time, err
 		}
 		return after, nil
 	}
-	local := anchor.In(s.Location)
-	y, m, d := local.Date()
-	// AddDate on the calendar date, not 24h arithmetic, so an interval that
-	// crosses a DST boundary still lands at the same wall-clock time.
-	target := time.Date(y, m, d, 0, 0, 0, 0, s.Location).AddDate(0, 0, s.IntervalDays)
-	ty, tm, td := target.Date()
-	return resolveLocal(ty, tm, td, s.LocalTime, s.Location), nil
+	// Days are added to the calendar date, not as 24h arithmetic, so an
+	// interval that crosses a DST boundary still lands at the same wall-clock
+	// time.
+	y, m, d := anchor.In(s.Location).Date()
+	return resolveLocal(y, m, d+s.IntervalDays, s.LocalTime, s.Location), nil
 }
 
 func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
@@ -414,6 +455,9 @@ func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
 		fallbackHistory := h
 		if fallbackHistory.LastCompletedAt.IsZero() && fallbackHistory.LastSkippedDueAt.IsZero() {
 			fallbackHistory.LastCompletedAt = after
+			if !h.EffectiveFrom.IsZero() {
+				fallbackHistory.LastCompletedAt = h.EffectiveFrom
+			}
 		}
 		timed, err := nextAfterCompletion(Schedule{
 			Kind:         KindAfterCompletion,
@@ -446,11 +490,8 @@ func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
 			// the moment a reading crosses it.
 			continue
 		}
-		local := after.In(s.Location)
-		y, m, d := local.Date()
-		target := time.Date(y, m, d, 0, 0, 0, 0, s.Location).AddDate(0, 0, int(days))
-		ty, tm, td := target.Date()
-		consider(resolveLocal(ty, tm, td, s.LocalTime, s.Location))
+		y, m, d := after.In(s.Location).Date()
+		consider(resolveLocal(y, m, d+int(days), s.LocalTime, s.Location))
 	}
 
 	if best.IsZero() {
@@ -459,17 +500,9 @@ func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
 	return best, nil
 }
 
-// resolveLocal builds an instant from a wall-clock date and time in loc.
-//
-// DST policy, fixed here so every caller behaves the same:
-//   - A time inside a spring-forward gap does not exist. It shifts forward by
-//     the length of the gap, which is what RFC 5545 implementations do.
-//   - A time repeated by a fall-back overlap resolves to the first, earlier
-//     occurrence.
-//
-// Both follow from Go's normalization in time.Date; the tests pin them so a
-// future refactor cannot change the behavior silently.
-// resolveLocal places a wall-clock time on a calendar date.
+// resolveLocal builds an instant from a wall-clock date and time in loc. The
+// day may lie outside its month, as in "the 3rd plus 40 days": it is
+// normalized as a calendar date before the zone is applied.
 //
 // It builds the clock reading directly rather than adding to local midnight.
 // Add is absolute-duration arithmetic: on the day the clocks go back that day
@@ -477,16 +510,19 @@ func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
 // forward it lands at 10:00. A chore set for nine o'clock has to fire at nine
 // o'clock on every day of the year.
 //
-// time.Date normalizes the two awkward cases the same way the standard library
-// does everywhere else: a reading inside the spring-forward gap resolves
-// forward, and an ambiguous autumn reading takes the first of its two
-// instants. LocalTime is validated below one day, so the offset always splits
-// into a real clock reading.
+// DST policy, fixed here so every caller behaves the same:
+//   - A time inside a spring-forward gap does not exist. It shifts forward by
+//     the length of the gap, which is what RFC 5545 implementations do.
+//   - A time repeated by a fall-back overlap resolves to the first, earlier
+//     occurrence.
+//
+// The tests pin both so a future refactor cannot change the behavior silently.
 func resolveLocal(y int, m time.Month, d int, offset time.Duration, loc *time.Location) time.Time {
 	hour := int(offset / time.Hour)
 	minute := int(offset % time.Hour / time.Minute)
 	second := int(offset % time.Minute / time.Second)
-	at := time.Date(y, m, d, hour, minute, second, 0, loc)
+	nsec := int(offset % time.Second)
+	at := time.Date(y, m, d, hour, minute, second, nsec, loc)
 
 	// An ambiguous autumn reading happens twice, and time.Date returns the
 	// first, which is the earlier of the two and the one to use.
@@ -494,13 +530,16 @@ func resolveLocal(y int, m time.Month, d int, offset time.Duration, loc *time.Lo
 	// A spring reading inside the gap never happens at all, and time.Date
 	// resolves it backwards: asking for 02:30 on a day that jumps 02:00 to
 	// 03:00 gives 01:30, an hour before the intended time. Push it forward by
-	// however much it fell short, which lands on the first instant after the
-	// gap. A chore is late rather than early, and it stays on its own day.
-	got := time.Duration(at.Hour())*time.Hour +
-		time.Duration(at.Minute())*time.Minute +
-		time.Duration(at.Second())*time.Second
-	if got < offset {
-		at = at.Add(offset - got)
+	// however much it fell short. A chore is late rather than early, and it
+	// stays on its own day.
+	//
+	// The two readings are compared as whole wall-clock values, date included.
+	// Where the gap is at midnight the reading falls back onto the previous
+	// day, at a later time of day than the one asked for.
+	want := time.Date(y, m, d, hour, minute, second, nsec, time.UTC)
+	got := time.Date(at.Year(), at.Month(), at.Day(), at.Hour(), at.Minute(), at.Second(), at.Nanosecond(), time.UTC)
+	if got.Before(want) {
+		at = at.Add(want.Sub(got))
 	}
 	return at
 }
@@ -515,40 +554,54 @@ func (s Schedule) WindowEnd(due time.Time) time.Time {
 	if windowDays <= 0 {
 		return time.Time{}
 	}
-	local := due.In(s.Location)
-	y, m, d := local.Date()
-	end := time.Date(y, m, d, 0, 0, 0, 0, s.Location).AddDate(0, 0, windowDays)
-	ey, em, ed := end.Date()
-	return resolveLocal(ey, em, ed, s.LocalTime, s.Location)
+	y, m, d := due.In(s.Location).Date()
+	return resolveLocal(y, m, d+windowDays, s.LocalTime, s.Location)
 }
 
 func applyShift(s Schedule, due time.Time) time.Time {
+	if due.IsZero() {
+		return due
+	}
+	local := due.In(s.Location)
+	y, m, d := local.Date()
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	shifted := shiftDay(s.Shift, day)
+	if shifted.Equal(day) {
+		return due
+	}
+	clock := time.Duration(local.Hour())*time.Hour +
+		time.Duration(local.Minute())*time.Minute +
+		time.Duration(local.Second())*time.Second +
+		time.Duration(local.Nanosecond())
+	sy, sm, sd := shifted.Date()
+	return resolveLocal(sy, sm, sd, clock, s.Location)
+}
+
+// shiftDay moves a calendar date, given at midnight UTC, off a weekend.
+func shiftDay(shift DayShift, day time.Time) time.Time {
 	// Match on the shifting values rather than on ShiftNone: the zero value of
 	// DayShift is the empty string, so testing for "none" would treat every
 	// schedule that never set the field as one that shifts off weekends.
 	var step int
-	switch s.Shift {
+	switch shift {
 	case ShiftNextBusiness:
 		step = 1
 	case ShiftPrevBusiness:
 		step = -1
 	default:
-		return due
-	}
-	if due.IsZero() {
-		return due
+		return day
 	}
 	// Bounded: a run of non-working days cannot exceed a week here, and a
 	// loop with no bound would hang on a malformed calendar.
 	for range 7 {
-		switch due.In(s.Location).Weekday() {
+		switch day.Weekday() {
 		case time.Saturday, time.Sunday:
-			due = due.AddDate(0, 0, step)
+			day = day.AddDate(0, 0, step)
 		default:
-			return due
+			return day
 		}
 	}
-	return due
+	return day
 }
 
 // applySeason pushes a due date to the start of the next active season when

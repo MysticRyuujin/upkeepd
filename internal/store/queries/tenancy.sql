@@ -257,6 +257,12 @@ SELECT * FROM meters WHERE household_id = $1 AND asset_id = $2 ORDER BY name;
 -- name: GetMeter :one
 SELECT * FROM meters WHERE household_id = $1 AND id = $2;
 
+-- The meter, locked until the transaction ends. A reading is checked against
+-- the one before it and then written, and the tasks watching the meter are
+-- reprojected from it, so two readings for one meter must not interleave.
+-- name: LockMeter :one
+SELECT * FROM meters WHERE household_id = $1 AND id = $2 FOR NO KEY UPDATE;
+
 -- name: UpdateMeter :one
 UPDATE meters
 SET name = $3, unit = $4, cumulative = $5, updated_at = now()
@@ -271,6 +277,10 @@ INSERT INTO meter_readings
     (household_id, meter_id, value, observed_at, source, note, supersedes_id, reset_from)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
+
+-- name: SetReadingSupersedes :exec
+UPDATE meter_readings SET supersedes_id = $3
+WHERE household_id = $1 AND id = $2;
 
 -- Latest by observation time, not entry time. A reading written down last week
 -- and typed in today is still last week's reading.

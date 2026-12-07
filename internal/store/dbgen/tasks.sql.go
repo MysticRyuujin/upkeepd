@@ -14,7 +14,7 @@ import (
 
 const cancelOccurrencesForTask = `-- name: CancelOccurrencesForTask :many
 UPDATE task_occurrences
-SET state = 'cancelled', terminal_reason = $3, updated_at = now()
+SET state = 'cancelled', snoozed_until = NULL, terminal_reason = $3, updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND state IN ('planned', 'open', 'snoozed')
 RETURNING id, household_id, task_id, schedule_revision_id, due_at, due_local, due_timezone, all_day, window_end_at, state, snoozed_until, terminal_reason, meter_cycle_at, created_at, updated_at
@@ -77,6 +77,34 @@ func (q *Queries) ClearTaskAssignments(ctx context.Context, arg ClearTaskAssignm
 	return err
 }
 
+const completionMeasuredMeter = `-- name: CompletionMeasuredMeter :one
+SELECT EXISTS (
+    SELECT 1
+    FROM task_occurrences o
+    JOIN meter_conditions c
+      ON c.household_id = o.household_id AND c.schedule_revision_id = o.schedule_revision_id
+    WHERE o.household_id = $1 AND o.id = $2
+    GROUP BY o.id
+    HAVING count(*) = 1 AND bool_and(c.meter_id = $3)
+)
+`
+
+type CompletionMeasuredMeterParams struct {
+	HouseholdID  uuid.UUID `json:"household_id"`
+	OccurrenceID uuid.UUID `json:"occurrence_id"`
+	MeterID      uuid.UUID `json:"meter_id"`
+}
+
+// Whether a completion was recorded while its task watched this meter and no
+// other. Only then is the completion's single meter_value a reading of this
+// meter.
+func (q *Queries) CompletionMeasuredMeter(ctx context.Context, arg CompletionMeasuredMeterParams) (bool, error) {
+	row := q.db.QueryRow(ctx, completionMeasuredMeter, arg.HouseholdID, arg.OccurrenceID, arg.MeterID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const countOpenOccurrences = `-- name: CountOpenOccurrences :one
 SELECT count(*)::bigint FROM task_occurrences
 WHERE household_id = $1 AND task_id = $2
@@ -130,32 +158,36 @@ const createScheduleRevision = `-- name: CreateScheduleRevision :one
 INSERT INTO schedule_revisions (
     household_id, task_id, revision, kind, timezone, tzdb_version,
     all_day, local_time, rrule, due_on, interval_days,
-    window_days, shift, season_start, season_end
+    window_days, shift, season_start, season_end, created_at
 ) VALUES (
     $1, $2,
     -- The next revision number, computed in the same statement so two
     -- concurrent edits cannot both claim the same one.
     COALESCE((SELECT max(revision) FROM schedule_revisions WHERE task_id = $2), 0) + 1,
-    $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+    -- Given by the caller's clock, because a meter time limit counts from it
+    -- and is compared with that same clock.
+    COALESCE($15::timestamptz, now())
 )
 RETURNING id, household_id, task_id, revision, kind, timezone, tzdb_version, all_day, local_time, rrule, due_on, interval_days, window_days, shift, season_start, season_end, created_at, superseded_at
 `
 
 type CreateScheduleRevisionParams struct {
-	HouseholdID  uuid.UUID    `json:"household_id"`
-	TaskID       uuid.UUID    `json:"task_id"`
-	Kind         ScheduleKind `json:"kind"`
-	Timezone     string       `json:"timezone"`
-	TzdbVersion  string       `json:"tzdb_version"`
-	AllDay       bool         `json:"all_day"`
-	LocalTime    pgtype.Time  `json:"local_time"`
-	Rrule        *string      `json:"rrule"`
-	DueOn        pgtype.Date  `json:"due_on"`
-	IntervalDays *int32       `json:"interval_days"`
-	WindowDays   int32        `json:"window_days"`
-	Shift        DayShift     `json:"shift"`
-	SeasonStart  *string      `json:"season_start"`
-	SeasonEnd    *string      `json:"season_end"`
+	HouseholdID  uuid.UUID          `json:"household_id"`
+	TaskID       uuid.UUID          `json:"task_id"`
+	Kind         ScheduleKind       `json:"kind"`
+	Timezone     string             `json:"timezone"`
+	TzdbVersion  string             `json:"tzdb_version"`
+	AllDay       bool               `json:"all_day"`
+	LocalTime    pgtype.Time        `json:"local_time"`
+	Rrule        *string            `json:"rrule"`
+	DueOn        pgtype.Date        `json:"due_on"`
+	IntervalDays *int32             `json:"interval_days"`
+	WindowDays   int32              `json:"window_days"`
+	Shift        DayShift           `json:"shift"`
+	SeasonStart  *string            `json:"season_start"`
+	SeasonEnd    *string            `json:"season_end"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) CreateScheduleRevision(ctx context.Context, arg CreateScheduleRevisionParams) (ScheduleRevision, error) {
@@ -174,6 +206,7 @@ func (q *Queries) CreateScheduleRevision(ctx context.Context, arg CreateSchedule
 		arg.Shift,
 		arg.SeasonStart,
 		arg.SeasonEnd,
+		arg.CreatedAt,
 	)
 	var i ScheduleRevision
 	err := row.Scan(
@@ -1172,6 +1205,43 @@ func (q *Queries) ListTasks(ctx context.Context, arg ListTasksParams) ([]Task, e
 	return items, nil
 }
 
+const listTasksWatchingMeter = `-- name: ListTasksWatchingMeter :many
+SELECT t.id
+FROM tasks t
+JOIN meter_conditions c
+  ON c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id
+WHERE t.household_id = $1 AND c.meter_id = $2
+  AND t.archived_at IS NULL
+ORDER BY t.id
+`
+
+type ListTasksWatchingMeterParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	MeterID     uuid.UUID `json:"meter_id"`
+}
+
+// Tasks whose current schedule has a threshold on this meter. In id order, so
+// two readings that reach the same tasks lock them in the same order.
+func (q *Queries) ListTasksWatchingMeter(ctx context.Context, arg ListTasksWatchingMeterParams) ([]uuid.UUID, error) {
+	rows, err := q.db.Query(ctx, listTasksWatchingMeter, arg.HouseholdID, arg.MeterID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []uuid.UUID{}
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnscheduledTasksAcross = `-- name: ListUnscheduledTasksAcross :many
 SELECT tasks.id, tasks.household_id, tasks.task_category_id, tasks.asset_id, tasks.assigned_to, tasks.title, tasks.notes, tasks.current_revision_id, tasks.snooze_default_days, tasks.archived_at, tasks.created_at, tasks.updated_at
 FROM tasks
@@ -1213,6 +1283,59 @@ func (q *Queries) ListUnscheduledTasksAcross(ctx context.Context, householdIds [
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockLiveOccurrences = `-- name: LockLiveOccurrences :exec
+SELECT 1 FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+ORDER BY id
+FOR UPDATE
+`
+
+type LockLiveOccurrencesParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	TaskID      uuid.UUID `json:"task_id"`
+}
+
+// Waits for any change in flight on a task's live occurrences. A completion
+// holds its occurrence until it commits, and what follows must read the
+// history that completion wrote.
+func (q *Queries) LockLiveOccurrences(ctx context.Context, arg LockLiveOccurrencesParams) error {
+	_, err := q.db.Exec(ctx, lockLiveOccurrences, arg.HouseholdID, arg.TaskID)
+	return err
+}
+
+const lockTask = `-- name: LockTask :one
+SELECT id, household_id, task_category_id, asset_id, assigned_to, title, notes, current_revision_id, snooze_default_days, archived_at, created_at, updated_at FROM tasks WHERE household_id = $1 AND id = $2 FOR NO KEY UPDATE
+`
+
+type LockTaskParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// A task's writers take this row first and its occurrences second. Not FOR
+// UPDATE: every occurrence insert holds a key-share lock on the task, and a
+// completion makes one while it holds an occurrence this caller waits for.
+func (q *Queries) LockTask(ctx context.Context, arg LockTaskParams) (Task, error) {
+	row := q.db.QueryRow(ctx, lockTask, arg.HouseholdID, arg.ID)
+	var i Task
+	err := row.Scan(
+		&i.ID,
+		&i.HouseholdID,
+		&i.TaskCategoryID,
+		&i.AssetID,
+		&i.AssignedTo,
+		&i.Title,
+		&i.Notes,
+		&i.CurrentRevisionID,
+		&i.SnoozeDefaultDays,
+		&i.ArchivedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const nextDueOccurrence = `-- name: NextDueOccurrence :one
@@ -1354,13 +1477,11 @@ WHERE household_id = $1 AND schedule_revision_id = $2
   -- being projected again; treating them as closed makes a second projection
   -- pass erase the dates the first one just made.
   AND state IN ('completed', 'skipped')
-  AND due_at >= $3::timestamptz
 `
 
 type ResolvedDueInstantsParams struct {
-	HouseholdID        uuid.UUID          `json:"household_id"`
-	ScheduleRevisionID uuid.UUID          `json:"schedule_revision_id"`
-	Since              pgtype.Timestamptz `json:"since"`
+	HouseholdID        uuid.UUID `json:"household_id"`
+	ScheduleRevisionID uuid.UUID `json:"schedule_revision_id"`
 }
 
 // Due instants of this revision that have already been closed, so a
@@ -1369,10 +1490,10 @@ type ResolvedDueInstantsParams struct {
 // task be completed early; without this the next projection would insert a
 // second row beside the completed one.
 //
-// Bounded below because the projector only ever proposes dates after `since`,
-// so a long-lived revision's older history is not worth carrying back.
+// Bounded by the revision and by nothing else. A lower bound at the moment of
+// projection leaves out an instant closed earlier the same day.
 func (q *Queries) ResolvedDueInstants(ctx context.Context, arg ResolvedDueInstantsParams) ([]pgtype.Timestamptz, error) {
-	rows, err := q.db.Query(ctx, resolvedDueInstants, arg.HouseholdID, arg.ScheduleRevisionID, arg.Since)
+	rows, err := q.db.Query(ctx, resolvedDueInstants, arg.HouseholdID, arg.ScheduleRevisionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1389,6 +1510,29 @@ func (q *Queries) ResolvedDueInstants(ctx context.Context, arg ResolvedDueInstan
 		return nil, err
 	}
 	return items, nil
+}
+
+const revisionHasClosedOccurrence = `-- name: RevisionHasClosedOccurrence :one
+SELECT EXISTS (
+    SELECT 1 FROM task_occurrences
+    WHERE household_id = $1 AND schedule_revision_id = $2
+      AND state IN ('completed', 'skipped')
+)
+`
+
+type RevisionHasClosedOccurrenceParams struct {
+	HouseholdID        uuid.UUID `json:"household_id"`
+	ScheduleRevisionID uuid.UUID `json:"schedule_revision_id"`
+}
+
+// Whether this revision has an occurrence the user closed. A one-time
+// schedule asks this of its own revision, not of the task: a task rescheduled
+// to a new date has history, and that history must not close the new date.
+func (q *Queries) RevisionHasClosedOccurrence(ctx context.Context, arg RevisionHasClosedOccurrenceParams) (bool, error) {
+	row := q.db.QueryRow(ctx, revisionHasClosedOccurrence, arg.HouseholdID, arg.ScheduleRevisionID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const setCurrentRevision = `-- name: SetCurrentRevision :exec
@@ -1453,7 +1597,7 @@ func (q *Queries) SetOccurrenceState(ctx context.Context, arg SetOccurrenceState
 
 const supersedeFutureOccurrences = `-- name: SupersedeFutureOccurrences :many
 UPDATE task_occurrences
-SET state = 'superseded', terminal_reason = 'schedule edited', updated_at = now()
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = 'schedule edited', updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND schedule_revision_id <> $3
   AND state IN ('planned', 'open', 'snoozed')
@@ -1505,6 +1649,72 @@ func (q *Queries) SupersedeFutureOccurrences(ctx context.Context, arg SupersedeF
 	return items, nil
 }
 
+const supersedeMovedOccurrences = `-- name: SupersedeMovedOccurrences :many
+UPDATE task_occurrences
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = $3, updated_at = now()
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+  AND due_at IS DISTINCT FROM $4::timestamptz
+  AND NOT ($5::boolean AND due_at <= $6::timestamptz)
+RETURNING id, household_id, task_id, schedule_revision_id, due_at, due_local, due_timezone, all_day, window_end_at, state, snoozed_until, terminal_reason, meter_cycle_at, created_at, updated_at
+`
+
+type SupersedeMovedOccurrencesParams struct {
+	HouseholdID    uuid.UUID          `json:"household_id"`
+	TaskID         uuid.UUID          `json:"task_id"`
+	TerminalReason *string            `json:"terminal_reason"`
+	Forecast       pgtype.Timestamptz `json:"forecast"`
+	DueNow         bool               `json:"due_now"`
+	Now            pgtype.Timestamptz `json:"now"`
+}
+
+// Supersedes the live occurrences of a task that a new forecast has left
+// behind. An occurrence at the forecast instant stays, and so does one already
+// due when the forecast is also "due now": that forecast is the moment of
+// asking, so it never equals the instant stored the last time.
+func (q *Queries) SupersedeMovedOccurrences(ctx context.Context, arg SupersedeMovedOccurrencesParams) ([]TaskOccurrence, error) {
+	rows, err := q.db.Query(ctx, supersedeMovedOccurrences,
+		arg.HouseholdID,
+		arg.TaskID,
+		arg.TerminalReason,
+		arg.Forecast,
+		arg.DueNow,
+		arg.Now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []TaskOccurrence{}
+	for rows.Next() {
+		var i TaskOccurrence
+		if err := rows.Scan(
+			&i.ID,
+			&i.HouseholdID,
+			&i.TaskID,
+			&i.ScheduleRevisionID,
+			&i.DueAt,
+			&i.DueLocal,
+			&i.DueTimezone,
+			&i.AllDay,
+			&i.WindowEndAt,
+			&i.State,
+			&i.SnoozedUntil,
+			&i.TerminalReason,
+			&i.MeterCycleAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const supersedeRevision = `-- name: SupersedeRevision :exec
 UPDATE schedule_revisions SET superseded_at = now()
 WHERE household_id = $1 AND id = $2 AND superseded_at IS NULL
@@ -1522,7 +1732,7 @@ func (q *Queries) SupersedeRevision(ctx context.Context, arg SupersedeRevisionPa
 
 const supersedeUnresolvedOccurrences = `-- name: SupersedeUnresolvedOccurrences :many
 UPDATE task_occurrences
-SET state = 'superseded', terminal_reason = $3, updated_at = now()
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = $3, updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND state IN ('planned', 'open', 'snoozed')
 RETURNING id, household_id, task_id, schedule_revision_id, due_at, due_local, due_timezone, all_day, window_end_at, state, snoozed_until, terminal_reason, meter_cycle_at, created_at, updated_at

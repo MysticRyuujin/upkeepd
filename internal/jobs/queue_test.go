@@ -222,6 +222,96 @@ func TestAbandonedLeaseIsReclaimed(t *testing.T) {
 	}
 }
 
+// A job that kills its worker never reports a failure, so the reaper is the
+// only place its attempts can run out.
+func TestAbandonedLeaseOutOfAttemptsIsBuried(t *testing.T) {
+	q, _ := newQueue(t)
+	ctx := context.Background()
+	ref := uuid.NewString()
+
+	if err := q.EnqueueNow(ctx, "test.abandoned", payload{Ref: ref}, EnqueueOptions{
+		MaxAttempts: 1,
+	}); err != nil {
+		t.Fatalf("EnqueueNow: %v", err)
+	}
+
+	var claimed Job
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && claimed.ID == 0 {
+		batch, err := q.Claim(ctx, 50, time.Nanosecond)
+		if err != nil {
+			t.Fatalf("Claim: %v", err)
+		}
+		for _, j := range batch {
+			var p payload
+			if err := j.Decode(&p); err == nil && p.Ref == ref {
+				claimed = j
+			}
+		}
+	}
+	if claimed.ID == 0 {
+		t.Fatal("job was never claimed")
+	}
+
+	if _, err := q.ReapExpired(ctx); err != nil {
+		t.Fatalf("ReapExpired: %v", err)
+	}
+
+	dead := false
+	for _, j := range listDead(t, q) {
+		if j.ID == claimed.ID {
+			dead = true
+		}
+	}
+	if !dead {
+		t.Error("a job abandoned on its last attempt went back to the queue")
+	}
+}
+
+func TestPanickingJobFailsAndIsRetried(t *testing.T) {
+	q, db := newQueue(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	ref := uuid.NewString()
+	var attempts atomic.Int32
+	done := make(chan struct{})
+	var once sync.Once
+
+	cfg := DefaultConfig()
+	cfg.PollInterval = 100 * time.Millisecond
+	cfg.ReapInterval = time.Hour
+
+	w := NewWorker(q, db.Raw(), cfg, discard())
+	w.Register("test.panic", func(ctx context.Context, job Job) error {
+		var p payload
+		if err := job.Decode(&p); err != nil || p.Ref != ref {
+			return nil
+		}
+		if attempts.Add(1) < 2 {
+			panic("handler bug")
+		}
+		once.Do(func() { close(done) })
+		return nil
+	})
+
+	workerCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go w.Run(workerCtx)
+
+	if err := q.EnqueueNow(ctx, "test.panic", payload{Ref: ref}, EnqueueOptions{}); err != nil {
+		t.Fatalf("EnqueueNow: %v", err)
+	}
+
+	// The panic is on a worker goroutine. Unrecovered, it ends the test
+	// binary, so reaching the second run is the assertion.
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatalf("the job was not retried after it panicked; ran %d times", attempts.Load())
+	}
+}
+
 func TestWorkerRunsAndRetries(t *testing.T) {
 	q, db := newQueue(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

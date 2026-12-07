@@ -34,13 +34,16 @@ DELETE FROM tasks WHERE household_id = $1 AND id = $2;
 INSERT INTO schedule_revisions (
     household_id, task_id, revision, kind, timezone, tzdb_version,
     all_day, local_time, rrule, due_on, interval_days,
-    window_days, shift, season_start, season_end
+    window_days, shift, season_start, season_end, created_at
 ) VALUES (
     $1, $2,
     -- The next revision number, computed in the same statement so two
     -- concurrent edits cannot both claim the same one.
     COALESCE((SELECT max(revision) FROM schedule_revisions WHERE task_id = $2), 0) + 1,
-    $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+    $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+    -- Given by the caller's clock, because a meter time limit counts from it
+    -- and is compared with that same clock.
+    COALESCE(sqlc.narg(created_at)::timestamptz, now())
 )
 RETURNING *;
 
@@ -118,7 +121,7 @@ RETURNING *;
 -- events and completion tokens that point at them, are retired together.
 -- name: SupersedeFutureOccurrences :many
 UPDATE task_occurrences
-SET state = 'superseded', terminal_reason = 'schedule edited', updated_at = now()
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = 'schedule edited', updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND schedule_revision_id <> $3
   AND state IN ('planned', 'open', 'snoozed')
@@ -154,14 +157,14 @@ LIMIT sqlc.arg(max_rows);
 -- SupersedeFutureOccurrences would not match it.
 -- name: SupersedeUnresolvedOccurrences :many
 UPDATE task_occurrences
-SET state = 'superseded', terminal_reason = $3, updated_at = now()
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = $3, updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND state IN ('planned', 'open', 'snoozed')
 RETURNING *;
 
 -- name: CancelOccurrencesForTask :many
 UPDATE task_occurrences
-SET state = 'cancelled', terminal_reason = $3, updated_at = now()
+SET state = 'cancelled', snoozed_until = NULL, terminal_reason = $3, updated_at = now()
 WHERE household_id = $1 AND task_id = $2
   AND state IN ('planned', 'open', 'snoozed')
 RETURNING *;
@@ -193,8 +196,8 @@ LIMIT 1;
 -- task be completed early; without this the next projection would insert a
 -- second row beside the completed one.
 --
--- Bounded below because the projector only ever proposes dates after `since`,
--- so a long-lived revision's older history is not worth carrying back.
+-- Bounded by the revision and by nothing else. A lower bound at the moment of
+-- projection leaves out an instant closed earlier the same day.
 -- name: ResolvedDueInstants :many
 SELECT due_at FROM task_occurrences
 WHERE household_id = $1 AND schedule_revision_id = $2
@@ -203,8 +206,57 @@ WHERE household_id = $1 AND schedule_revision_id = $2
   -- and 'cancelled' goes with a deleted task, so neither may block the date
   -- being projected again; treating them as closed makes a second projection
   -- pass erase the dates the first one just made.
-  AND state IN ('completed', 'skipped')
-  AND due_at >= sqlc.arg(since)::timestamptz;
+  AND state IN ('completed', 'skipped');
+
+-- Whether this revision has an occurrence the user closed. A one-time
+-- schedule asks this of its own revision, not of the task: a task rescheduled
+-- to a new date has history, and that history must not close the new date.
+-- name: RevisionHasClosedOccurrence :one
+SELECT EXISTS (
+    SELECT 1 FROM task_occurrences
+    WHERE household_id = $1 AND schedule_revision_id = $2
+      AND state IN ('completed', 'skipped')
+);
+
+-- Tasks whose current schedule has a threshold on this meter. In id order, so
+-- two readings that reach the same tasks lock them in the same order.
+-- name: ListTasksWatchingMeter :many
+SELECT t.id
+FROM tasks t
+JOIN meter_conditions c
+  ON c.household_id = t.household_id AND c.schedule_revision_id = t.current_revision_id
+WHERE t.household_id = $1 AND c.meter_id = $2
+  AND t.archived_at IS NULL
+ORDER BY t.id;
+
+-- Waits for any change in flight on a task's live occurrences. A completion
+-- holds its occurrence until it commits, and what follows must read the
+-- history that completion wrote.
+-- name: LockLiveOccurrences :exec
+SELECT 1 FROM task_occurrences
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+ORDER BY id
+FOR UPDATE;
+
+-- A task's writers take this row first and its occurrences second. Not FOR
+-- UPDATE: every occurrence insert holds a key-share lock on the task, and a
+-- completion makes one while it holds an occurrence this caller waits for.
+-- name: LockTask :one
+SELECT * FROM tasks WHERE household_id = $1 AND id = $2 FOR NO KEY UPDATE;
+
+-- Supersedes the live occurrences of a task that a new forecast has left
+-- behind. An occurrence at the forecast instant stays, and so does one already
+-- due when the forecast is also "due now": that forecast is the moment of
+-- asking, so it never equals the instant stored the last time.
+-- name: SupersedeMovedOccurrences :many
+UPDATE task_occurrences
+SET state = 'superseded', snoozed_until = NULL, terminal_reason = sqlc.arg(terminal_reason), updated_at = now()
+WHERE household_id = $1 AND task_id = $2
+  AND state IN ('planned', 'open', 'snoozed')
+  AND due_at IS DISTINCT FROM sqlc.narg(forecast)::timestamptz
+  AND NOT (sqlc.arg(due_now)::boolean AND due_at <= sqlc.arg(now)::timestamptz)
+RETURNING *;
 
 -- name: ListOccurrencesForTask :many
 SELECT * FROM task_occurrences
@@ -223,6 +275,20 @@ INSERT INTO completions
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT (occurrence_id) DO NOTHING
 RETURNING *;
+
+-- Whether a completion was recorded while its task watched this meter and no
+-- other. Only then is the completion's single meter_value a reading of this
+-- meter.
+-- name: CompletionMeasuredMeter :one
+SELECT EXISTS (
+    SELECT 1
+    FROM task_occurrences o
+    JOIN meter_conditions c
+      ON c.household_id = o.household_id AND c.schedule_revision_id = o.schedule_revision_id
+    WHERE o.household_id = $1 AND o.id = sqlc.arg(occurrence_id)
+    GROUP BY o.id
+    HAVING count(*) = 1 AND bool_and(c.meter_id = sqlc.arg(meter_id))
+);
 
 -- name: GetCompletionForOccurrence :one
 SELECT * FROM completions WHERE household_id = $1 AND occurrence_id = $2;
