@@ -3,6 +3,10 @@
 # Set UPKEEPD_TRUSTED_PROXIES to the network Caddy reaches Upkeepd from, so
 # the real client address is used for rate limiting and the audit log. With
 # the bundled compose stack that is the Docker bridge network.
+#
+# When Upkeepd fails to answer, Caddy writes the request URI to its error log.
+# That URI can be a feed URL or a completion link, so treat the log as
+# sensitive. See SECURITY.md.
 
 upkeep.example.com {
 	reverse_proxy upkeepd:8080

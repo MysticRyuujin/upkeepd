@@ -50,6 +50,14 @@ own risk.
   one account from all addresses. A client that forges addresses is thus
   held only by the limit of 100, and it can use that limit to block password
   sign-in for an account.
+- A reverse proxy's access log must not record request URIs that contain
+  `/d/` or `/feed/`, or a `token=` or `invite=` query parameter. These carry
+  completion links, feed URLs, and invite tokens. Upkeepd redacts them from
+  its own log, but a proxy logs the original URI.
+  [`deploy/nginx/upkeepd.conf`](deploy/nginx/upkeepd.conf) shows how to leave
+  them out. nginx and Caddy also write the request URI to their error logs
+  when the upstream fails, and Upkeepd cannot change that. Treat proxy error
+  logs as sensitive.
 - `UPKEEPD_REGISTRATION=open` lets anyone who can reach the server create an
   account. With a public OpenID Connect issuer such as Google, that means
   anyone with an account there.

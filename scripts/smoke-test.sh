@@ -11,8 +11,11 @@ set -euo pipefail
 
 BASE=${BASE:-http://localhost:8080}
 API="$BASE/api/v1"
-JAR=$(mktemp)
-trap 'rm -f "$JAR"' EXIT
+# The feed and the page hold live completion links, so every file this run
+# writes stays in one private directory that goes when the run ends.
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+JAR="$TMP/cookies"
 
 EMAIL="smoke-$(date +%s)-$RANDOM@example.invalid"
 PASSWORD="a-long-enough-password"
@@ -117,7 +120,7 @@ entries=$(echo "$agenda" | uv run --no-project python -c 'import sys,json;print(
 echo "$entries agenda entries"
 
 echo "== tenant isolation across accounts =="
-OTHER=$(mktemp)
+OTHER="$TMP/other-cookies"
 curl -sS -c "$OTHER" -b "$OTHER" -H "Sec-Fetch-Site: same-origin" \
     -H "Content-Type: application/json" \
     -d "{\"email\":\"other-$EMAIL\",\"display_name\":\"Other\",\"password\":\"$PASSWORD\"}" \
@@ -128,7 +131,6 @@ curl -sS -c "$OTHER" -b "$OTHER" -H "Sec-Fetch-Site: same-origin" \
     "$API/auth/login" >/dev/null
 code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$OTHER" \
     -H "Sec-Fetch-Site: same-origin" "$API/households/$HH/tasks")
-rm -f "$OTHER"
 # 404 rather than 403: a distinct forbidden would confirm the id is real.
 [ "$code" = "404" ] || fail "a stranger reading another household got $code, want 404"
 echo "a stranger gets 404, not 403"
@@ -136,28 +138,28 @@ echo "a stranger gets 404, not 403"
 echo "== published feed =="
 FEED=$(call POST "/households/$HH/feeds" \
     '{"name":"Smoke","scope":"household","visibility":"private"}' | field "['url']")
-curl -sSf "$FEED" -o /tmp/smoke.ics
-events=$(grep -c 'BEGIN:VEVENT' /tmp/smoke.ics || true)
+curl -sSf "$FEED" -o "$TMP/feed.ics"
+events=$(grep -c 'BEGIN:VEVENT' "$TMP/feed.ics" || true)
 [ "$events" -ge 1 ] || fail "the feed contains no events"
 echo "$events events in the feed"
 
 # iCalendar folds content lines at 75 octets, so anything reading a feed has to
 # unfold first. newline='' keeps the CRLF that folding depends on.
 TOKEN=$(uv run --no-project python -c "
-import re
-body = open('/tmp/smoke.ics', newline='').read().replace('\r\n ', '')
+import re, sys
+body = open(sys.argv[1], newline='').read().replace('\r\n ', '')
 m = re.search(r'/d/([A-Za-z0-9_-]+)', body)
 print(m.group(1) if m else '')
-")
+" "$TMP/feed.ics")
 [ -n "$TOKEN" ] || fail "the private feed carries no completion link"
 
 echo "== completion link: GET must not complete =="
-code=$(curl -sS -o /tmp/smoke-page.html -w '%{http_code}' "$BASE/d/$TOKEN")
+code=$(curl -sS -o "$TMP/page.html" -w '%{http_code}' "$BASE/d/$TOKEN")
 [ "$code" = "200" ] || fail "GET on the completion link returned $code"
-grep -q "Mark this done?" /tmp/smoke-page.html || fail "no confirmation page rendered"
+grep -q "Mark this done?" "$TMP/page.html" || fail "no confirmation page rendered"
 # Follow it again the way a link scanner would. Still nothing may change.
 curl -sS -o /dev/null "$BASE/d/$TOKEN"
-grep -q "Already done" /tmp/smoke-page.html && fail "a GET completed the occurrence"
+grep -q "Already done" "$TMP/page.html" && fail "a GET completed the occurrence"
 echo "GET renders a confirmation and changes nothing"
 
 echo "== completion link: POST completes, replay is harmless =="
@@ -171,8 +173,6 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
     -H "Sec-Fetch-Site: cross-site" "$BASE/d/$TOKEN")
 [ "$code" = "403" ] || fail "cross-site completion got $code, want 403"
 echo "cross-site completion refused"
-
-rm -f /tmp/smoke.ics /tmp/smoke-page.html
 
 echo "== cross-site write is refused =="
 code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$JAR" \

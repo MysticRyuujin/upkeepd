@@ -27,7 +27,7 @@ docker run -d --name "$CONTAINER" \
     -e POSTGRES_PASSWORD="$ADMIN_PASSWORD" \
     -e UPKEEPD_DB_PASSWORD="$APP_PASSWORD" \
     -v "$ROOT/deploy/postgres/init:/docker-entrypoint-initdb.d:ro" \
-    -p "$PORT:5432" \
+    -p "127.0.0.1:$PORT:5432" \
     postgres:18-alpine >/dev/null
 
 for _ in $(seq 1 60); do

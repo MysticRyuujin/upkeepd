@@ -121,7 +121,9 @@ Contributions are welcome. There is no CLA.
 
 `./scripts/integration-test.sh` runs everything against a throwaway Postgres
 and a real Radicale, using the same non-superuser database role the compose
-stack creates, so tenant isolation is exercised rather than bypassed.
+stack creates, so tenant isolation is exercised rather than bypassed. The live
+CalDAV tests are required, so the script fails when Radicale cannot start. To
+skip them on a local machine, set `UPKEEPD_SKIP_CALDAV=1`.
 `./scripts/smoke-test.sh` drives a running instance through its public API.
 
 ## License

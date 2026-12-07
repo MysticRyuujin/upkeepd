@@ -4,6 +4,12 @@
 #
 # Kept separate so the main compose file stays a pull-and-run for people who
 # just want to deploy it.
+#
+# Its own project name keeps its volumes apart from a deployment of the same
+# checkout. It listens on loopback only, because it has open registration and
+# a fixed administrator. The !override tag needs Compose 2.24.4 or later.
+
+name: upkeepd-dev
 
 services:
   upkeepd:
@@ -13,6 +19,8 @@ services:
         VERSION: dev
     image: upkeepd:dev
     pull_policy: build
+    ports: !override
+      - "127.0.0.1:${UPKEEPD_PORT:-8080}:8080"
     environment:
       # The smoke test registers an ordinary account, which the shipped
       # default of invitation-only refuses. A throwaway stack built from a
