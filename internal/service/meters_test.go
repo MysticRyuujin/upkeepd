@@ -591,3 +591,52 @@ func TestFirstReadingIsTheBaselineOfAnArchivedTask(t *testing.T) {
 		t.Errorf("baseline = %v, want 50000", baseline)
 	}
 }
+
+func TestUsageRateAfterAMeterReset(t *testing.T) {
+	day := 24 * time.Hour
+	cases := []struct {
+		name     string
+		readings []float64
+		// observed lists each reading's age in days. Equal ages share an
+		// observed_at, and the later entry is ordered after the earlier one.
+		observed []int
+		want     float64
+	}{
+		{name: "no reset", readings: []float64{100, 200, 300}, observed: []int{3, 2, 1}, want: 100},
+		{name: "reset", readings: []float64{1000, 1100, 10, 20, 30}, observed: []int{5, 4, 3, 2, 1}, want: 10},
+		{name: "reset at the time of the reading before it", readings: []float64{1000, 1100, 10, 20, 30},
+			observed: []int{4, 3, 3, 2, 1}, want: 10},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			ctx := context.Background()
+			_, meterID := f.seedMeter(t)
+			now := f.clock.Now()
+			for i, v := range tc.readings {
+				err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
+					_, err := f.tasks.AddReading(ctx, dbgen.New(tx), f.household, ReadingInput{
+						MeterID: meterID, Value: v, ObservedAt: now.Add(-time.Duration(tc.observed[i]) * day),
+						Source: dbgen.CompletionSourceWeb, ConfirmReset: true,
+					})
+					return err
+				})
+				if err != nil {
+					t.Fatalf("AddReading(%v): %v", v, err)
+				}
+			}
+
+			var states map[string]domain.MeterState
+			if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
+				var err error
+				states, err = MeterStates(ctx, dbgen.New(tx), f.household, []uuid.UUID{meterID}, nil, now)
+				return err
+			}); err != nil {
+				t.Fatalf("MeterStates: %v", err)
+			}
+			if got := states[meterID.String()].RatePerDay; got != tc.want {
+				t.Errorf("rate = %v per day, want %v", got, tc.want)
+			}
+		})
+	}
+}

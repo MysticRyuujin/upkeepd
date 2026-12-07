@@ -448,9 +448,12 @@ type Querier interface {
 	// second. Asking each meter what it read at the time answers for all of them.
 	MeterReadingAt(ctx context.Context, arg MeterReadingAtParams) (MeterReading, error)
 	// Average advance per day over the window, used to forecast when a threshold
-	// will be crossed. Readings that were superseded by a correction are excluded,
-	// and a reset breaks the series because the counter went backwards for a
-	// reason that is not usage.
+	// will be crossed. Readings that were superseded by a correction are excluded.
+	// A reset starts a new series, because the counter went backwards for a reason
+	// that is not usage. The series runs from the latest reset in the window, that
+	// reading included, because it holds the new counter's first value. Readings
+	// are ordered as LatestMeterReading orders them, so a reset that shares an
+	// observed_at with the reading before it still comes after that reading.
 	MeterUsageRate(ctx context.Context, arg MeterUsageRateParams) (MeterUsageRateRow, error)
 	// The schedule dates of this revision that a moved occurrence came from. The
 	// occurrence still stands for that date, so projection must not fill it.

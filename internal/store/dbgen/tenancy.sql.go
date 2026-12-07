@@ -2040,26 +2040,34 @@ func (q *Queries) MeterReadingAt(ctx context.Context, arg MeterReadingAtParams) 
 
 const meterUsageRate = `-- name: MeterUsageRate :one
 WITH live AS (
-    SELECT r.value, r.observed_at
+    SELECT r.id, r.value, r.observed_at, r.recorded_at, r.reset_from
     FROM meter_readings r
     WHERE r.household_id = $1 AND r.meter_id = $2
       AND r.observed_at >= $3::timestamptz
-      AND r.reset_from IS NULL
       AND NOT EXISTS (SELECT 1 FROM meter_readings c WHERE c.supersedes_id = r.id)
-), bounds AS (
-    SELECT
-        min(observed_at) AS first_at,
-        max(observed_at) AS last_at,
-        count(*)::bigint AS samples
-    FROM live
+), series AS (
+    SELECT l.value, l.observed_at, l.recorded_at, l.id
+    FROM live l
+    WHERE NOT EXISTS (
+        SELECT 1 FROM live reset
+        WHERE reset.reset_from IS NOT NULL
+          AND (reset.observed_at, reset.recorded_at, reset.id) > (l.observed_at, l.recorded_at, l.id)
+    )
+), first_point AS (
+    SELECT value, observed_at FROM series
+    ORDER BY observed_at, recorded_at, id
+    LIMIT 1
+), last_point AS (
+    SELECT value, observed_at FROM series
+    ORDER BY observed_at DESC, recorded_at DESC, id DESC
+    LIMIT 1
 )
 SELECT
-    b.samples,
-    COALESCE(
-        (SELECT value FROM live WHERE observed_at = b.last_at LIMIT 1)
-      - (SELECT value FROM live WHERE observed_at = b.first_at LIMIT 1), 0)::numeric AS delta,
-    COALESCE(EXTRACT(EPOCH FROM (b.last_at - b.first_at)) / 86400.0, 0)::float8 AS days
-FROM bounds b
+    (SELECT count(*) FROM series)::bigint AS samples,
+    COALESCE((SELECT value FROM last_point) - (SELECT value FROM first_point), 0)::numeric AS delta,
+    COALESCE(EXTRACT(EPOCH FROM (
+        (SELECT observed_at FROM last_point) - (SELECT observed_at FROM first_point)
+    )) / 86400.0, 0)::float8 AS days
 `
 
 type MeterUsageRateParams struct {
@@ -2075,9 +2083,12 @@ type MeterUsageRateRow struct {
 }
 
 // Average advance per day over the window, used to forecast when a threshold
-// will be crossed. Readings that were superseded by a correction are excluded,
-// and a reset breaks the series because the counter went backwards for a
-// reason that is not usage.
+// will be crossed. Readings that were superseded by a correction are excluded.
+// A reset starts a new series, because the counter went backwards for a reason
+// that is not usage. The series runs from the latest reset in the window, that
+// reading included, because it holds the new counter's first value. Readings
+// are ordered as LatestMeterReading orders them, so a reset that shares an
+// observed_at with the reading before it still comes after that reading.
 func (q *Queries) MeterUsageRate(ctx context.Context, arg MeterUsageRateParams) (MeterUsageRateRow, error) {
 	row := q.db.QueryRow(ctx, meterUsageRate, arg.HouseholdID, arg.MeterID, arg.Since)
 	var i MeterUsageRateRow
