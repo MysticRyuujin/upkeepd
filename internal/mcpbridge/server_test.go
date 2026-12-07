@@ -179,8 +179,12 @@ func TestPlainHTTPNeedsLoopbackOrOptIn(t *testing.T) {
 func TestLoopbackDialRefusesOtherAddresses(t *testing.T) {
 	// The address is refused before a connection is attempted, so this needs
 	// no network.
-	if conn, err := dialLoopback(context.Background(), "tcp", "1.1.1.1:80"); err == nil {
+	conn, err := dialLoopback(context.Background(), "tcp", "1.1.1.1:80")
+	if err == nil {
 		conn.Close()
 		t.Fatal("dialed a public address for a loopback URL")
+	}
+	if !strings.Contains(err.Error(), "no loopback address") {
+		t.Fatalf("refused for another reason: %v", err)
 	}
 }

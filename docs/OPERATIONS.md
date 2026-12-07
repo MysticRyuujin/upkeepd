@@ -118,8 +118,8 @@ docker run --rm --network upkeepd_default \
   -e PGPASSWORD \
   -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
   -e UPKEEPD_DATA_OWNER=65532:65532 \
-  postgres:18 /scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz
-docker compose start upkeepd
+  postgres:18 /scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz &&
+  docker compose start upkeepd
 ```
 
 On a new host, run `docker compose up -d` and then `docker compose stop

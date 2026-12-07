@@ -83,7 +83,7 @@ values from `openssl rand -hex 24`. Then start the stack:
 
 ```sh
 cp .env.example .env
-openssl rand -hex 24   # run once for each password
+# Edit .env: set UPKEEPD_BASE_URL, POSTGRES_ADMIN_PASSWORD and UPKEEPD_DB_PASSWORD.
 docker compose up -d
 ```
 

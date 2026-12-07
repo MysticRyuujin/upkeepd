@@ -77,7 +77,7 @@ chmod -R u=rwX,go= "$STAGE"
 if [ "$(id -u)" -eq 0 ]; then
     # Upkeepd runs as a non-root user that could not read files left owned by
     # root. A fresh volume is owned by root itself, so the owner can be given.
-    chown -R "${UPKEEPD_DATA_OWNER:-$(stat -c '%u:%g' "$DATA_DIR")}" "$STAGE"
+    chown -R "${UPKEEPD_DATA_OWNER:-$(stat -c '%u:%g' "$DATA_DIR" 2>/dev/null || stat -f '%u:%g' "$DATA_DIR")}" "$STAGE"
 fi
 
 echo "saving the current database..."
@@ -96,7 +96,7 @@ Stop Upkeepd before either of these. Set PGPASSWORD to the admin password.
 To roll back to the state before the restore:
 
   pg_restore --clean --if-exists --single-transaction --exit-on-error \\
-      --dbname '$ADMIN_URL' '$SAVED/upkeepd.dump'
+      --dbname '$ADMIN_URL' '$SAVED/upkeepd.dump' &&
   for item in ${ITEMS[*]}; do
       if [ -e '$SAVED'/\$item ]; then
           rm -rf '$DATA_DIR'/\$item && mv '$SAVED'/\$item '$DATA_DIR'/\$item
@@ -200,11 +200,21 @@ END
 SQL
 
 LIVE_CHANGE=1
-if ! psql -v ON_ERROR_STOP=1 --single-transaction --quiet \
-    --dbname "$ADMIN_URL" --file "$WORK/restore.sql" >/dev/null; then
+status=0
+psql -v ON_ERROR_STOP=1 --single-transaction --quiet \
+    --dbname "$ADMIN_URL" --file "$WORK/restore.sql" >/dev/null || status=$?
+# Status 3 is an error the server reported, so the transaction rolled back. Any
+# other failure can be a lost connection after the commit, so the recovery
+# files stay.
+if [ "$status" -eq 3 ]; then
     rm -rf "$STAGE" "$SAVED"
     echo "restore.sh: the database restore failed and was rolled back." >&2
     echo "            The database, the files and the instance secret are unchanged." >&2
+    exit 1
+elif [ "$status" -ne 0 ]; then
+    echo "restore.sh: psql exited with status $status before it confirmed the restore." >&2
+    echo "            The database may or may not be restored. Check it, then follow" >&2
+    echo "            $SAVED/RECOVERY.txt." >&2
     exit 1
 fi
 

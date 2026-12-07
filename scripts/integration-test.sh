@@ -57,7 +57,9 @@ wait_until 30 "the upkeepd role" app_role_exists
 # the requests are well formed, which is where CalDAV clients usually go wrong.
 # CI needs these tests, so a missing server fails the run unless the skip is
 # asked for.
-if docker run -d --name "$CALDAV_CONTAINER" \
+if [ "${UPKEEPD_SKIP_CALDAV:-}" = 1 ]; then
+    echo "note: UPKEEPD_SKIP_CALDAV=1, CalDAV live tests will skip" >&2
+elif docker run -d --name "$CALDAV_CONTAINER" \
     -p "127.0.0.1:$CALDAV_PORT:5232" \
     -v "$ROOT/deploy/radicale/config:/config/config:ro" \
     -v "$ROOT/deploy/radicale/users:/config/users:ro" \
@@ -79,8 +81,6 @@ if docker run -d --name "$CALDAV_CONTAINER" \
     export TEST_CALDAV_URL="http://127.0.0.1:$CALDAV_PORT/"
     export TEST_CALDAV_USER=upkeepd
     export TEST_CALDAV_PASSWORD=upkeepd
-elif [ "${UPKEEPD_SKIP_CALDAV:-}" = 1 ]; then
-    echo "note: could not start Radicale, CalDAV live tests will skip (UPKEEPD_SKIP_CALDAV=1)" >&2
 else
     echo "integration-test.sh: could not start Radicale. Set UPKEEPD_SKIP_CALDAV=1 to skip the CalDAV live tests." >&2
     exit 1

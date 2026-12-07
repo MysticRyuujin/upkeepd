@@ -158,8 +158,8 @@ code=$(curl -sS -o "$TMP/page.html" -w '%{http_code}' "$BASE/d/$TOKEN")
 [ "$code" = "200" ] || fail "GET on the completion link returned $code"
 grep -q "Mark this done?" "$TMP/page.html" || fail "no confirmation page rendered"
 # Follow it again the way a link scanner would. Still nothing may change.
-curl -sS -o /dev/null "$BASE/d/$TOKEN"
-grep -q "Already done" "$TMP/page.html" && fail "a GET completed the occurrence"
+curl -sS -o "$TMP/page2.html" "$BASE/d/$TOKEN"
+grep -q "Already done" "$TMP/page2.html" && fail "a GET completed the occurrence"
 echo "GET renders a confirmation and changes nothing"
 
 echo "== completion link: POST completes, replay is harmless =="
