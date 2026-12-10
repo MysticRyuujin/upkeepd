@@ -90,6 +90,13 @@ func (g *Google) SyncTasks(
 	if err := g.pushTasks(ctx, log, client, account, listID, &res); err != nil {
 		return res, err
 	}
+
+	// The calendar push ran earlier in this pass, before the completion above
+	// existed. Marking the kept event now saves a whole sync interval with the
+	// chore ticked on the phone but still outstanding on the calendar.
+	if err := g.pushCompletions(ctx, log, client, account, &res); err != nil {
+		return res, err
+	}
 	return res, nil
 }
 

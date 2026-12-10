@@ -305,7 +305,8 @@ func TestCompletedEventIsMarkedDoneAndNotCancelled(t *testing.T) {
 		}
 	}
 
-	if len(patches) != 1 || patches[0].Summary != completedSummary("Descale the kettle") {
+	if len(patches) != 1 || patches[0].Summary != completedSummary("Descale the kettle") ||
+		patches[0].ColorID != completedColorID {
 		t.Fatalf("patches = %+v, want one that marks the event done", patches)
 	}
 	for _, call := range fake.calls() {
@@ -534,5 +535,65 @@ func TestScheduleEditProjectsTheDateOfAMovedOccurrence(t *testing.T) {
 	}
 	if n := liveAt(f.unresolved(t, task.ID), first.DueAt.Time); n != 1 {
 		t.Errorf("%d occurrences on the rule's date in the new revision, want 1", n)
+	}
+}
+
+// A chore ticked off in Google Tasks is pulled after the calendar push of the
+// same pass. Its event must still be marked done on that pass, not left
+// outstanding until the next one.
+func TestTasksCompletionMarksTheEventOnTheSamePass(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar, google.ScopeTasks)
+	ctx := context.Background()
+	task := f.oneTimeTask(t, "Flush the water heater")
+	occ := f.unresolved(t, task.ID)[0]
+
+	var mu sync.Mutex
+	var eventPatches []google.Event
+	completedInTasks := false
+	fake.handle = func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/tasks/lists/list-1/tasks" && completedInTasks:
+			_ = json.NewEncoder(w).Encode(google.TaskPage{Items: []google.Task{{
+				ID:        "gtask-1",
+				Notes:     google.TaskMarker + occ.ID.String(),
+				Status:    "completed",
+				Completed: f.clock.Now().Format(time.RFC3339),
+			}}})
+			return true
+		case r.Method == http.MethodPatch && !strings.HasPrefix(r.URL.Path, "/tasks/"):
+			raw, _ := io.ReadAll(r.Body)
+			var event google.Event
+			_ = json.Unmarshal(raw, &event)
+			eventPatches = append(eventPatches, event)
+			_, _ = w.Write(raw)
+			return true
+		case r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/tasks/"):
+			_, _ = io.Copy(w, r.Body)
+			return true
+		}
+		return false
+	}
+
+	if _, err := g.Push(ctx, discardLog(), account); err != nil {
+		t.Fatalf("Push: %v", err)
+	}
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("first SyncTasks: %v", err)
+	}
+
+	mu.Lock()
+	completedInTasks = true
+	mu.Unlock()
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("SyncTasks with the completion: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(eventPatches) != 1 || eventPatches[0].Summary != completedSummary("Flush the water heater") ||
+		eventPatches[0].ColorID != completedColorID {
+		t.Fatalf("event patches = %+v, want the event marked done on this pass", eventPatches)
 	}
 }

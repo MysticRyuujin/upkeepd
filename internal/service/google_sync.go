@@ -691,11 +691,12 @@ func (g *Google) pushCompletions(
 				Status: "completed",
 			})
 		} else {
-			// An event has no completed state, so the title carries it. A
-			// patch rather than an update, so anything the user added to the
-			// event on their side survives.
+			// An event has no completed state, so the title and a muted color
+			// carry it. A patch rather than an update, so anything the user
+			// added to the event on their side survives.
 			_, err = client.PatchEvent(ctx, mapping.CalendarID, mapping.ExternalID, google.Event{
 				Summary: completedSummary(mapping.TaskTitle),
+				ColorID: completedColorID,
 			})
 		}
 		if err != nil {
@@ -721,6 +722,10 @@ func (g *Google) pushCompletions(
 
 // completedPrefix marks an event done in the only field a calendar grid shows.
 const completedPrefix = "\u2713 "
+
+// completedColorID is Graphite, the grey Google uses for past and declined
+// events, so a done chore recedes beside the ones still to do.
+const completedColorID = "8"
 
 func completedSummary(title string) string {
 	if strings.HasPrefix(title, completedPrefix) {

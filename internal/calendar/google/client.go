@@ -212,9 +212,11 @@ type Event struct {
 	// state: cancelled means deleted, not done.
 	Status       string `json:"status,omitempty"`
 	Transparency string `json:"transparency,omitempty"`
-	ICalUID      string `json:"iCalUID,omitempty"`
-	Updated      string `json:"updated,omitempty"`
-	ETag         string `json:"etag,omitempty"`
+	// ColorID picks one of the calendar's fixed event colors, "1" to "11".
+	ColorID string `json:"colorId,omitempty"`
+	ICalUID string `json:"iCalUID,omitempty"`
+	Updated string `json:"updated,omitempty"`
+	ETag    string `json:"etag,omitempty"`
 	// ExtendedProperties carries the private marker that identifies an event
 	// as one Upkeepd owns, so reconciliation can tell it from a user's own.
 	ExtendedProperties *ExtendedProperties `json:"extendedProperties,omitempty"`

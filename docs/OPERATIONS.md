@@ -502,8 +502,10 @@ fails and runs again later with a longer wait each time. Upkeepd disconnects
 an account only when Google rejects the grant or reports a missing permission.
 
 A completed chore keeps its event, with a check mark in front of the title.
-Upkeepd keeps the event of the latest completion of each task and deletes the
-older ones.
+Upkeepd also sets the event color to Graphite (grey), so done chores stand
+back from open ones. A chore ticked off in Google Tasks is marked on the same
+sync. Upkeepd keeps the event of the latest completion of each task and
+deletes the older ones.
 
 Events always go to a calendar of their own, named **Upkeepd**, never to the
 account's primary calendar. An account that starts with Tasks only gets that
