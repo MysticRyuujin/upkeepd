@@ -340,7 +340,9 @@ function EntryRow({
           </span>
         </button>
 
-        <div className="flex shrink-0 items-center gap-1 sm:gap-3">
+        {/* Above the row's focus overlay, which spans the whole row and
+            would otherwise take every click on the actions. */}
+        <div className="relative z-10 flex shrink-0 items-center gap-1 sm:gap-3">
           <span className="tnum hidden tabular-nums text-xs whitespace-nowrap text-ink-muted sm:block">
             {due}
           </span>
