@@ -58,6 +58,7 @@ jobs:
         if: matrix.language == 'go'
         with:
           go-version: "1.27"
+          check-latest: true
           cache: true
 
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5

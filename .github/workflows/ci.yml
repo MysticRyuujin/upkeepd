@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
+          check-latest: true
           cache: true
 
       - name: Format
@@ -58,6 +59,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
+          check-latest: true
           cache: true
 
       # Uses the same Postgres role the compose stack creates, so row-level
@@ -82,6 +84,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
+          check-latest: true
           cache: true
       # Reports only vulnerabilities in code the binary can reach, so a hit
       # here is worth acting on rather than triaging.
@@ -121,6 +124,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
+          check-latest: true
           cache: true
       # The sqlc output is checked in, so a query change without a regen
       # silently drifts from what is reviewed. Regenerate with the pinned
