@@ -392,7 +392,7 @@ func (g *Google) applyTask(
 		})
 	}
 	if !task.Done() {
-		return nil
+		return g.applyTaskMove(ctx, log, account, task)
 	}
 
 	if err := checkNotRevoked(ctx, g.db, account); err != nil {
@@ -453,4 +453,70 @@ func taskPayloadHash(t google.Task) []byte {
 		t.Title, t.Notes, t.Status, t.Due,
 	}, "\x00")))
 	return sum[:]
+}
+
+// applyTaskMove honours a new due date set on the task, as a reschedule of
+// that one occurrence, exactly as a moved calendar event is.
+//
+// Tasks keeps only a date, so the occurrence keeps its time of day. The push
+// writes the occurrence's own date, never one rolled onto today, so the
+// comparison is with the stored due date.
+func (g *Google) applyTaskMove(
+	ctx context.Context,
+	log *slog.Logger,
+	account dbgen.CalendarAccount,
+	task google.Task,
+) error {
+	dueAt, err := time.Parse(time.RFC3339, task.Due)
+	if err != nil {
+		return nil
+	}
+	due := dueAt.UTC().Format("2006-01-02")
+
+	return g.db.InHousehold(ctx, account.HouseholdID, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+
+		if err := stopIfRevoked(ctx, q, account); err != nil {
+			return err
+		}
+
+		mapping, err := q.GetExternalEventByID(ctx, dbgen.GetExternalEventByIDParams{
+			AccountID: account.ID, ExternalID: task.ID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if mapping.OccurrenceID == nil || mapping.CompletedAt.Valid {
+			return nil
+		}
+		// The task exactly as Upkeepd last wrote it is not a move, whatever
+		// the occurrence says now. A reschedule made in Upkeepd is pushed only
+		// after this pull, and reading the old date back as the user's choice
+		// would undo it.
+		if mapping.PayloadHash != nil &&
+			bytes.Equal(taskPayloadHash(google.Task{
+				Title: task.Title, Notes: task.Notes, Status: task.Status, Due: task.Due,
+			}), mapping.PayloadHash) {
+			return nil
+		}
+
+		occ, err := q.GetOccurrence(ctx, dbgen.GetOccurrenceParams{
+			HouseholdID: account.HouseholdID, ID: *mapping.OccurrenceID,
+		})
+		if err != nil {
+			return err
+		}
+		if domain.OccurrenceState(occ.State).IsResolved() {
+			return nil
+		}
+
+		start, moved := remoteMove(google.Event{Start: google.EventTime{Date: due}}, occ)
+		if !moved {
+			return nil
+		}
+		return rescheduleFromRemote(ctx, log, tx, account, occ, mapping, start)
+	})
 }

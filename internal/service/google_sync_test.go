@@ -597,3 +597,105 @@ func TestTasksCompletionMarksTheEventOnTheSamePass(t *testing.T) {
 		t.Fatalf("event patches = %+v, want the event marked done on this pass", eventPatches)
 	}
 }
+
+// tasksFake serves the Tasks list with whatever task the test sets, and keeps
+// the last task Upkeepd wrote so a test can hand it back changed or unchanged.
+type tasksFake struct {
+	mu      sync.Mutex
+	written google.Task
+	listed  *google.Task
+}
+
+func (tf *tasksFake) handle(w http.ResponseWriter, r *http.Request) bool {
+	tf.mu.Lock()
+	defer tf.mu.Unlock()
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/tasks/lists/list-1/tasks" && tf.listed != nil:
+		_ = json.NewEncoder(w).Encode(google.TaskPage{Items: []google.Task{*tf.listed}})
+		return true
+	case (r.Method == http.MethodPost || r.Method == http.MethodPatch) && strings.HasPrefix(r.URL.Path, "/tasks/lists/list-1/tasks"):
+		var task google.Task
+		_ = json.NewDecoder(r.Body).Decode(&task)
+		task.ID = "gtask-1"
+		tf.written = task
+		_ = json.NewEncoder(w).Encode(task)
+		return true
+	}
+	return false
+}
+
+func (tf *tasksFake) list(task google.Task) {
+	tf.mu.Lock()
+	defer tf.mu.Unlock()
+	tf.listed = &task
+}
+
+func (tf *tasksFake) lastWritten() google.Task {
+	tf.mu.Lock()
+	defer tf.mu.Unlock()
+	return tf.written
+}
+
+// A due date the user changes in Google Tasks reschedules that occurrence, as
+// a moved calendar event does, and keeps its time of day.
+func TestMovedGoogleTaskReschedulesTheOccurrence(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeTasks)
+	ctx := context.Background()
+	task := f.oneTimeTask(t, "Replace the air filter")
+	occ := f.unresolved(t, task.ID)[0]
+
+	tf := &tasksFake{}
+	fake.handle = tf.handle
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("first SyncTasks: %v", err)
+	}
+
+	moved := tf.lastWritten()
+	moved.Due = google.DueDate(dueDateIn(occ).AddDate(0, 0, 1))
+	tf.list(moved)
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("SyncTasks with the move: %v", err)
+	}
+
+	got := f.unresolved(t, task.ID)[0]
+	if want := occ.DueAt.Time.AddDate(0, 0, 1); !got.DueAt.Time.Equal(want) {
+		t.Errorf("due = %s, want the day after, at the same time: %s", got.DueAt.Time, want)
+	}
+	if tf.lastWritten().Due != moved.Due {
+		t.Errorf("task written back with due %s, want the moved date %s", tf.lastWritten().Due, moved.Due)
+	}
+}
+
+// The task as Upkeepd last wrote it is not a move. A reschedule made in
+// Upkeepd reaches Tasks only after the pull, and the pull must not read the
+// old date back as the user's choice.
+func TestUnchangedGoogleTaskDoesNotUndoALocalReschedule(t *testing.T) {
+	f, g, fake, account := googleSyncFixture(t, google.ScopeTasks)
+	ctx := context.Background()
+	task := f.oneTimeTask(t, "Replace the air filter")
+	occ := f.unresolved(t, task.ID)[0]
+
+	tf := &tasksFake{}
+	fake.handle = tf.handle
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("first SyncTasks: %v", err)
+	}
+
+	if err := f.db.InHousehold(ctx, f.household, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE task_occurrences
+			SET due_at = due_at + interval '2 days', due_local = due_local + interval '2 days'
+			WHERE id = $1`, occ.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("reschedule locally: %v", err)
+	}
+
+	tf.list(tf.lastWritten())
+	if _, err := g.SyncTasks(ctx, discardLog(), account, false); err != nil {
+		t.Fatalf("SyncTasks: %v", err)
+	}
+
+	if got, want := f.unresolved(t, task.ID)[0].DueAt.Time, occ.DueAt.Time.AddDate(0, 0, 2); !got.Equal(want) {
+		t.Errorf("due = %s, want the local reschedule kept: %s", got, want)
+	}
+}

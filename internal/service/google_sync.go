@@ -564,43 +564,57 @@ func (g *Google) applyRemote(
 		if !moved {
 			return nil
 		}
+		return rescheduleFromRemote(ctx, log, tx, account, occ, mapping, start)
+	})
+}
 
-		log.Info("remote reschedule",
-			"occurrence", occ.ID, "from", occ.DueAt.Time, "to", start)
+// rescheduleFromRemote stores a move the user made at the provider, to one
+// occurrence only.
+func rescheduleFromRemote(
+	ctx context.Context,
+	log *slog.Logger,
+	tx pgx.Tx,
+	account dbgen.CalendarAccount,
+	occ dbgen.TaskOccurrence,
+	mapping dbgen.ExternalEvent,
+	start time.Time,
+) error {
+	log.Info("remote reschedule",
+		"occurrence", occ.ID, "surface", mapping.CalendarID,
+		"from", occ.DueAt.Time, "to", start)
 
-		windowEnd := occ.WindowEndAt
-		if windowEnd.Valid {
-			windowEnd.Time = windowEnd.Time.Add(start.Sub(occ.DueAt.Time))
-		}
-		// In a savepoint, because a refused move must leave the transaction
-		// usable for the statement that answers it.
-		err = attempt(ctx, tx, func(q *dbgen.Queries) error {
-			_, err := q.RescheduleOccurrence(ctx, dbgen.RescheduleOccurrenceParams{
-				HouseholdID: account.HouseholdID,
-				ID:          occ.ID,
-				DueAt:       pgtype.Timestamptz{Time: start, Valid: true},
-				// The wall clock in the occurrence's own zone, the way the
-				// projector stores it. The UTC reading is a different clock,
-				// and every local-date view would read it as such.
-				DueLocal:    localStamp(start, occ.DueTimezone),
-				WindowEndAt: windowEnd,
-			})
-			return err
+	windowEnd := occ.WindowEndAt
+	if windowEnd.Valid {
+		windowEnd.Time = windowEnd.Time.Add(start.Sub(occ.DueAt.Time))
+	}
+	// In a savepoint, because a refused move must leave the transaction
+	// usable for the statement that answers it.
+	err := attempt(ctx, tx, func(q *dbgen.Queries) error {
+		_, err := q.RescheduleOccurrence(ctx, dbgen.RescheduleOccurrenceParams{
+			HouseholdID: account.HouseholdID,
+			ID:          occ.ID,
+			DueAt:       pgtype.Timestamptz{Time: start, Valid: true},
+			// The wall clock in the occurrence's own zone, the way the
+			// projector stores it. The UTC reading is a different clock,
+			// and every local-date view would read it as such.
+			DueLocal:    localStamp(start, occ.DueTimezone),
+			WindowEndAt: windowEnd,
 		})
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, integrityViolationClass) {
-			// The move cannot be stored, most often because the chore already
-			// has an occurrence at that time. Retrying fails the same way, so
-			// the sync goes on, and the cleared hash makes the next push put
-			// the event back on its real date.
-			log.Warn("remote reschedule refused",
-				"occurrence", occ.ID, "to", start, "error", err)
-			return q.ClearExternalEventPayloadHash(ctx, dbgen.ClearExternalEventPayloadHashParams{
-				HouseholdID: account.HouseholdID, ID: mapping.ID,
-			})
-		}
 		return err
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, integrityViolationClass) {
+		// The move cannot be stored, most often because the chore already
+		// has an occurrence at that time. Retrying fails the same way, so
+		// the sync goes on, and the cleared hash makes the next push put
+		// the entry back on its real date.
+		log.Warn("remote reschedule refused",
+			"occurrence", occ.ID, "to", start, "error", err)
+		return dbgen.New(tx).ClearExternalEventPayloadHash(ctx, dbgen.ClearExternalEventPayloadHashParams{
+			HouseholdID: account.HouseholdID, ID: mapping.ID,
+		})
+	}
+	return err
 }
 
 // integrityViolationClass begins every SQLSTATE for a constraint a write

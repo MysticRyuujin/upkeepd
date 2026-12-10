@@ -127,8 +127,8 @@ A completion link's GET renders a confirmation page. POST records the action.
 Retiring an occurrence revokes its completion links and marks provider events for removal.
 
 Google Calendar and Tasks use an OAuth client configured for the instance.
-Upkeepd writes events and tasks to Google. It reads back an event that is moved and a task that is ticked.
-A moved event moves that one occurrence. The occurrence records the date the schedule gave, and projection does not fill that date again.
+Upkeepd writes events and tasks to Google. It reads back an event or a task that is moved, and a task that is ticked.
+A moved event or task moves that one occurrence. A task has only a date, so the occurrence keeps its time of day. The occurrence records the date the schedule gave, and projection does not fill that date again.
 CalDAV connections store the user's provider credential encrypted under the instance secret.
 Upkeepd writes events to a CalDAV calendar and writes over an edit made on the server.
 Tests point the Google client at a stub server through `google.Endpoints`. See [known issues](KNOWN_ISSUES.md) for open defects.

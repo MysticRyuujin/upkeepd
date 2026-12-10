@@ -180,7 +180,7 @@ Snooze does not move the due date or change the recurrence rule.
 
 Read meters and recent readings before adding a value.
 A reading forecasts each task on that meter again. Read the agenda afterward: an occurrence can have a new ID and date.
-An occurrence with `moved_from_local` was moved in Google Calendar. It keeps its date, and the schedule does not fill the old date again.
+An occurrence with `moved_from_local` was moved in Google Calendar or Google Tasks. It keeps its date, and the schedule does not fill the old date again.
 A lower cumulative reading can require `confirm_reset`. Confirm a reset only when the user reports one.
 
 ## Results, retries, and limits

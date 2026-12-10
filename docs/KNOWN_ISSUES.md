@@ -83,7 +83,7 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 - **An import does not keep a meter baseline or a calendar move.**
   An imported meter task with no completion counts from the latest imported
-  reading. An occurrence that was moved in Google Calendar returns to the date
+  reading. An occurrence that was moved in Google Calendar or Google Tasks returns to the date
   its schedule gives.
 
 - **A CalDAV object deleted on the server can stay deleted.**

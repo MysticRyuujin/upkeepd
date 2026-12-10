@@ -50,8 +50,8 @@ Proton Calendar, or any CalDAV server.
 - Installable PWA with an agenda grouped by what is actually late, a month
   calendar, and a dark theme that follows your system
 - Published ICS feeds every calendar can subscribe to, Proton included
-- Two-way sync with Google Calendar and Google Tasks: move an event to
-  reschedule a chore, tick a task to complete it
+- Two-way sync with Google Calendar and Google Tasks: move an event or a
+  task to reschedule a chore, tick a task to complete it
 - Events written to CalDAV servers including Nextcloud, Fastmail, Radicale,
   and iCloud. Upkeepd owns those events and writes over edits made on the
   server
