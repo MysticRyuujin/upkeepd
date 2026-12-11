@@ -15,4 +15,4 @@
 - [ ] Regression test added for a fix
 - [ ] OpenAPI and LLM docs updated if API behavior changed
 - [ ] Screenshots added for visible UI changes
-- [ ] `CHANGELOG.md` updated under `## Unreleased` for a user-visible change
+- [ ] A label set: `enhancement`, `bug`, `security` or `dependencies`
