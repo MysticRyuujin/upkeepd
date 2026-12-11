@@ -16,7 +16,7 @@ type Parsed struct {
 	// client chose to express it.
 	Completed bool
 	// Cancelled is true for STATUS:CANCELLED. A cancellation is not a
-	// completion: somebody clearing their calendar has not done the chore.
+	// completion: somebody clearing their calendar has not done the task.
 	Cancelled bool
 }
 
@@ -53,7 +53,7 @@ func Parse(data string) Parsed {
 			}
 		case "PERCENT-COMPLETE":
 			// Done means done. Half finished is not finished, and treating any
-			// non-zero value as a completion closes chores nobody completed.
+			// non-zero value as a completion closes tasks nobody completed.
 			if strings.TrimSpace(value) == "100" {
 				out.Completed = true
 			}

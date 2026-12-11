@@ -373,7 +373,7 @@ func (c *Client) ListCalendars(ctx context.Context) ([]CalendarListEntry, error)
 
 // CreateCalendar makes a calendar of Upkeepd's own.
 //
-// Chores go in their own calendar by default so they never mix into somebody's
+// Tasks go in their own calendar by default so they never mix into somebody's
 // work calendar, and so the whole lot can be hidden with one toggle.
 func (c *Client) CreateCalendar(ctx context.Context, summary, timezone string) (CalendarListEntry, error) {
 	var out CalendarListEntry

@@ -1,6 +1,6 @@
 # Upkeepd
 
-A free, self-hosted tracker for the recurring chores and maintenance of
+A free, self-hosted tracker for the recurring tasks and maintenance of
 everyday life. Home, vehicles, appliances, pets.
 
 Upkeepd is **not another calendar to manage**. It owns your recurring tasks
@@ -13,8 +13,8 @@ and projects them into the calendar you already use.
 
 ## Why it exists
 
-Calendars are good at appointments and bad at chores. An appointment happens
-at a fixed time. A chore is different:
+Calendars are good at appointments and bad at tasks. An appointment happens
+at a fixed time. A task is different:
 
 - The oil change is due 6 months after you _actually_ did it, not 6 months
   after you meant to.
@@ -42,7 +42,7 @@ Proton Calendar, or any CalDAV server.
 - Meters, so a car or a water heater is a first-class thing, with reading
   corrections and rollover handling
 - Households with invitations by email, editable roles, and shared assignable
-  chores. Invitations need an SMTP relay. A household is who you share with,
+  tasks. Invitations need an SMTP relay. A household is who you share with,
   not where a thing is: locations are assets, and one agenda covers all of
   them
 - Profiles with a name, an address, and a picture, pulled from your identity
@@ -51,11 +51,11 @@ Proton Calendar, or any CalDAV server.
   calendar, and a dark theme that follows your system
 - Published ICS feeds every calendar can subscribe to, Proton included
 - Two-way sync with Google Calendar and Google Tasks: move an event or a
-  task to reschedule a chore, tick a task to complete it
+  Google Task to reschedule a task, tick a Google Task to complete it
 - Events written to CalDAV servers including Nextcloud, Fastmail, Radicale,
   and iCloud. Upkeepd owns those events and writes over edits made on the
   server
-- Complete a chore straight from your calendar
+- Complete a task straight from your calendar
 - Local accounts with TOTP set up by QR code, backed by recovery codes and,
   if you want it, a code by email that you can switch off per account;
   passkeys and security keys

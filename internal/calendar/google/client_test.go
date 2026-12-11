@@ -144,7 +144,7 @@ func TestDuplicateInsertIsRecoverable(t *testing.T) {
 	}
 
 	// Reading it back is what turns the duplicate into success, rather than
-	// generating a new id and leaving two events for one chore.
+	// generating a new id and leaving two events for one task.
 	got, err := c.GetEvent(context.Background(), "cal", "fixed-id")
 	if err != nil {
 		t.Fatalf("GetEvent: %v", err)
@@ -316,7 +316,7 @@ func TestUpkeepdMarker(t *testing.T) {
 
 func TestCancelledMeansDeletedNotDone(t *testing.T) {
 	// Google has no completed state. Reading "cancelled" as done would mark a
-	// chore complete whenever somebody tidied their calendar.
+	// task complete whenever somebody tidied their calendar.
 	e := Event{Status: "cancelled"}
 	if !e.Cancelled() {
 		t.Error("a cancelled event was not detected")

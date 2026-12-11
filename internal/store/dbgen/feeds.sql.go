@@ -119,7 +119,7 @@ JOIN tasks ON tasks.id = task_occurrences.task_id
 WHERE task_occurrences.household_id = $1
   AND (
       task_occurrences.due_at BETWEEN $2::timestamptz AND $3::timestamptz
-      -- An open chore missed before the window still has an event to keep
+      -- An open task missed before the window still has an event to keep
       -- moving onto today.
       OR ($4::boolean
           AND task_occurrences.state = 'open'

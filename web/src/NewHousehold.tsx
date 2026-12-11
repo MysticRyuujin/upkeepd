@@ -53,7 +53,7 @@ export function NewHousehold({
   return (
     <AuthShell
       title={canCancel ? "Create another household" : "Create a household"}
-      subtitle="A household is who you share chores with, not where they are."
+      subtitle="A household is who you share tasks with, not where they are."
     >
       <Card className="p-5 shadow-e2 sm:p-6">
         <form onSubmit={submit} className="space-y-4">
@@ -72,15 +72,15 @@ export function NewHousehold({
           )}
           <Notice>
             {canCancel
-              ? "A second household is right for a parent's house you look after with a sibling, a place you co-parent from, or a rental you share with a co-owner: the chores are real, but the people are not the same."
-              : "A household is who you share chores with. Your home, your cabin and your car live inside it as assets, so one agenda covers them all."}
+              ? "A second household is right for a parent's house you look after with a sibling, a place you co-parent from, or a rental you share with a co-owner: the tasks are real, but the people are not the same."
+              : "A household is who you share tasks with. Your home, your cabin and your car live inside it as assets, so one agenda covers them all."}
           </Notice>
 
           <Alert>{error}</Alert>
 
           <Field
             label="Name"
-            hint="Whose chores these are: a surname, a household, a team."
+            hint="Whose tasks these are: a surname, a household, a team."
           >
             <input
               className={inputClass}

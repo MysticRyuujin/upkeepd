@@ -136,7 +136,7 @@ SELECT * FROM task_occurrences WHERE household_id = $1 AND id = $2;
 -- The same row, locked for the rest of the transaction. Every state change
 -- reads the current state, decides whether the transition is legal, and then
 -- writes; without the lock two concurrent changes both read 'open' and the
--- second overwrites the first, so a chore can end up snoozed with a
+-- second overwrites the first, so a task can end up snoozed with a
 -- completion row already recorded against it.
 -- name: GetOccurrenceForUpdate :one
 SELECT * FROM task_occurrences
@@ -425,10 +425,10 @@ WHERE task_occurrences.household_id = ANY (sqlc.arg(household_ids)::uuid[])
 ORDER BY task_occurrences.due_at
 LIMIT sqlc.arg(max_rows);
 
--- Recently completed chores, for the agenda and calendar views that offer to
+-- Recently completed tasks, for the agenda and calendar views that offer to
 -- show them. Kept out of ListAgendaAcross deliberately: that query orders
 -- ascending under a row limit, so folding completions in would fill the limit
--- with the oldest ones and push the upcoming chores off the end.
+-- with the oldest ones and push the upcoming tasks off the end.
 -- name: ListCompletedAcross :many
 SELECT sqlc.embed(task_occurrences), sqlc.embed(tasks)
 FROM task_occurrences

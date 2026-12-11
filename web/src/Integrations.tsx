@@ -409,7 +409,7 @@ function FeedsCard({
   onChanged: () => Promise<void>;
   onError: (message: string) => void;
 }) {
-  const [name, setName] = useState("Household chores");
+  const [name, setName] = useState("Household tasks");
   const [actionLinks, setActionLinks] = useState(true);
   const [createdURL, setCreatedURL] = useState("");
   const { confirm, dialog } = useConfirm();
@@ -487,7 +487,7 @@ function FeedsCard({
                     !(await confirm(
                       "Revoke this feed?",
                       `"${feed.name}" stops working immediately. Any calendar ` +
-                        "subscribed to it keeps the chores it already fetched " +
+                        "subscribed to it keeps the tasks it already fetched " +
                         "and never updates again. The URL cannot be reissued.",
                       "Revoke",
                     ))
@@ -513,11 +513,11 @@ function FeedsCard({
   );
 }
 
-/** Which Google surfaces a chore is written to.
+/** Which Google surfaces a task is written to.
  *
  * They are not interchangeable, and the difference is easy to get wrong, so it
  * is spelled out rather than left to a pair of checkboxes. A task carries the
- * tick box Calendar has none of, and ticking it is what completes the chore
+ * tick box Calendar has none of, and ticking it is what completes the task
  * back in Upkeepd without following a link. An event is the only one that can
  * carry a time of day: Google's own apps can put a time on a task, but the
  * Tasks API cannot read or write it, so a task Upkeepd writes is date-only.
@@ -539,7 +539,7 @@ function SurfaceChoice({
     {
       key: "tasks",
       label: "Google Tasks",
-      body: "A real tick box, and ticking it completes the chore here. Shows as a date, with no time of day: the Tasks API cannot set one.",
+      body: "A real tick box, and ticking it completes the task in Upkeepd. Shows as a date, with no time of day: the Tasks API cannot set one.",
     },
     {
       key: "events",
@@ -549,7 +549,7 @@ function SurfaceChoice({
     {
       key: "both",
       label: "Both",
-      body: "The time blocked out and something to tick. Every chore appears twice in Google Calendar.",
+      body: "The time blocked out and something to tick. Every task appears twice in Google Calendar.",
     },
   ];
 

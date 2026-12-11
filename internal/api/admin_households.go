@@ -52,7 +52,7 @@ func (s *Server) handleAdminListHouseholds(w http.ResponseWriter, r *http.Reques
 //
 // Counts, not contents: the screen exists so somebody can decide whether to
 // delete a household or grant it a member, and neither decision needs to know
-// what the chores are.
+// what the tasks are.
 func (s *Server) handleAdminGetHousehold(w http.ResponseWriter, r *http.Request) {
 	sess, _ := CurrentSession(r.Context())
 

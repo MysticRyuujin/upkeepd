@@ -97,7 +97,7 @@ func TestAPITokenCompletionRecordsOwnerAndSource(t *testing.T) {
 	c := newTestServer(t)
 	userID := c.register()
 	hh := c.createHousehold()
-	c.seedTask(hh, "Automation chore")
+	c.seedTask(hh, "Automation task")
 	_, agenda := c.do(http.MethodGet, "/api/v1/agenda", nil)
 	entry := agenda["entries"].([]any)[0].(map[string]any)
 	occID := entry["occurrence"].(map[string]any)["id"].(string)

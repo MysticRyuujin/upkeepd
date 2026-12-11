@@ -88,12 +88,12 @@ The checks were source reading and test runs, not live tests against Google, iCl
 
 - **A CalDAV object deleted on the server can stay deleted.**
   When the server has no sync-collection report, the sync does not detect a
-  deletion, so the event stays deleted while its chore is open.
+  deletion, so the event stays deleted while its task is open.
 
 - **CalDAV sync is write-only for dates and text.**
   An event that is moved or edited on the server is written over at the next
   sync. Upkeepd writes events, not to-dos, so most CalDAV clients cannot mark
-  a chore done. Use the completion link in the event.
+  a task done. Use the completion link in the event.
 
 - **The calendar home on another origin is not tested against iCloud.**
   Upkeepd lets a CalDAV server name a calendar home on another host when the

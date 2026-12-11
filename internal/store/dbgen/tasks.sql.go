@@ -483,7 +483,7 @@ type GetOccurrenceForUpdateParams struct {
 // The same row, locked for the rest of the transaction. Every state change
 // reads the current state, decides whether the transition is legal, and then
 // writes; without the lock two concurrent changes both read 'open' and the
-// second overwrites the first, so a chore can end up snoozed with a
+// second overwrites the first, so a task can end up snoozed with a
 // completion row already recorded against it.
 func (q *Queries) GetOccurrenceForUpdate(ctx context.Context, arg GetOccurrenceForUpdateParams) (TaskOccurrence, error) {
 	row := q.db.QueryRow(ctx, getOccurrenceForUpdate, arg.HouseholdID, arg.ID)
@@ -957,10 +957,10 @@ type ListCompletedAcrossRow struct {
 	Task           Task           `json:"task"`
 }
 
-// Recently completed chores, for the agenda and calendar views that offer to
+// Recently completed tasks, for the agenda and calendar views that offer to
 // show them. Kept out of ListAgendaAcross deliberately: that query orders
 // ascending under a row limit, so folding completions in would fill the limit
-// with the oldest ones and push the upcoming chores off the end.
+// with the oldest ones and push the upcoming tasks off the end.
 func (q *Queries) ListCompletedAcross(ctx context.Context, arg ListCompletedAcrossParams) ([]ListCompletedAcrossRow, error) {
 	rows, err := q.db.Query(ctx, listCompletedAcross,
 		arg.HouseholdIds,

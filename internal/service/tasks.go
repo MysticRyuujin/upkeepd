@@ -711,7 +711,7 @@ func PreviewSchedule(in ScheduleInput, count int, from time.Time) ([]time.Time, 
 // Cancelling the occurrences is not enough on its own. Each one may have a
 // completion link printed into a calendar event and a mapping to that event on
 // a provider Upkeepd cannot reach into, so both have to be retired here or the
-// chore stays in somebody's calendar with a live button on it.
+// task stays in somebody's calendar with a live button on it.
 //
 // The attachment files go the same way an asset's do: the rows are taken by
 // the cascade, which cannot reach the filesystem, so their keys are handed to
@@ -850,7 +850,7 @@ const projectionRefreshBatch = 50
 // ExtendProjections tops up fixed schedules that are running out of dates.
 //
 // Only fixed schedules materialize ahead, and only creating, editing, or
-// closing an occurrence re-runs the projector. A weekly chore nobody completes
+// closing an occurrence re-runs the projector. A weekly task nobody completes
 // therefore reaches the end of its window and vanishes from the agenda, which
 // reads as the task having been deleted. The tick calls this so the window
 // keeps moving whether or not anyone touches the task.
@@ -911,7 +911,7 @@ func (s *Tasks) ExtendProjections(ctx context.Context, log *slog.Logger, househo
 // inside the transaction that made it.
 //
 // Archiving only stamped the task, so its next occurrence stayed planned and
-// every calendar kept showing a chore the user had removed. Archiving now
+// every calendar kept showing a task the user had removed. Archiving now
 // retires the unresolved occurrences, which revokes their completion links and
 // queues their provider events for deletion. Restoring projects the task
 // again, because nothing else would.
@@ -960,7 +960,7 @@ func (s *Tasks) ApplyArchive(
 // RequireAssignee refuses an assignee who is not in the household.
 //
 // The foreign key on the column only says the user exists. Without this a
-// chore could be assigned to somebody in another household, or to a member who
+// task could be assigned to somebody in another household, or to a member who
 // has left, and a feed scoped to that person would then carry it.
 //
 // The membership row is locked until the caller's transaction ends. A removal

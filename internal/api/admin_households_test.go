@@ -286,7 +286,7 @@ func TestGrantDoesNotCoverWhatOutlivesIt(t *testing.T) {
 		{"export the household", http.MethodGet, "/export", nil},
 		// The URL is the credential and a private feed carries completion
 		// links, so one minted during the window still reads the agenda and
-		// ticks chores off long after the window shut.
+		// ticks tasks off long after the window shut.
 		{"create a calendar feed", http.MethodPost, "/feeds",
 			map[string]any{"name": "Borrowed", "scope": "household", "visibility": "private"}},
 	} {

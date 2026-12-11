@@ -12,7 +12,7 @@ import (
 )
 
 // Google Tasks keeps a date and discards the time, so the date has to be the
-// one the user sees. An evening chore in a negative-offset zone is already on
+// one the user sees. An evening task in a negative-offset zone is already on
 // the following day in UTC.
 func TestDueDateInUsesTheOccurrenceZone(t *testing.T) {
 	losAngeles, err := time.LoadLocation("America/Los_Angeles")
@@ -104,7 +104,7 @@ func TestRolledToTodayMovesOnlyOpenOverdueWork(t *testing.T) {
 }
 
 // "Today" is the household's day, not UTC's. At 01:00 UTC it is still the
-// previous evening in Chicago, so a chore due that evening is not late yet.
+// previous evening in Chicago, so a task due that evening is not late yet.
 func TestRolledToTodayUsesTheOccurrenceZone(t *testing.T) {
 	now := time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC) // 19:00 on the 5th in Chicago
 	occ := occurrenceDue(t, "2026-12-05T00:00", true, domain.StateOpen)
@@ -136,7 +136,7 @@ func mustZone(t *testing.T, name string) *time.Location {
 
 // TestRemoteMoveReadsAllDayDatesAsDates pins the drift found in production:
 // an untouched all-day event in Chicago read as moved to the previous
-// evening, and the chore slipped a day earlier on every sync.
+// evening, and the task slipped a day earlier on every sync.
 func TestRemoteMoveReadsAllDayDatesAsDates(t *testing.T) {
 	chicago := mustZone(t, "America/Chicago")
 	allDay := occurrenceDue(t, "2027-03-01T00:00", true, domain.StatePlanned)
@@ -187,8 +187,8 @@ func TestRemoteMoveIgnoresARolledOverdueEvent(t *testing.T) {
 	}
 }
 
-// A chore that is completed or archived is cancelled on purpose. Restoring it
-// because Google holds it as deleted put removed chores back in the calendar.
+// A task that is completed or archived is cancelled on purpose. Restoring it
+// because Google holds it as deleted put removed tasks back in the calendar.
 func TestNeedsRestoreOnlyRevivesLiveChores(t *testing.T) {
 	live := google.Event{Status: "confirmed"}
 	dropped := google.Event{Status: "cancelled"}
@@ -196,10 +196,10 @@ func TestNeedsRestoreOnlyRevivesLiveChores(t *testing.T) {
 		want, held google.Event
 		restore    bool
 	}{
-		"live chore, deleted in Google":   {live, dropped, true},
-		"live chore, present in Google":   {live, live, false},
-		"closed chore, deleted in Google": {dropped, dropped, false},
-		"closed chore, present in Google": {dropped, live, false},
+		"live task, deleted in Google":   {live, dropped, true},
+		"live task, present in Google":   {live, live, false},
+		"closed task, deleted in Google": {dropped, dropped, false},
+		"closed task, present in Google": {dropped, live, false},
 	} {
 		if got := needsRestore(tc.want, tc.held); got != tc.restore {
 			t.Errorf("%s: needsRestore = %v, want %v", name, got, tc.restore)

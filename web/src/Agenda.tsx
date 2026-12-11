@@ -34,7 +34,7 @@ import { bucketOf, type Bucket } from "./occurrenceDates";
  *  above the first. */
 type AgendaScope = "all" | "overdue" | "dated" | "unscheduled";
 
-/** Groups the agenda the way people actually think about chores: what is late,
+/** Groups the agenda the way people actually think about tasks: what is late,
  *  what is today, and what is coming. A flat date-sorted list buries the
  *  overdue items among next month's. */
 const bucketLabels: Record<Bucket, string> = {
@@ -142,7 +142,7 @@ export function Agenda({
         onChange={onFilterChange}
         trailing={
           <Segmented
-            label="Which chores to show"
+            label="Which tasks to show"
             value={scope}
             onChange={setScope}
             options={[
@@ -224,7 +224,7 @@ export function Agenda({
                   showHousehold={showHousehold}
                   onOpen={() => onOpenTask(entry.household_id, entry.task.id)}
                   due={<DueLabel entry={entry} />}
-                  // A done chore is shown for context, not to be acted on.
+                  // A done task is shown for context, not to be acted on.
                   // Offering Complete and Skip beside one invites both.
                   actions={
                     entry.occurrence.state === "completed" ? (
@@ -364,7 +364,7 @@ function EntryRow({
   );
 }
 
-/** Context says where a chore belongs, which is what the old
+/** Context says where a task belongs, which is what the old
  *  household-switching model hid. */
 export function Context({
   entry,

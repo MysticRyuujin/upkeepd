@@ -507,7 +507,7 @@ func nextMeter(s Schedule, h History, after time.Time) (time.Time, error) {
 // It builds the clock reading directly rather than adding to local midnight.
 // Add is absolute-duration arithmetic: on the day the clocks go back that day
 // has 25 hours, so midnight plus nine lands at 08:00, and on the day they go
-// forward it lands at 10:00. A chore set for nine o'clock has to fire at nine
+// forward it lands at 10:00. A task set for nine o'clock has to fire at nine
 // o'clock on every day of the year.
 //
 // DST policy, fixed here so every caller behaves the same:
@@ -530,7 +530,7 @@ func resolveLocal(y int, m time.Month, d int, offset time.Duration, loc *time.Lo
 	// A spring reading inside the gap never happens at all, and time.Date
 	// resolves it backwards: asking for 02:30 on a day that jumps 02:00 to
 	// 03:00 gives 01:30, an hour before the intended time. Push it forward by
-	// however much it fell short. A chore is late rather than early, and it
+	// however much it fell short. A task is late rather than early, and it
 	// stays on its own day.
 	//
 	// The two readings are compared as whole wall-clock values, date included.
@@ -637,7 +637,7 @@ func applySeason(s Schedule, due time.Time) (time.Time, error) {
 
 	// Move to the season opening, this year or next. resolveLocal rather than
 	// adding to midnight: the opening can land on a clock-change day, and a
-	// nine o'clock chore has to stay at nine o'clock.
+	// nine o'clock task has to stay at nine o'clock.
 	year := local.Year()
 	opening := resolveLocal(year, start.month, start.day, s.LocalTime, s.Location)
 	if opening.Before(local) {

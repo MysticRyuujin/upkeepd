@@ -15,7 +15,7 @@ export function zonedDayKey(at: Date, timeZone: string): string {
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
 
-/** A snoozed chore belongs to the day it comes back, not the day it was
+/** A snoozed task belongs to the day it comes back, not the day it was
  *  first due. */
 function placedAt(entry: AgendaEntry): Date {
   const { state, snoozed_until, due_at } = entry.occurrence;
@@ -28,7 +28,7 @@ export function occurrenceDayKey(entry: AgendaEntry): string {
   return zonedDayKey(placedAt(entry), entry.occurrence.due_timezone);
 }
 
-/** Days are compared in the occurrence's zone. An all-day chore is stored as
+/** Days are compared in the occurrence's zone. An all-day task is stored as
  *  midnight there, which is the day before for a viewer further west. */
 export function bucketOf(entry: AgendaEntry, now: Date): Bucket {
   if (entry.occurrence.state === "completed") return "done";
@@ -49,7 +49,7 @@ export function tomorrowLocal(now: Date = new Date()): string {
 }
 
 /** zonedStartOfDay turns a YYYY-MM-DD into the instant that day starts in a
- *  named zone. The agenda and the calendar place a chore by its own zone, so
+ *  named zone. The agenda and the calendar place a task by its own zone, so
  *  the viewer's midnight would land on the day before or after there. */
 export function zonedStartOfDay(date: string, timeZone: string): string {
   const wall = Date.parse(`${date}T00:00:00Z`);

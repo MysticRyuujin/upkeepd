@@ -162,7 +162,7 @@ func (s *Server) householdFromPath(r *http.Request, need dbgen.MemberRole) (uuid
 //     syncing the household outward long after the window closes.
 //   - Creating a calendar feed, for the same reason and more sharply: the URL
 //     is the credential, and a private feed carries completion links, so one
-//     minted during the window can still read the agenda and tick chores off
+//     minted during the window can still read the agenda and tick tasks off
 //     long after the window shut.
 //
 // It gates on real membership, not on the effective role, so an administrator

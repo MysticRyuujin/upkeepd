@@ -49,7 +49,7 @@ const roleLabels: Record<string, string> = {
 const roleHelp: [string, string][] = [
   ["Owner", "Everything, including deleting the household."],
   ["Admin", "Manages members, invitations and integrations."],
-  ["Member", "Does the chores."],
+  ["Member", "Completes tasks."],
 ];
 
 interface MemberRow {
@@ -184,7 +184,7 @@ export function HouseholdPanel({
             <Detail label="Week starts">
               {weekdayNames[household.week_start] ?? "Monday"}
             </Detail>
-            <Detail label="Overdue chores in calendars">
+            <Detail label="Overdue tasks in calendars">
               {household.roll_overdue_events
                 ? "Moved to today"
                 : "Stay on their due date"}
@@ -287,7 +287,7 @@ export function HouseholdPanel({
                           if (
                             !(await confirm(
                               "Remove from this household?",
-                              `${member.user.display_name} will lose access to these chores and assets. Their account is not deleted.`,
+                              `${member.user.display_name} will lose access to these tasks and assets. Their account is not deleted.`,
                               "Remove",
                             ))
                           ) {
@@ -470,8 +470,8 @@ function ConfirmHouseholdDelete({
         <p className="text-sm leading-relaxed text-ink-muted">
           {plural(otherMembers, "other person", "other people")} still{" "}
           {otherMembers === 1 ? "belongs" : "belong"} to{" "}
-          {name || "this household"}, and deleting it would take their chores
-          and history with it.
+          {name || "this household"}, and deleting it would take their tasks and
+          history with it.
         </p>
         <p className="mt-3 text-sm leading-relaxed text-ink-muted">
           Remove them from the member list above, then delete. Removing somebody
@@ -616,14 +616,14 @@ function EditHousehold({
 
       <div>
         <Checkbox
-          label="Move overdue chores to today in calendars"
+          label="Move overdue tasks to today in calendars"
           checked={rollOverdue}
           onChange={(e) => setRollOverdue(e.target.checked)}
         />
         <p className="mt-1 pl-6 text-xs text-ink-faint">
-          A missed chore otherwise stays on the day it was due, in the past.
-          This applies to Google Calendar, CalDAV, and calendar feeds. Google
-          Tasks already shows what is overdue.
+          A missed task otherwise stays on the day it was due, in the past. This
+          applies to Google Calendar, CalDAV, and calendar feeds. Google Tasks
+          already shows what is overdue.
         </p>
       </div>
 
@@ -647,7 +647,7 @@ function EditHousehold({
 /** This household's own record of what was done to it.
  *
  * The entry that matters here is an instance administrator opening the
- * household: they can see its chores for an hour, and this is the only place
+ * household: they can see its tasks for an hour, and this is the only place
  * the household is told. It carries the reason they gave, which is the same
  * text they typed into the administration screen.
  */

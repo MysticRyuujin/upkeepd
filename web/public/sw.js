@@ -1,7 +1,7 @@
 // Upkeepd service worker.
 //
 // Deliberately small. It caches the app shell so the interface opens without a
-// network. It does not cache API responses. Showing a stale chore list is
+// network. It does not cache API responses. Showing a stale task list is
 // worse than showing none, because a task that looks done might not be.
 
 // The app can be mounted under a path, so every check is relative to where

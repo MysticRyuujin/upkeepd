@@ -31,7 +31,7 @@ func TestCalendarStructure(t *testing.T) {
 			t.Errorf("output is missing %q", want)
 		}
 	}
-	// A chore must not make somebody look unavailable for a meeting.
+	// A task must not make somebody look unavailable for a meeting.
 	if !strings.Contains(out, "TRANSP:TRANSPARENT") {
 		t.Error("events are not marked transparent")
 	}

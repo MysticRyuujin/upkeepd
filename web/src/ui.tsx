@@ -902,7 +902,7 @@ export function formatBytes(n: number): string {
 /** formatRelativeDay renders a past date as "today", "yesterday", "5 days ago"
  *  and then as a plain date.
  *
- *  A chore done in the last week is judged by how long ago it was; one done in
+ *  A task done in the last week is judged by how long ago it was; one done in
  *  March is judged by the date. "148 days ago" answers neither question. */
 export function formatRelativeDay(iso: string): string {
   const then = new Date(iso);

@@ -59,7 +59,7 @@ JOIN tasks ON tasks.id = task_occurrences.task_id
 WHERE task_occurrences.household_id = $1
   AND (
       task_occurrences.due_at BETWEEN sqlc.arg(since)::timestamptz AND sqlc.arg(until)::timestamptz
-      -- An open chore missed before the window still has an event to keep
+      -- An open task missed before the window still has an event to keep
       -- moving onto today.
       OR (sqlc.arg(include_open_overdue)::boolean
           AND task_occurrences.state = 'open'

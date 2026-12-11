@@ -70,7 +70,7 @@ const zoneDriftBatch = 200
 // CorrectZoneDrift moves future occurrences back to the wall-clock time the
 // user set, after the time zone database changed.
 //
-// A chore set for 08:00 stays at 08:00 local, so its instant moves. The
+// A task set for 08:00 stays at 08:00 local, so its instant moves. The
 // instant comes from Go's zone data, the data that projected it. Postgres has
 // its own copy, and the two can differ.
 //

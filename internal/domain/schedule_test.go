@@ -586,7 +586,7 @@ func TestTransitionDaysKeepTheWallClock(t *testing.T) {
 }
 
 // The same day through the whole scheduler, not just the helper: a weekly
-// chore must not drift an hour when its due date lands on a transition.
+// task must not drift an hour when its due date lands on a transition.
 func TestFixedScheduleHoldsItsHourAcrossTransitions(t *testing.T) {
 	chicago := mustLoad(t, "America/Chicago")
 	s := Schedule{

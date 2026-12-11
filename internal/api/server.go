@@ -155,7 +155,7 @@ func New(d Deps) (*Server, error) {
 
 			// Completion links. GET renders a confirmation and changes nothing, so
 			// a prefetcher, a mail gateway, or an antivirus scanner following the
-			// URL cannot complete a chore. Only the POST acts.
+			// URL cannot complete a task. Only the POST acts.
 			r.Get("/d/{token}", s.handleCompletionPage)
 			r.Head("/d/{token}", s.handleCompletionPage)
 			r.Post("/d/{token}", s.handleCompletionSubmit)

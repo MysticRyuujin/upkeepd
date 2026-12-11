@@ -48,17 +48,17 @@ func retire(
 	})
 }
 
-// retireCompleted is retire for a chore that was done rather than dropped.
+// retireCompleted is retire for a task that was done rather than dropped.
 //
 // The links are revoked and the tombstone written exactly as for any other
 // retirement, because a completion link must stop working the moment it is
 // used. What differs is the provider: the entry is kept and marked done
-// instead of deleted, so Google carries the record that the chore happened.
+// instead of deleted, so Google carries the record that the task happened.
 // Google Tasks has a real completed state, and a calendar event is what says
 // when the work actually took place.
 //
 // Only the newest completion per task survives. Keeping every one turns a
-// weekly chore into fifty ticked entries a year, which is what made deleting
+// weekly task into fifty ticked entries a year, which is what made deleting
 // them look like the right answer in the first place.
 func retireCompleted(
 	ctx context.Context,

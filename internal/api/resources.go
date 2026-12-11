@@ -563,7 +563,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 
 		out := map[string]any{"task": task, "occurrences": occs}
 		// The occurrence list is long and ordered for scanning what is coming,
-		// so the one fact people actually want from a chore's page, when it was
+		// so the one fact people actually want from a task's page, when it was
 		// last done, was at the bottom of it.
 		if last, err := q.LatestCompletion(r.Context(), dbgen.LatestCompletionParams{
 			HouseholdID: id, TaskID: taskID,
@@ -930,7 +930,7 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 	case body.Days > 0:
 		until = s.clock.Now().AddDate(0, 0, body.Days)
 	default:
-		// Neither given means "use this chore's own default", which is what
+		// Neither given means "use this task's own default", which is what
 		// the agenda's plain Snooze button sends.
 		days, err := s.snoozeDefaultFor(r, householdID, occID)
 		if err != nil {
@@ -959,7 +959,7 @@ func (s *Server) handleSnooze(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, occ)
 }
 
-// DefaultSnoozeDays is how far a plain "Snooze" moves a chore when the task
+// DefaultSnoozeDays is how far a plain "Snooze" moves a task when the task
 // names no preference of its own.
 const DefaultSnoozeDays = 1
 

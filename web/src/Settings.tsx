@@ -74,7 +74,7 @@ export function Settings({
     <div>
       <PageHeader
         title="Settings"
-        meta="Your account, and the household you share chores with."
+        meta="Your account, and the household you share tasks with."
         actions={
           onOpenAdmin && (
             <Button variant="secondary" size="sm" onClick={onOpenAdmin}>
@@ -130,7 +130,7 @@ export function Settings({
           <SettingsGroup
             id="household"
             title="Household"
-            note="A household is who you share chores with, not where they are."
+            note="A household is who you share tasks with, not where they are."
             scope={
               <HouseholdScope
                 value={householdID}

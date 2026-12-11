@@ -17,10 +17,10 @@ import { Context } from "./Agenda";
 import { OccurrenceActions, useOccurrenceActions } from "./occurrenceActions";
 import { occurrenceDayKey } from "./occurrenceDates";
 
-/** A month of chores.
+/** A month of tasks.
  *
  * Deliberately a view and not a second place to create things: Upkeepd's whole
- * argument is that a chore is not an appointment. What a grid is good for is
+ * argument is that a task is not an appointment. What a grid is good for is
  * the question the list cannot answer, "what does October look like", and for
  * seeing a week that is quietly overloaded before you get to it.
  *
@@ -113,10 +113,10 @@ export function Calendar({
       <PageHeader
         title={`${month.toLocaleDateString(undefined, { month: "long" })} ${month.getFullYear()}`}
         meta={
-          `${inMonthCount} ${inMonthCount === 1 ? "chore" : "chores"} this month` +
+          `${inMonthCount} ${inMonthCount === 1 ? "task" : "tasks"} this month` +
           (projected
             ? ""
-            : ". Repeating chores are scheduled about six months ahead.")
+            : ". Repeating tasks are scheduled about six months ahead.")
         }
         actions={
           <div className="flex items-center gap-1">
@@ -329,7 +329,7 @@ export function Calendar({
                     </div>
 
                     {/* The same three actions as the agenda. A calendar that
-                        only displays is a poster. A done chore gets none, for
+                        only displays is a poster. A done task gets none, for
                         the reason the agenda gives. */}
                     {entry.occurrence.state === "completed" ? (
                       <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
@@ -367,8 +367,8 @@ export function Calendar({
 const agendaDays = 365;
 
 /** The server's projection window (projectionWindow in
- * internal/service/tasks.go), which the API does not report. A repeating chore
- * has no occurrences past it; a one-time chore can. */
+ * internal/service/tasks.go), which the API does not report. A repeating task
+ * has no occurrences past it; a one-time task can. */
 const projectionDays = 180;
 
 function startOfMonth(d: Date): Date {

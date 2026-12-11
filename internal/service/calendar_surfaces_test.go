@@ -265,8 +265,8 @@ func TestWatchIsSkippedWithoutTheEventsSurface(t *testing.T) {
 // TestCompletionKeepsOnlyTheNewestEntry is the point of keeping them at all.
 //
 // Tombstoning the provider entry on completion would cost the one place the
-// household actually looks every record that the chore was ever done. Keeping
-// them all is the other failure: a weekly chore becomes fifty ticked entries a
+// household actually looks every record that the task was ever done. Keeping
+// them all is the other failure: a weekly task becomes fifty ticked entries a
 // year.
 func TestCompletionKeepsOnlyTheNewestEntry(t *testing.T) {
 	f := newFixture(t)
@@ -291,7 +291,7 @@ func TestCompletionKeepsOnlyTheNewestEntry(t *testing.T) {
 		[]string{google.ScopeCalendar, google.ScopeTasks})
 
 	// Complete twice, mapping a provider entry to each occurrence first, which
-	// is what a household that has synced looks like when a chore comes round.
+	// is what a household that has synced looks like when a task comes round.
 	for i := range 2 {
 		open := f.unresolved(t, task.ID)
 		if len(open) != 1 {

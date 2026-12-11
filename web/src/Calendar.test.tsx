@@ -86,11 +86,11 @@ describe("Calendar", () => {
     expect(await screen.findByText("Nothing due.")).toBeInTheDocument();
   });
 
-  it("says where repeating chores stop, and pages on to a year", async () => {
+  it("says where repeating tasks stop, and pages on to a year", async () => {
     show([]);
 
     const next = await screen.findByRole("button", { name: "Next month" });
-    const note = /Repeating chores are scheduled about six months ahead/;
+    const note = /Repeating tasks are scheduled about six months ahead/;
     expect(screen.queryByText(note)).not.toBeInTheDocument();
     let pages = 0;
     while (!next.hasAttribute("disabled") && pages < 24) {

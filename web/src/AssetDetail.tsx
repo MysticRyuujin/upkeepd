@@ -1016,7 +1016,7 @@ function Meters({
                   !(await confirm(
                     "Remove this meter?",
                     `"${meter.name}" and every reading recorded against it are ` +
-                      "removed. Chores that fall due on this meter stop being " +
+                      "removed. Tasks that fall due on this meter stop being " +
                       "scheduled. This cannot be undone.",
                     "Remove",
                   ))

@@ -47,7 +47,7 @@ type Scope struct {
 	// InstanceAdmin admits reading membership rows, the household list, and
 	// the audit entries administration itself wrote, all instance-wide. It
 	// admits no domain table, so an administrator still cannot read a
-	// household's chores: that needs a household scope, and the grant that
+	// household's tasks: that needs a household scope, and the grant that
 	// justifies one is a separate, expiring, audited act.
 	InstanceAdmin bool
 }

@@ -93,7 +93,7 @@ func (g *Google) SyncTasks(
 
 	// The calendar push ran earlier in this pass, before the completion above
 	// existed. Marking the kept event now saves a whole sync interval with the
-	// chore ticked on the phone but still outstanding on the calendar.
+	// task ticked on the phone but still outstanding on the calendar.
 	if err := g.pushCompletions(ctx, log, client, account, &res); err != nil {
 		return res, err
 	}
@@ -102,7 +102,7 @@ func (g *Google) SyncTasks(
 
 // taskList finds or creates the list Upkeepd writes into.
 //
-// Its own list, so chores never mix into somebody's existing to-do list and
+// Its own list, so tasks never mix into somebody's existing to-do list and
 // the whole lot can be hidden at once.
 func (g *Google) taskList(ctx context.Context, client *google.Client, account dbgen.CalendarAccount) (string, error) {
 	const listTitle = "Upkeepd"
@@ -378,7 +378,7 @@ func (g *Google) applyTask(
 	}
 
 	// A deleted task is not a completion. Somebody clearing their list must
-	// not silently mark chores done, exactly as with a deleted calendar event.
+	// not silently mark tasks done, exactly as with a deleted calendar event.
 	//
 	// The mapping is marked instead, so the next push sees the task is gone
 	// and writes it again. Without that the push skips it for ever: it compares

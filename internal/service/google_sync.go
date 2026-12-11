@@ -21,7 +21,7 @@ import (
 )
 
 // syncHorizon bounds what is pushed. Beyond it there is nothing projected to
-// push, and a calendar full of chores a year out is noise rather than help.
+// push, and a calendar full of tasks a year out is noise rather than help.
 const syncHorizon = 120 * 24 * time.Hour
 
 // SyncResult summarises one pass, for the UI and the logs.
@@ -61,7 +61,7 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 		return res, err
 	}
 
-	// Marking done runs on the same terms: a chore completed while the events
+	// Marking done runs on the same terms: a task completed while the events
 	// surface was on still has an entry to tick, whatever the surface says now.
 	if err := g.pushCompletions(ctx, log, client, account, &res); err != nil {
 		return res, err
@@ -126,7 +126,7 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 				occ = rolledToToday(occ, now)
 			}
 
-			// No completion link on a chore that is already closed: the link
+			// No completion link on a task that is already closed: the link
 			// would be a live capability to finish work that is finished, and
 			// the event is about to be cancelled anyway.
 			event, err := g.eventFor(ctx, q, account.HouseholdID, household.LinkEpoch, occ, row.Task, !state.IsResolved(), existing)
@@ -134,7 +134,7 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 				return err
 			}
 			if state.IsResolved() {
-				// Google has no completed state. A finished chore is removed
+				// Google has no completed state. A finished task is removed
 				// rather than marked, because "cancelled" means deleted and
 				// leaving it confirmed would show work still outstanding.
 				event.Status = "cancelled"
@@ -144,13 +144,13 @@ func (g *Google) Push(ctx context.Context, log *slog.Logger, account dbgen.Calen
 			if prior, ok := priorByOccurrence[occ.ID]; ok {
 				item.prior = &prior
 			}
-			// The event of a completed chore is kept and marked done by
+			// The event of a completed task is kept and marked done by
 			// pushCompletions. Cancelling it here would delete the record it
 			// is kept for.
 			if item.prior != nil && item.prior.CompletedAt.Valid {
 				continue
 			}
-			// A closed chore with no event of its own has nothing to cancel.
+			// A closed task with no event of its own has nothing to cancel.
 			// Writing one anyway inserts a dead event, or, when the id is still
 			// held by the event just deleted for it, touches that one again.
 			if state.IsResolved() && item.prior == nil {
@@ -237,14 +237,14 @@ func (g *Google) writeEvent(
 	if errors.As(err, &apiErr) && apiErr.Duplicate() {
 		// The id already exists, which is what a retry after a lost response
 		// looks like. Read it back rather than generating a new id, which
-		// would leave two events for one chore.
+		// would leave two events for one task.
 		existing, getErr := client.GetEvent(ctx, calendarID, event.ID)
 		if getErr != nil {
 			return google.Event{}, false, err
 		}
 		// The id can also be taken by an event Upkeepd deleted earlier, for
 		// example when events were turned off and on again. Recorded as it
-		// is, the chore would map to an event nobody can see.
+		// is, the task would map to an event nobody can see.
 		if needsRestore(event, existing) {
 			restored, restoreErr := client.RestoreEvent(ctx, calendarID, event.ID, event)
 			if restoreErr != nil {
@@ -258,7 +258,7 @@ func (g *Google) writeEvent(
 }
 
 // needsRestore reports whether Google holds as deleted an event Upkeepd wants
-// live. A cancelled event Upkeepd itself is cancelling, for a chore that was
+// live. A cancelled event Upkeepd itself is cancelling, for a task that was
 // completed or removed, must stay deleted.
 func needsRestore(want, held google.Event) bool {
 	return held.Cancelled() && !want.Cancelled()
@@ -526,7 +526,7 @@ func (g *Google) applyRemote(
 
 		if event.Cancelled() {
 			// Deletion is not completion. Somebody tidying their calendar must
-			// not silently mark a chore done; the mapping records the deletion
+			// not silently mark a task done; the mapping records the deletion
 			// and the event is recreated on the next push.
 			return q.MarkRemoteDeleted(ctx, dbgen.MarkRemoteDeletedParams{
 				AccountID: account.ID, ExternalID: event.ID,
@@ -538,7 +538,7 @@ func (g *Google) applyRemote(
 		}
 
 		// A remote time change is the one edit worth honouring: the user moved
-		// the chore in their calendar, which is a legitimate reschedule of that
+		// the task in their calendar, which is a legitimate reschedule of that
 		// occurrence. Everything else Upkeepd owns and will overwrite.
 		occ, err := q.GetOccurrence(ctx, dbgen.GetOccurrenceParams{
 			HouseholdID: account.HouseholdID, ID: *mapping.OccurrenceID,
@@ -604,7 +604,7 @@ func rescheduleFromRemote(
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, integrityViolationClass) {
-		// The move cannot be stored, most often because the chore already
+		// The move cannot be stored, most often because the task already
 		// has an occurrence at that time. Retrying fails the same way, so
 		// the sync goes on, and the cleared hash makes the next push put
 		// the entry back on its real date.
@@ -628,7 +628,7 @@ const integrityViolationClass = "23"
 // with the occurrence's instant, which is midnight in the household's zone,
 // an untouched event in any zone west of Greenwich would read as moved to the
 // previous evening. The push would then write the earlier date, and the next
-// pull would move the chore back another day, every sync. A date is compared
+// pull would move the task back another day, every sync. A date is compared
 // as a date, in the occurrence's zone, and a move keeps the occurrence's time
 // of day.
 func remoteMove(e google.Event, written dbgen.TaskOccurrence) (time.Time, bool) {
@@ -671,7 +671,7 @@ func strOrNil(s string) *string {
 
 // pushCompletions marks the kept entry done rather than removing it.
 //
-// Deleting on completion threw away the only record that the chore was ever
+// Deleting on completion threw away the only record that the task was ever
 // done, in the one place the household actually looks. Google Tasks has a
 // completed state, which is the whole point of writing tasks at all, and an
 // event marked done says when the work happened.
@@ -738,7 +738,7 @@ func (g *Google) pushCompletions(
 const completedPrefix = "\u2713 "
 
 // completedColorID is Graphite, the grey Google uses for past and declined
-// events, so a done chore recedes beside the ones still to do.
+// events, so a done task recedes beside the ones still to do.
 const completedColorID = "8"
 
 func completedSummary(title string) string {

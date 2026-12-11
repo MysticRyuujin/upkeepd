@@ -181,7 +181,7 @@ func TestCalDAVUpdatesAndDeletesOnARealServer(t *testing.T) {
 	}
 }
 
-// Every way a chore stops being due has to take its object out of the
+// Every way a task stops being due has to take its object out of the
 // calendar, and the next sync must not put it back: the occurrence is still
 // read by the push for a month after it closes.
 func TestCalDAVRetiredObjectsAreRemovedAndStayRemoved(t *testing.T) {
@@ -256,7 +256,7 @@ func TestCalDAVRetiredObjectsAreRemovedAndStayRemoved(t *testing.T) {
 	}
 }
 
-// A completed chore keeps its object, marked done. Deleting the task takes
+// A completed task keeps its object, marked done. Deleting the task takes
 // that one out too, although the cascade leaves no occurrence to find it by.
 func TestCalDAVCompletedObjectIsKeptUntilItsTaskIsDeleted(t *testing.T) {
 	f := newFixture(t)

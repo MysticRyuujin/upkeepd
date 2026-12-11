@@ -5,7 +5,7 @@ import { FilterIcon } from "./icons";
 
 /** What the agenda and the calendar are both narrowed by.
  *
- * Location is the top-level asset a chore's asset sits under: the house, the
+ * Location is the top-level asset a task's asset sits under: the house, the
  * cabin, the truck. "Nowhere in particular" is a real choice, not a gap: a
  * dentist appointment or a passport renewal belongs to no place at all.
  */
@@ -15,8 +15,8 @@ export interface AgendaFilter {
   householdID: string | null;
   /** Only what is late. The question people open the app to ask. */
   overdueOnly: boolean;
-  /** Show chores already done. Off by default: the agenda answers what needs
-   *  doing, and a finished chore is context for that rather than part of it.
+  /** Show tasks already done. Off by default: the agenda answers what needs
+   *  doing, and a finished task is context for that rather than part of it.
    *  Unlike the rest of this filter it is not client-side, because the server
    *  does not send completed occurrences unless they are asked for. */
   includeCompleted: boolean;

@@ -29,7 +29,7 @@ import { AdminAudit, AdminHouseholds } from "./AdminHouseholds";
  *
  * Account management only, on purpose. Row-level security applies to an admin
  * exactly as it does to anyone else, so nothing here reads a household's
- * chores: an admin who wants to see one has to be invited into it.
+ * tasks: an admin who wants to see one has to be invited into it.
  */
 export function Admin({
   currentUser,

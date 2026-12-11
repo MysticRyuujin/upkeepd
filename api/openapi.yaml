@@ -3,7 +3,7 @@ info:
   title: Upkeepd API
   version: "1.0.0"
   description: |
-    Upkeepd tracks recurring household chores and maintenance.
+    Upkeepd tracks recurring household tasks and maintenance.
 
     Authentication uses a session cookie from `POST /auth/login`, or an API
     bearer token. State-changing cookie requests must be same-origin. Bearer
@@ -1996,7 +1996,7 @@ paths:
                             name: { type: string }
                         location:
                           type: object
-                          description: The top-level asset the chore's asset sits under.
+                          description: The top-level asset the task's asset sits under.
                           properties:
                             id: { type: string, format: uuid }
                             name: { type: string }
@@ -3120,7 +3120,7 @@ paths:
         refused with `grant_insufficient`. The feed is the sharpest of them: the
         URL is the credential and a private feed carries completion links, so
         one minted during the window would still read the agenda and tick
-        chores off long after the window shut.
+        tasks off long after the window shut.
 
 
         The refusals key on the caller not really belonging to the household. An
@@ -3931,7 +3931,7 @@ components:
         roll_overdue_events:
           type: boolean
           description: >
-            When true, an open overdue chore is shown on today in Google
+            When true, an open overdue task is shown on today in Google
             Calendar, CalDAV and calendar feeds, until it is completed,
             skipped or snoozed. Its real due date does not change.
 
@@ -4311,7 +4311,7 @@ components:
           minimum: 1
           maximum: 365
           description: >
-            How far a snooze with no argument moves this chore. Bin day is a
+            How far a snooze with no argument moves this task. Bin day is a
             day; a filter is a month. Null falls back to one day.
         archived_at: { type: string, format: date-time, nullable: true }
 
@@ -4473,13 +4473,13 @@ components:
       type: string
       enum: [events, tasks, both]
       description: >
-        Which of a provider's two surfaces a chore is written to. They are not
+        Which of a provider's two surfaces a task is written to. They are not
         interchangeable. A task carries a real tick box, which Calendar has
-        none of, and ticking it completes the chore without following a link.
+        none of, and ticking it completes the task without following a link.
         An event is the only one that can carry a time of day: the Tasks API
         discards the time portion of `due` and will not read it back, so a task
         written through it is date-only and "07:00" becomes "sometime Tuesday".
-        Writing both means every chore appears twice. Tasks is the default.
+        Writing both means every task appears twice. Tasks is the default.
 
 
         On Google this is the user's own choice, capped by the scopes granted.

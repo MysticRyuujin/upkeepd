@@ -49,7 +49,7 @@ export interface Household {
      is why the edit form had to read them back off the update payload. */
   locale: string;
   week_start: number;
-  /** Show open overdue chores on today in synced and subscribed calendars. */
+  /** Show open overdue tasks on today in synced and subscribed calendars. */
   roll_overdue_events: boolean;
 }
 
@@ -268,10 +268,10 @@ export interface AgendaEntry {
   actionable: boolean;
   household_id: string;
   household_name?: string;
-  /** The asset this chore is about, if any. */
+  /** The asset this task is about, if any. */
   asset?: { id: string; name: string };
   /** The top-level asset that asset sits under: the house, the cabin, the
-   *  truck. Absent when the chore names no asset, which is a real answer
+   *  truck. Absent when the task names no asset, which is a real answer
    *  rather than a gap. */
   location?: { id: string; name: string };
   category?: { id: string; name: string; color: string | null };
@@ -357,7 +357,7 @@ export interface TaskDetail {
    *  without them would save the form's default over what was configured. */
   meter_conditions?: MeterCondition[];
   occurrences: Occurrence[];
-  /** Absent until the chore has been done once. */
+  /** Absent until the task has been done once. */
   last_completion?: Completion;
 }
 
@@ -1211,7 +1211,7 @@ export const api = {
 
   /** The whole agenda, every household. A household is who you share with,
    *  not where a thing is, so this is the view that matches how people
-   *  actually think about their chores. */
+   *  actually think about their tasks. */
   globalAgenda: (days = 30, includeCompleted = false) =>
     request<GlobalAgenda>(
       "GET",

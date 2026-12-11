@@ -21,7 +21,7 @@ import (
 // entry carries the location it sits under, which is the top-level ancestor
 // of its asset, so the client can filter without walking the tree itself.
 // completedWindowDays bounds how far back "show completed" looks. Long enough
-// to cover a monthly chore, short enough that the view stays a view of now.
+// to cover a monthly task, short enough that the view stays a view of now.
 const completedWindowDays = 90
 
 func (s *Server) handleGlobalAgenda(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +61,7 @@ func (s *Server) handleGlobalAgenda(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Off unless asked for. The agenda answers "what needs doing"; a finished
-	// chore is only ever context for that, so it never crowds the default view.
+	// task is only ever context for that, so it never crowds the default view.
 	includeCompleted := r.URL.Query().Get("include_completed") == "true"
 
 	now := s.clock.Now()
@@ -166,7 +166,7 @@ func (s *Server) handleGlobalAgenda(w http.ResponseWriter, r *http.Request) {
 		if includeCompleted {
 			// A separate query with its own window, because folding completions
 			// into the agenda query would fill its ascending row limit with the
-			// oldest ones and drop the upcoming chores off the end.
+			// oldest ones and drop the upcoming tasks off the end.
 			done, err := q.ListCompletedAcross(r.Context(), dbgen.ListCompletedAcrossParams{
 				HouseholdIds: uuids,
 				Since:        pgtype.Timestamptz{Time: now.AddDate(0, 0, -completedWindowDays), Valid: true},

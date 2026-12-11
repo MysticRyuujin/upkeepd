@@ -100,7 +100,7 @@ export function TaskDetail({
   const category = categories.find((c) => c.id === task.task_category_id);
   const asset = assets.find((a) => a.id === task.asset_id);
 
-  // The screen that shows a late chore should be able to clear it. Making the
+  // The screen that shows a late task should be able to clear it. Making the
   // agenda the only place with Done meant opening a task to read the part
   // number, then going back to tick it off.
   const open = data.occurrences.find(
@@ -379,7 +379,7 @@ function EditTask({
       });
 
       // Rescheduling re-projects every future occurrence, so it is a separate
-      // call behind a separate switch: renaming a chore should not silently
+      // call behind a separate switch: renaming a task should not silently
       // move when it is next due.
       if (changeSchedule) {
         await api.reschedule(householdID, task.id, buildSchedule(draft));

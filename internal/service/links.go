@@ -67,7 +67,7 @@ func NewLinks(db *store.Pool, tasks *Tasks, clock domain.Clock, instanceSecret [
 // at random, so the same occurrence always yields the same link. That is the
 // only way the link can be stable: only the hash is stored, so a fresh random
 // secret could never be recovered on the next render. Without it every feed
-// poll minted another live capability for the same chore, one row an hour per
+// poll minted another live capability for the same task, one row an hour per
 // event for as long as it stayed open, and rewrote the DESCRIPTION each time.
 //
 // The row is written once and refreshed after that. Refreshed rather than left
@@ -122,13 +122,13 @@ func (l *Links) secretFor(occurrenceID uuid.UUID, epoch int32) string {
 type Target struct {
 	HouseholdID  uuid.UUID
 	OccurrenceID uuid.UUID
-	// TaskID is the chore this occurrence belongs to, so the page that says
+	// TaskID is the task this occurrence belongs to, so the page that says
 	// "already done" can also say when it comes round again.
 	TaskID    uuid.UUID
 	TaskTitle string
 	DueAt     time.Time
 	// Timezone is the occurrence's own zone. Without it the confirmation page
-	// would render the due time in UTC and tell somebody their evening chore
+	// would render the due time in UTC and tell somebody their evening task
 	// is due in the small hours.
 	Timezone string
 	AllDay   bool
@@ -149,7 +149,7 @@ type Target struct {
 //
 // This is what a GET serves. It has to be side-effect free: link prefetchers,
 // mail gateways, calendar preview crawlers, and antivirus scanners all follow
-// URLs they find, and any of them completing a chore would be a bug users
+// URLs they find, and any of them completing a task would be a bug users
 // could never explain.
 func (l *Links) Resolve(ctx context.Context, secret string) (Target, error) {
 	hash := auth.HashToken(secret)
@@ -261,7 +261,7 @@ func (l *Links) Complete(ctx context.Context, secret string, actor *uuid.UUID) (
 	if target.AlreadyComplete {
 		// The next due date as well. This is the branch a completion link
 		// actually reaches on a second tap: Tasks.Complete is never called, so
-		// reporting it there alone left the page saying the chore was done and
+		// reporting it there alone left the page saying the task was done and
 		// then going quiet about when it comes round again.
 		next, err := l.tasks.NextDueFor(ctx, target.HouseholdID, target.TaskID)
 		if err != nil {

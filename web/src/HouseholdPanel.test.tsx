@@ -143,7 +143,7 @@ describe("deleting a household", () => {
   });
 });
 
-describe("moving overdue chores to today", () => {
+describe("moving overdue tasks to today", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
@@ -167,7 +167,7 @@ describe("moving overdue chores to today", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Edit" }));
     await userEvent.click(
-      screen.getByLabelText("Move overdue chores to today in calendars"),
+      screen.getByLabelText("Move overdue tasks to today in calendars"),
     );
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
 

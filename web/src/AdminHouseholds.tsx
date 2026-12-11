@@ -35,7 +35,7 @@ function when(iso: string): string {
  * to its own owner, who no longer exists. Nothing but this can reach it.
  *
  * What it shows is names, counts and membership. Seeing a household's actual
- * chores is a separate, deliberate act, and one the household is told about.
+ * tasks is a separate, deliberate act, and one the household is told about.
  */
 export function AdminHouseholds({ onChanged }: { onChanged?: () => void }) {
   const [households, setHouseholds] = useState<HouseholdSummary[] | null>(null);

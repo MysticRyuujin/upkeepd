@@ -264,7 +264,7 @@ func TestRemoteRescheduleOntoATakenSlotDoesNotHoldTheCursor(t *testing.T) {
 	}
 }
 
-// A completed chore's event is kept and marked done. The push must not cancel
+// A completed task's event is kept and marked done. The push must not cancel
 // it on the same pass, or on any later one.
 func TestCompletedEventIsMarkedDoneAndNotCancelled(t *testing.T) {
 	f, g, fake, account := googleSyncFixture(t, google.ScopeCalendar)
@@ -461,7 +461,7 @@ func TestOccurrenceMovedInGoogleIsNotProjectedAgain(t *testing.T) {
 	}
 	live := f.unresolved(t, task.ID)
 	if n := liveAt(live, first.DueAt.Time); n != 0 {
-		t.Fatalf("%d occurrences on the rule's date, want none: the chore shows twice", n)
+		t.Fatalf("%d occurrences on the rule's date, want none: the task shows twice", n)
 	}
 	if len(live) != len(open)-1 {
 		t.Errorf("%d live occurrences, want %d", len(live), len(open)-1)
@@ -538,7 +538,7 @@ func TestScheduleEditProjectsTheDateOfAMovedOccurrence(t *testing.T) {
 	}
 }
 
-// A chore ticked off in Google Tasks is pulled after the calendar push of the
+// A task ticked off in Google Tasks is pulled after the calendar push of the
 // same pass. Its event must still be marked done on that pass, not left
 // outstanding until the next one.
 func TestTasksCompletionMarksTheEventOnTheSamePass(t *testing.T) {

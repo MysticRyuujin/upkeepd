@@ -887,7 +887,7 @@ func TestScheduleReadsBackInWriteForm(t *testing.T) {
 	}
 }
 
-// The foreign key on assigned_to only says the user exists. A chore assigned
+// The foreign key on assigned_to only says the user exists. A task assigned
 // to somebody outside the household would show in a feed scoped to them.
 func TestTaskAssigneeMustBeAHouseholdMember(t *testing.T) {
 	c := newTestServer(t)

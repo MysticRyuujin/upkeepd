@@ -63,7 +63,7 @@ func (s *Server) handleGoogleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Tasks by default. It is the only surface that completes both ways, and
-	// writing both puts every chore into Google Calendar twice.
+	// writing both puts every task into Google Calendar twice.
 	surfaces := dbgen.CalendarSurfaceTasks
 	if body.Surfaces != "" {
 		surfaces = dbgen.CalendarSurface(body.Surfaces)
@@ -168,7 +168,7 @@ func (s *Server) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 		Status:  http.StatusOK,
 		Heading: "Connected",
 		Task:    account.DisplayName,
-		Message: "Your chores will appear " + where + ". You can close this page.",
+		Message: "Your tasks will appear " + where + ". You can close this page.",
 	})
 }
 

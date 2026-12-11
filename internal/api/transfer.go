@@ -13,7 +13,7 @@ import (
 )
 
 // maxImportBytes bounds an uploaded export. Generous for a household of
-// chores, small enough that a hostile upload cannot exhaust memory.
+// tasks, small enough that a hostile upload cannot exhaust memory.
 const maxImportBytes = 32 << 20
 
 // handleExportHousehold writes the whole household as a JSON document.

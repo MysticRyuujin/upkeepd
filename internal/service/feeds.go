@@ -30,7 +30,7 @@ const (
 	// it, Google ignores it entirely.
 	feedRefreshHint = time.Hour
 
-	// defaultEventMinutes gives a chore a visible block in a day view. A
+	// defaultEventMinutes gives a task a visible block in a day view. A
 	// zero-length event is invisible in several clients.
 	defaultEventMinutes = 30
 
@@ -242,7 +242,7 @@ func (f *Feeds) Render(ctx context.Context, secret string) ([]byte, error) {
 
 	return ics.Render(ics.Calendar{
 		Name:            feed.Name,
-		Description:     "Chores and maintenance from Upkeepd.",
+		Description:     "Tasks and maintenance from Upkeepd.",
 		RefreshInterval: feedRefreshHint,
 		Timezone:        household.Timezone,
 		Events:          events,

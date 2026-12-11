@@ -259,7 +259,7 @@ func (g *Google) CompleteAuth(
 	}
 
 	// Only reachable with the Calendar scope, and only needed when events are
-	// being written. Chores go in a calendar of their own, so they never mix
+	// being written. Tasks go in a calendar of their own, so they never mix
 	// into a work calendar and the whole lot can be hidden with one toggle.
 	var target *string
 	if WritesEvents(surfaces) {
@@ -560,7 +560,7 @@ func (g *Google) eventFor(
 	event := google.Event{
 		ID:      eventIDFor(occ.ID),
 		Summary: task.Title,
-		// Chores should not make anyone look unavailable for a meeting.
+		// Tasks should not make anyone look unavailable for a meeting.
 		Transparency: "transparent",
 		Status:       "confirmed",
 		ExtendedProperties: &google.ExtendedProperties{
@@ -734,7 +734,7 @@ func (g *Google) SetSurfaces(
 // eventCalendarID is the Upkeepd calendar an account writes events to.
 //
 // There is deliberately no fallback to the account's primary calendar. That
-// fallback put chores among somebody's personal events, where they can be
+// fallback put tasks among somebody's personal events, where they can be
 // neither hidden with one toggle nor shared without sharing everything else.
 func eventCalendarID(account dbgen.CalendarAccount) (string, bool) {
 	if account.TargetCalendarID == nil || *account.TargetCalendarID == "" {

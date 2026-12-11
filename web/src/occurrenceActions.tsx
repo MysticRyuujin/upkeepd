@@ -6,7 +6,7 @@ import { tomorrowLocal, zonedStartOfDay } from "./occurrenceDates";
 
 /** Done, Snooze and Skip, shared by the agenda and the calendar.
  *
- * The calendar showed a chore but offered nothing to do about it, which made
+ * The calendar showed a task but offered nothing to do about it, which made
  * it a read-only curiosity. The same three actions belong wherever an
  * occurrence is visible.
  */
@@ -65,7 +65,7 @@ export function useOccurrenceActions(onChanged: () => Promise<void> | void) {
  *
  * Drawn glyphs rather than three worded buttons. A word costs about eighty
  * pixels of row, and a filled accent button repeated down a list of twenty
- * chores stops meaning "the important one". The names are still there for a
+ * tasks stops meaning "the important one". The names are still there for a
  * screen reader and for a cursor that rests. */
 export function OccurrenceActions({
   entry,

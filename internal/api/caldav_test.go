@@ -60,7 +60,7 @@ func TestConnectCalDAVAgainstRealServer(t *testing.T) {
 		t.Fatal("no limits reported for the account")
 	}
 	if limits["completion_via"] == "" {
-		t.Error("the limits do not say how a chore gets marked done")
+		t.Error("the limits do not say how a task gets marked done")
 	}
 
 	resp, _ = c.do(http.MethodGet, "/api/v1/households/"+hh+"/calendar-accounts", nil)

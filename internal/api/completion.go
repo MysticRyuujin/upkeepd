@@ -40,7 +40,7 @@ func completionHeaders(w http.ResponseWriter) {
 //
 // GET, HEAD, and OPTIONS are strictly read-only. Link prefetchers, mail
 // gateways, calendar preview crawlers, and corporate antivirus scanners all
-// follow URLs they find; any of them completing a chore would be a bug users
+// follow URLs they find; any of them completing a task would be a bug users
 // could never diagnose. Nothing here writes.
 func (s *Server) handleCompletionPage(w http.ResponseWriter, r *http.Request) {
 	completionHeaders(w)

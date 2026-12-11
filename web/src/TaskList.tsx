@@ -86,7 +86,7 @@ export function TaskList({
   }, [tasks, needle]);
 
   /* Grouped by category rather than flat and alphabetical. A list of forty
-     chores sorted by title is a phone book: everything is findable and nothing
+     tasks sorted by title is a phone book: everything is findable and nothing
      is legible. The groups are the household's own words for its work. */
   const groups = useMemo(() => {
     const byCategory = new Map<string | null, Task[]>();

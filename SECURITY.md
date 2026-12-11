@@ -25,7 +25,7 @@ own risk.
   as the database, because a restore needs both. Store that archive like a
   password database.
 - Published feed URLs and completion links are bearer credentials. Anyone who
-  has one can read the feed or complete the chore. Revoke a feed to take its
+  has one can read the feed or complete the task. Revoke a feed to take its
   URL back. Revoking a feed that carried completion links, or removing a
   member, also withdraws every completion link the household has issued.
   Calendars that sync or subscribe pick up new links on their next refresh, so

@@ -467,7 +467,7 @@ const freqLabels: Record<Freq, string> = {
 
 /** Common patterns, so the usual answer is one click rather than a rule.
  *
- * These are the chores a household actually has. Anything not here is two or
+ * These are the tasks a household actually has. Anything not here is two or
  * three controls away in the builder below. */
 const presets: [string, string][] = [
   ["Every day", "FREQ=DAILY"],

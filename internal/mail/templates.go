@@ -15,7 +15,7 @@ func Invite(householdName, inviterName, acceptURL string, expiresInDays int) Mes
 	subject := fmt.Sprintf("%s invited you to %s on Upkeepd", inviterName, householdName)
 	text := fmt.Sprintf(`%s invited you to join "%s" on Upkeepd.
 
-Upkeepd tracks the recurring chores and maintenance a household shares.
+Upkeepd tracks the recurring tasks and maintenance a household shares.
 
 Accept the invitation:
 %s
@@ -29,7 +29,7 @@ ignore this message and nothing happens.`,
 		Text:    text,
 		HTML: layout(subject, fmt.Sprintf(
 			`<p><strong>%s</strong> invited you to join <strong>%s</strong> on Upkeepd.</p>
-<p>Upkeepd tracks the recurring chores and maintenance a household shares.</p>
+<p>Upkeepd tracks the recurring tasks and maintenance a household shares.</p>
 %s
 <p class="muted">This link works once and expires in %d days. If you were not
 expecting it, ignore this message and nothing happens.</p>`,

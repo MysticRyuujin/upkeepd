@@ -456,7 +456,7 @@ func TestRevokedFeedStopsAnswering(t *testing.T) {
 	}
 }
 
-// A missed chore stays visible in a calendar. With roll_overdue_events on,
+// A missed task stays visible in a calendar. With roll_overdue_events on,
 // an open overdue occurrence is shown on today, even one missed long before
 // the feed's look-back window.
 func TestOverdueChoreRollsOntoToday(t *testing.T) {
@@ -486,7 +486,7 @@ func TestOverdueChoreRollsOntoToday(t *testing.T) {
 
 	_, before := c.fetch(http.MethodGet, path)
 	if strings.Contains(before, "Replace the furnace filter") {
-		t.Fatal("with the setting off, a chore missed six weeks ago is still in the feed")
+		t.Fatal("with the setting off, a task missed six weeks ago is still in the feed")
 	}
 
 	_, household := c.do(http.MethodGet, "/api/v1/households/"+hh+"/", nil)
@@ -506,10 +506,10 @@ func TestOverdueChoreRollsOntoToday(t *testing.T) {
 	_, after := c.fetch(http.MethodGet, path)
 	feed := unfold(after)
 	if !strings.Contains(feed, "Replace the furnace filter") {
-		t.Fatal("the overdue chore is missing from the feed")
+		t.Fatal("the overdue task is missing from the feed")
 	}
 	if !strings.Contains(feed, "DTSTART;VALUE=DATE:20260901") {
-		t.Errorf("the overdue chore is not on today:\n%s", feed)
+		t.Errorf("the overdue task is not on today:\n%s", feed)
 	}
 
 	// Saving the form without the field leaves the setting alone.
@@ -521,7 +521,7 @@ func TestOverdueChoreRollsOntoToday(t *testing.T) {
 	}
 }
 
-// Archiving a chore takes it out of every calendar. Stamping the task alone
+// Archiving a task takes it out of every calendar. Stamping the task alone
 // would leave its next occurrence planned, and synced calendars would keep it.
 func TestArchivingAChoreRetiresItsOccurrences(t *testing.T) {
 	c := newTestServer(t)
@@ -605,7 +605,7 @@ func (c *client) postLink(path string) int {
 
 // The links a feed carried are already wherever the feed was read. Revoking
 // the feed has to take them back too, or the feed's old audience keeps the
-// ability to complete chores.
+// ability to complete tasks.
 func TestRevokedFeedWithdrawsItsCompletionLinks(t *testing.T) {
 	c := newTestServer(t)
 	c.register()
@@ -687,7 +687,7 @@ func TestRemovedMemberLosesFeedAndLinks(t *testing.T) {
 	c := newTestServer(t)
 	c.register()
 	hh := c.createHousehold()
-	c.seedTask(hh, "Secret chore one")
+	c.seedTask(hh, "Secret task one")
 
 	member := c.joinAs(hh, "member")
 	path := member.feedFor(hh, true)

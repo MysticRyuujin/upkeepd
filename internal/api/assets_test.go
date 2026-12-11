@@ -434,7 +434,7 @@ func TestSnoozeUsesTheTasksOwnDefault(t *testing.T) {
 	}
 	occID := occurrences[0].(map[string]any)["id"].(string)
 
-	// An empty body means "use this chore's default", which is what the plain
+	// An empty body means "use this task's default", which is what the plain
 	// Snooze button sends.
 	resp, snoozed := c.do(http.MethodPost,
 		"/api/v1/households/"+hh+"/occurrences/"+occID+"/snooze", map[string]any{})

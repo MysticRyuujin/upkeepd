@@ -2,7 +2,7 @@
 //
 // CalDAV is what reaches the servers Google's API cannot: Nextcloud, Fastmail,
 // Baikal, Radicale, and Apple iCloud. It is also the only path with genuine
-// VTODO support, so on a server that carries it a chore can be a real task
+// VTODO support, so on a server that carries it a task can be a real VTODO
 // with a completion status rather than an event that merely looks like one.
 //
 // iCloud is the exception worth naming. Its CalDAV endpoint serves events
@@ -374,8 +374,8 @@ type Calendar struct {
 	// check rather than a substitute for one.
 	CTag string
 	// SupportsVEVENT and SupportsVTODO come from the server's advertised
-	// component set. VTODO is what allows a real task with a completion
-	// status; without it a chore can only be an event.
+	// component set. VTODO is what allows a real to-do with a completion
+	// status; without it a task can only be an event.
 	SupportsVEVENT bool
 	SupportsVTODO  bool
 }

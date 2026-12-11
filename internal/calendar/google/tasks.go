@@ -89,7 +89,7 @@ func (c *Client) ListTaskLists(ctx context.Context) ([]TaskList, error) {
 	return out.Items, err
 }
 
-// CreateTaskList makes a list of Upkeepd's own, so chores do not mix into
+// CreateTaskList makes a list of Upkeepd's own, so tasks do not mix into
 // somebody's existing to-do list.
 func (c *Client) CreateTaskList(ctx context.Context, title string) (TaskList, error) {
 	var out TaskList

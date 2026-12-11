@@ -99,7 +99,7 @@ func (s *Tasks) Complete(ctx context.Context, in CompleteInput) (CompleteResult,
 			res.AlreadyComplete = true
 			// The next due date still, because this is the page somebody sees
 			// after following a completion link twice. Returning nothing made
-			// the second visit say the chore was done and then go quiet about
+			// the second visit say the task was done and then go quiet about
 			// when it comes round again, which reads as though the schedule
 			// had ended.
 			next, err := s.nextDueForTask(ctx, q, in.HouseholdID, occ.TaskID)

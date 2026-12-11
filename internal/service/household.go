@@ -331,7 +331,7 @@ type UpdateHouseholdInput struct {
 	Locale     string
 	UnitSystem string
 	WeekStart  int16
-	// RollOverdueEvents shows an open overdue chore on today in synced and
+	// RollOverdueEvents shows an open overdue task on today in synced and
 	// subscribed calendars.
 	RollOverdueEvents bool
 }

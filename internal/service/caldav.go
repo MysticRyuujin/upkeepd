@@ -323,7 +323,7 @@ func (c *CalDAV) Sync(
 	if err := c.pull(ctx, log, client, account, calendarHref, giveUp, &res); err != nil {
 		return res, err
 	}
-	// Before the push, so a chore that moved does not show twice.
+	// Before the push, so a task that moved does not show twice.
 	deleted, err := c.deleteTombstoned(ctx, log, client, account)
 	res.Deleted += deleted
 	if errors.Is(err, caldav.ErrUnauthorized) {
@@ -790,7 +790,7 @@ type Limits struct {
 	Provider string `json:"provider"`
 	// TwoWay is true when the provider can report a completion back.
 	TwoWay bool `json:"two_way"`
-	// CompletionVia names how a chore gets marked done from the calendar.
+	// CompletionVia names how a task gets marked done from the calendar.
 	CompletionVia string   `json:"completion_via"`
 	Caveats       []string `json:"caveats"`
 }
@@ -800,27 +800,27 @@ func LimitsFor(account dbgen.CalendarAccount) Limits {
 	switch {
 	case account.Provider == dbgen.CalendarProviderGoogle:
 		lim := Limits{Provider: "google", TwoWay: true}
-		noTimeOfDay := "A task shows as a date with no time of day. Google's " +
-			"own apps can put a time on a task, but the Tasks API discards it."
+		noTimeOfDay := "A Google Task shows as a date with no time of day. Google's " +
+			"own apps can put a time on one, but the Tasks API discards it."
 		switch account.Surfaces {
 		case dbgen.CalendarSurfaceTasks:
-			lim.CompletionVia = "ticking the task in Google Tasks"
+			lim.CompletionVia = "ticking the Google Task"
 			lim.Caveats = []string{noTimeOfDay}
 		case dbgen.CalendarSurfaceEvents:
 			lim.CompletionVia = "the link in the event"
 			lim.Caveats = []string{
-				"A Google Calendar event has no completed state, so a chore is " +
+				"A Google Calendar event has no completed state, so a task is " +
 					"completed by the link in the event.",
-				"Deleting an event does not mark the chore done.",
+				"Deleting an event does not mark the task done.",
 			}
 		default:
 			lim.CompletionVia = "Google Tasks, or the link in the event"
 			lim.Caveats = []string{
-				"Every chore appears twice: once as an event and once as a task.",
+				"Every task appears twice: once as an event and once as a Google Task.",
 				"A Google Calendar event has no completed state, so completion " +
-					"comes from a companion task in Google Tasks.",
+					"comes from its companion Google Task.",
 				noTimeOfDay,
-				"Deleting an event does not mark the chore done.",
+				"Deleting an event does not mark the task done.",
 			}
 		}
 		return lim
@@ -833,7 +833,7 @@ func LimitsFor(account dbgen.CalendarAccount) Limits {
 				"Upkeepd writes events to iCloud, not Reminders. Reminders that " +
 					"were upgraded on your primary iCloud account are not " +
 					"reachable over CalDAV, so they cannot be used.",
-				"Mark a chore done by tapping the link in the event.",
+				"Mark a task done by tapping the link in the event.",
 			},
 		}
 	default:
@@ -843,7 +843,7 @@ func LimitsFor(account dbgen.CalendarAccount) Limits {
 			CompletionVia: "VTODO where the server supports it, or the link in the event",
 			Caveats: []string{
 				"An event moved or edited on the server is written over at the next sync.",
-				"Deleting an event does not mark the chore done.",
+				"Deleting an event does not mark the task done.",
 			},
 		}
 	}
@@ -854,7 +854,7 @@ func LimitsFor(account dbgen.CalendarAccount) Limits {
 // Only objects Upkeepd wrote are acted on: the UID carries the occurrence, and
 // anything else in the calendar belongs to the user. A cancellation is not a
 // completion, exactly as on Google, because somebody tidying their calendar
-// has not done the chore.
+// has not done the task.
 func (c *CalDAV) applyRemote(
 	ctx context.Context,
 	log *slog.Logger,

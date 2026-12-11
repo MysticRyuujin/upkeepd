@@ -199,7 +199,7 @@ A restore rolls Upkeepd back while Google and any CalDAV server still hold
 newer events. Upkeepd writes a private marker into every event it owns and
 reconciles against it on the next sync. Press **Sync** on each calendar
 account in Settings → Integrations before trusting the calendar state, and
-expect the first sync to be slower than usual. A Google event for a chore
+expect the first sync to be slower than usual. A Google event for a task
 that the restored database does not have stays in the calendar. Delete it by
 hand.
 
@@ -501,9 +501,9 @@ A spent quota or a rate limit also leaves the account connected. The sync job
 fails and runs again later with a longer wait each time. Upkeepd disconnects
 an account only when Google rejects the grant or reports a missing permission.
 
-A completed chore keeps its event, with a check mark in front of the title.
-Upkeepd also sets the event color to Graphite (grey), so done chores stand
-back from open ones. A chore ticked off in Google Tasks is marked on the same
+A completed task keeps its event, with a check mark in front of the title.
+Upkeepd also sets the event color to Graphite (grey), so done tasks stand
+back from open ones. A task ticked off in Google Tasks is marked on the same
 sync. Upkeepd keeps the event of the latest completion of each task and
 deletes the older ones.
 
@@ -512,9 +512,9 @@ account's primary calendar. An account that starts with Tasks only gets that
 calendar at the first sync after events are turned on. Each member hides it in
 their own view, or shares it, with one toggle.
 
-A missed chore's event stays on the day it was due. Turn on **Move overdue
-chores to today in calendars** in the household settings to show open overdue
-chores on today instead. It applies to Google Calendar, CalDAV, and calendar
+A missed task's event stays on the day it was due. Turn on **Move overdue
+tasks to today in calendars** in the household settings to show open overdue
+tasks on today instead. It applies to Google Calendar, CalDAV, and calendar
 feeds. Google Tasks needs no help: it lists overdue tasks itself.
 
 Upkeepd never deletes the **Upkeepd** calendar or the **Upkeepd** Tasks list.
@@ -647,11 +647,11 @@ Upkeepd owns the events it writes to a CalDAV calendar:
 
 - An event that is moved or edited on the server is written over at the next
   sync. Upkeepd does not read a move back as a new due date.
-- An event that is deleted on the server is written again while its chore is
+- An event that is deleted on the server is written again while its task is
   open.
-- A chore that is skipped, rescheduled, archived, or deleted loses its event at
+- A task that is skipped, rescheduled, archived, or deleted loses its event at
   the next sync.
-- A completed chore keeps its event. Upkeepd keeps the event of the latest
+- A completed task keeps its event. Upkeepd keeps the event of the latest
   completion of each task and deletes the older ones.
 
 Upkeepd disconnects a CalDAV account only when the server answers 401. A 403

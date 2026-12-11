@@ -362,7 +362,7 @@ func TestDeleteHouseholdLeavesOtherHouseholdsAlone(t *testing.T) {
 }
 
 // Membership is one row, and it is not the only thing a member holds. A feed
-// URL they made, a feed scoped to them, a chore assigned to them, and every
+// URL they made, a feed scoped to them, a task assigned to them, and every
 // completion link they have seen all outlive that row unless the removal takes
 // them too.
 func TestRemovingAMemberTakesWhatTheyHeld(t *testing.T) {

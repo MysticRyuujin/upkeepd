@@ -60,7 +60,7 @@ func TestGlobalAgendaSpansHouseholds(t *testing.T) {
 		}
 	}
 
-	// A chore's location is the top-level ancestor of its asset, not the asset
+	// A task's location is the top-level ancestor of its asset, not the asset
 	// itself, so the boiler reports the house it is in.
 	if loc, _ := found["Bleed the boiler"]["location"].(map[string]any); loc == nil || loc["name"] != "The house" {
 		t.Errorf("boiler location = %v, want The house", found["Bleed the boiler"]["location"])
@@ -71,7 +71,7 @@ func TestGlobalAgendaSpansHouseholds(t *testing.T) {
 	}
 	// Belonging to no place is a real answer, not a gap.
 	if _, ok := found["Renew the passport"]["location"]; ok {
-		t.Errorf("a chore with no asset reported a location: %v", found["Renew the passport"]["location"])
+		t.Errorf("a task with no asset reported a location: %v", found["Renew the passport"]["location"])
 	}
 
 	// The filter values come back with the agenda, so a client never has to
@@ -102,7 +102,7 @@ func TestGlobalAgendaShowsOnlyYourOwnHouseholds(t *testing.T) {
 	owner.register()
 	hh := owner.createHousehold()
 	if resp, _ := owner.do(http.MethodPost, "/api/v1/households/"+hh+"/tasks", map[string]any{
-		"title":    "Private chore",
+		"title":    "Private task",
 		"schedule": map[string]any{"kind": "fixed", "local_time": "09:00", "rrule": "FREQ=WEEKLY"},
 	}); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("seed task failed")
@@ -115,8 +115,8 @@ func TestGlobalAgendaShowsOnlyYourOwnHouseholds(t *testing.T) {
 	_, body := stranger.do(http.MethodGet, "/api/v1/agenda?days=60", nil)
 	for _, raw := range body["entries"].([]any) {
 		title := raw.(map[string]any)["task"].(map[string]any)["title"]
-		if title == "Private chore" {
-			t.Fatal("the global agenda leaked another household's chore")
+		if title == "Private task" {
+			t.Fatal("the global agenda leaked another household's task")
 		}
 	}
 }

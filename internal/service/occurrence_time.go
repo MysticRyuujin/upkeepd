@@ -30,7 +30,7 @@ func allDayBounds(occ dbgen.TaskOccurrence) (time.Time, time.Time) {
 // dueDateIn is the calendar date an occurrence falls on, in its own zone.
 //
 // Google Tasks stores a date and discards any time, so the date has to be the
-// one the user sees. Taking it from the UTC instant puts an evening chore in
+// one the user sees. Taking it from the UTC instant puts an evening task in
 // a negative-offset zone on the following day.
 func dueDateIn(occ dbgen.TaskOccurrence) time.Time {
 	local := occ.DueLocal.Time

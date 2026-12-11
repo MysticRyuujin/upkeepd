@@ -127,7 +127,7 @@ func (a *Admin) ListHouseholdMembers(ctx context.Context, householdID uuid.UUID)
 //
 // Counts only, and it opens the household's scope to read them, because every
 // table it counts is policy protected. It exposes no row: the screen shows what
-// a delete would destroy so somebody can decide, not what the chores are.
+// a delete would destroy so somebody can decide, not what the tasks are.
 func (a *Admin) HouseholdDetail(
 	ctx context.Context, actor, householdID uuid.UUID,
 ) (dbgen.Household, HouseholdDeleteImpact, error) {

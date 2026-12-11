@@ -1,7 +1,7 @@
 {
   "name": "Upkeepd",
   "short_name": "Upkeepd",
-  "description": "Track the recurring chores and maintenance of everyday life.",
+  "description": "Track the recurring tasks and maintenance of everyday life.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

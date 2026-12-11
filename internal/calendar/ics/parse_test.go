@@ -77,7 +77,7 @@ func TestParseCompletionIsNotClearedByALaterProperty(t *testing.T) {
 }
 
 // Half done is not done. Treating any non-zero progress as a completion closes
-// chores nobody finished.
+// tasks nobody finished.
 func TestParsePartialProgressIsNotACompletion(t *testing.T) {
 	for _, pct := range []string{"1", "50", "99", "0"} {
 		got := Parse("BEGIN:VTODO\r\nUID:a@upkeepd\r\nPERCENT-COMPLETE:" + pct + "\r\nEND:VTODO\r\n")

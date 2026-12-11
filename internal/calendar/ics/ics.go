@@ -171,7 +171,7 @@ func writeEvent(b *strings.Builder, e Event) {
 	// Marks the events Upkeepd owns, so a later reconciliation can tell its
 	// own entries from ones a user added by hand.
 	write(b, "X-UPKEEPD", "1")
-	// Busy time is wrong for a chore: it should not make somebody look
+	// Busy time is wrong for a task: it should not make somebody look
 	// unavailable for a meeting.
 	write(b, "TRANSP", "TRANSPARENT")
 	write(b, "END", "VEVENT")
@@ -257,7 +257,7 @@ func iso8601Duration(d time.Duration) string {
 	minutes := int(d.Minutes())
 	if minutes < 1 {
 		// Never advertise a sub-minute poll. An hour is the shortest interval
-		// worth suggesting for a feed of household chores, and a tighter hint
+		// worth suggesting for a feed of household tasks, and a tighter hint
 		// would just invite providers to ignore it.
 		return "PT1H"
 	}
