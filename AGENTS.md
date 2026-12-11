@@ -39,7 +39,15 @@ Add regression tests for fixes. Test authorization and household isolation when 
 
 History uses short, imperative subjects, such as `Update README for the completed feature set`. Keep commits focused. Do not add AI mentions or co-author trailers.
 
+Changes reach `main` through pull requests, merged by squash. CI must pass first. Repository admins can bypass the rules, including force pushes, for emergencies.
+
 PR descriptions should explain the change, link relevant issues, and list test results. Include screenshots for visible UI changes.
+
+## Releases
+
+Release notes are the pull requests merged since the last tag, grouped by label as `.github/release.yml` sets. Give each pull request a title a user can understand and one label: `enhancement`, `bug`, `security` or `dependencies`. Nothing in the repository collects notes, so pull requests never conflict over them.
+
+To release, push an annotated tag `vX.Y.Z` on a commit of `main`. Text after the tag message's first line is put above the list as a summary: `git tag -a v0.2.0 -m v0.2.0 -m "Summary."`.
 
 ## Security and schema changes
 

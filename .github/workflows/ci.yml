@@ -268,6 +268,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The summary is the annotated tag's message after its subject line.
+      # It is read through the API because a shallow checkout of a tag can
+      # turn it into a lightweight one and lose the message.
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -275,5 +278,12 @@ jobs:
         run: |
           prerelease=()
           case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          : > "$RUNNER_TEMP/notes.md"
+          if [ "${ref%% *}" = tag ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/${ref#* }" --jq .message |
+              sed -E '1,/^$/d; /^-----BEGIN (PGP|SSH) SIGNATURE-----$/,$d' > "$RUNNER_TEMP/notes.md"
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "${prerelease[@]}"
+            --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
+            --generate-notes "${prerelease[@]}"

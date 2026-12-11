@@ -1,0 +1,14 @@
+# Groups the pull requests in each release's generated notes. A pull request
+# goes in the first category whose label it carries.
+changelog:
+  categories:
+    - title: Security
+      labels: [security]
+    - title: Added and changed
+      labels: [enhancement]
+    - title: Fixed
+      labels: [bug]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Other
+      labels: ["*"]
