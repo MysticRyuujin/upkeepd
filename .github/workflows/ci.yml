@@ -49,6 +49,14 @@ jobs:
       - name: Workflows
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
+      # Here rather than in the release job, so a tag with no notes fails
+      # before the image is pushed.
+      - name: Release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: ./scripts/release-notes.sh "$TAG" >/dev/null
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -268,6 +276,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -275,5 +286,7 @@ jobs:
         run: |
           prerelease=()
           case "$TAG" in *-*) prerelease=(--prerelease) ;; esac
+          ./scripts/release-notes.sh "$TAG" > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --generate-notes "${prerelease[@]}"
+            --verify-tag --notes-file "$RUNNER_TEMP/notes.md" \
+            --generate-notes "${prerelease[@]}"

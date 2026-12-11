@@ -39,7 +39,13 @@ Add regression tests for fixes. Test authorization and household isolation when 
 
 History uses short, imperative subjects, such as `Update README for the completed feature set`. Keep commits focused. Do not add AI mentions or co-author trailers.
 
+Changes reach `main` through pull requests, merged by squash. CI must pass first. Repository admins can bypass the rules, including force pushes, for emergencies.
+
 PR descriptions should explain the change, link relevant issues, and list test results. Include screenshots for visible UI changes.
+
+## Releases
+
+A user-visible change adds a line under `## Unreleased` in `CHANGELOG.md`, in the same pull request. To release, rename that heading to the version, such as `## v0.1.4`, merge it, and push an annotated tag `vX.Y.Z` on that commit. The release job publishes the version's section as the GitHub release notes. A tag with no section fails the lint job, before the image is pushed.
 
 ## Security and schema changes
 
