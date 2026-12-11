@@ -45,7 +45,7 @@ PR descriptions should explain the change, link relevant issues, and list test r
 
 ## Releases
 
-Release notes are the pull requests merged since the last tag, grouped by label as `.github/release.yml` sets. Give each pull request a title a user can understand and one label: `enhancement`, `bug`, `security` or `dependencies`. Nothing in the repository collects notes, so pull requests never conflict over them.
+Release notes are the pull requests merged since the last tag, grouped by label as `.github/release.yml` sets. Give each pull request a title a user can understand and one label: `enhancement`, `bug`, `security`, `dependencies` or `documentation`. Nothing in the repository collects notes, so pull requests never conflict over them.
 
 To release, push an annotated tag `vX.Y.Z` on a commit of `main`. Text after the tag message's first line is put above the list as a summary: `git tag -a v0.2.0 -m v0.2.0 -m "Summary."`.
 

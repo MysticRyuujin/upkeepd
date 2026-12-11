@@ -15,4 +15,4 @@
 - [ ] Regression test added for a fix
 - [ ] OpenAPI and LLM docs updated if API behavior changed
 - [ ] Screenshots added for visible UI changes
-- [ ] A label set: `enhancement`, `bug`, `security` or `dependencies`
+- [ ] A label set: `enhancement`, `bug`, `security`, `dependencies` or `documentation`
