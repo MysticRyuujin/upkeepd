@@ -36,3 +36,8 @@ instance.key
 .vscode/
 *.swp
 .DS_Store
+
+# The optional backup service: rclone.conf holds a login, and the age identity
+# opens every archive.
+/rclone/
+identity.txt
