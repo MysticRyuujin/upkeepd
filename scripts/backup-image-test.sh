@@ -77,7 +77,7 @@ for _ in $(seq 1 60); do
 done
 docker exec "$NAME" /opt/upkeepd/backup-service.sh healthy || fail "not healthy after the first backup"
 FIRST=$(shell 'cd /remote; ls')
-[[ "$FIRST" =~ ^upkeepd-[0-9TZ]+\.tar\.gz\.age$ ]] || fail "the remote holds: $FIRST"
+[[ "$FIRST" =~ ^upkeepd-[0-9TZ]+\.tar\.zst\.age$ ]] || fail "the remote holds: $FIRST"
 shell "cmp /backups/$FIRST /remote/$FIRST; [ \$(head -c 21 /remote/$FIRST) = age-encryption.org/v1 ]" \
     || fail "the remote copy is not the encrypted archive"
 docker exec "$NAME" /opt/upkeepd/backup-service.sh if-due

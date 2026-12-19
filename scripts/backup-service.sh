@@ -14,8 +14,8 @@ KEEP_MONTHLY=${UPKEEPD_BACKUP_KEEP_MONTHLY:-6}
 RECIPIENTS=${UPKEEPD_BACKUP_AGE_RECIPIENTS:-}
 REMOTE=${UPKEEPD_BACKUP_REMOTE:-}
 
-ENCRYPTED='^upkeepd-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$'
-ARCHIVE='^upkeepd-[0-9]{8}T[0-9]{6}Z\.tar\.gz(\.age)?$'
+ENCRYPTED='^upkeepd-[0-9]{8}T[0-9]{6}Z\.tar\.(zst|gz)\.age$'
+ARCHIVE='^upkeepd-[0-9]{8}T[0-9]{6}Z\.tar\.(zst|gz)(\.age)?$'
 MAX_AGE_HOURS=26
 
 log() { echo "$(date -Iseconds) $*"; }
@@ -63,7 +63,7 @@ create_archive() {
     WORK_DIRS+=("$work")
     # The service cannot stop the app, so it accepts what --live costs.
     "$SCRIPTS/backup.sh" --live "$work" >/dev/null
-    archive=$(find "$work" -maxdepth 1 -name 'upkeepd-*.tar.gz')
+    archive=$(find "$work" -maxdepth 1 -name 'upkeepd-*.tar.zst')
     name=${archive##*/}
     if [ -n "$RECIPIENTS" ]; then
         tr -s ', \t' '\n' <<< "$RECIPIENTS" > "$work/recipients"
@@ -185,15 +185,16 @@ healthy() {
 }
 
 restore() {
-    local archive=${1:?usage: restore <archive>} identity work
+    local archive=${1:?usage: restore <archive>} identity work plain
     if [[ "$archive" == *.age ]]; then
         identity=${UPKEEPD_BACKUP_AGE_IDENTITY:-/identity}
         [ -r "$identity" ] || die "mount the age identity at $identity to open $archive"
         work=$(mktemp -d)
         # shellcheck disable=SC2064  # The path is fixed here.
         trap "rm -rf '$work'" EXIT
-        age --decrypt --identity "$identity" --output "$work/backup.tar.gz" "$archive"
-        archive="$work/backup.tar.gz"
+        plain="$work/$(basename "$archive" .age)"
+        age --decrypt --identity "$identity" --output "$plain" "$archive"
+        archive=$plain
     fi
     "$SCRIPTS/restore.sh" "$archive"
 }

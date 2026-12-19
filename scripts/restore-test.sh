@@ -136,7 +136,7 @@ echo "refused, nothing published"
 
 echo "== backing up =="
 UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" ./scripts/backup.sh "$BACKUP_DIR" >/dev/null
-ARCHIVE=$(find "$BACKUP_DIR" -name '*.tar.gz' | head -1)
+ARCHIVE=$(find "$BACKUP_DIR" -name '*.tar.zst' | head -1)
 [ -n "$ARCHIVE" ] || fail "backup.sh published no archive"
 [ "$(find "$BACKUP_DIR" -mindepth 1 | wc -l)" -eq 1 ] || fail "backup.sh left its staging behind"
 
@@ -222,7 +222,7 @@ expect_unchanged "a database with another schema"
 UPKEEPD_ADMIN_DATABASE_URL="$ADMIN_URL" UPKEEPD_DATA_DIR="$DATA" \
     ./scripts/backup.sh "$WORK/other-backups" >/dev/null
 admin_sql "DROP SCHEMA other CASCADE;"
-OTHER_ARCHIVE=$(find "$WORK/other-backups" -name '*.tar.gz' | head -1)
+OTHER_ARCHIVE=$(find "$WORK/other-backups" -name '*.tar.zst' | head -1)
 [ -n "$OTHER_ARCHIVE" ] || fail "backup.sh published no archive of the database with another schema"
 if restore "$OTHER_ARCHIVE" >/dev/null 2>"$WORK/schema.err"; then
     fail "restore.sh accepted an archive with another schema"
@@ -235,7 +235,7 @@ echo "refused, files, key and database unchanged"
 repack() {
     local dir="$WORK/repack-$1" name
     mkdir -p "$dir"
-    tar -xzf "$ARCHIVE" -C "$dir"
+    zstd -dqc "$ARCHIVE" | tar -xf - -C "$dir"
     name=$(basename "$(find "$dir" -maxdepth 1 -name 'upkeepd-*')")
     (cd "$dir/$name" && eval "$2")
     tar -czf "$WORK/$1.tar.gz" -C "$dir" "$name"
@@ -344,7 +344,7 @@ echo "instance secret restored with mode $PERM"
 echo "== an archive without avatars keeps the current ones =="
 OLD="$WORK/old"
 mkdir -p "$OLD"
-tar -xzf "$ARCHIVE" -C "$OLD"
+zstd -dqc "$ARCHIVE" | tar -xf - -C "$OLD"
 OLD_NAME=$(basename "$(find "$OLD" -maxdepth 1 -name 'upkeepd-*')")
 rm -rf "${OLD:?}/$OLD_NAME/avatars"
 tar -czf "$WORK/old.tar.gz" -C "$OLD" "$OLD_NAME"
