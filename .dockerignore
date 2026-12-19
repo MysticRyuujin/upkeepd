@@ -27,3 +27,6 @@ docs/*
 !docs/llms.txt
 deploy
 *.md
+backups
+rclone
+identity.txt

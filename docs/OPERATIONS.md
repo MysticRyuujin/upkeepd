@@ -91,6 +91,69 @@ Use it when taking the instance down costs more than the risk. An archive taken
 that way is still worth having: only files written or deleted during the run
 are affected.
 
+### Scheduled backups
+
+The `upkeepd-backup` image runs `backup.sh --live` once a day. It can encrypt
+each archive and copy it off the host. With the bundled compose stack:
+
+```sh
+docker compose --profile backup up -d
+```
+
+The first backup runs at once, and the next ones at `UPKEEPD_BACKUP_HOUR`.
+Archives go to `./backups`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `UPKEEPD_BACKUP_HOUR` | `3` | Hour of the daily backup, in the `TZ` of the container |
+| `UPKEEPD_BACKUP_KEEP_DAILY` | `14` | Newest archives to keep |
+| `UPKEEPD_BACKUP_KEEP_MONTHLY` | `6` | Months whose first archive is also kept |
+| `UPKEEPD_BACKUP_AGE_RECIPIENTS` | none | [age](https://age-encryption.org) public keys, separated by commas or spaces |
+| `UPKEEPD_BACKUP_REMOTE` | none | [rclone](https://rclone.org) remote and path for a second copy |
+
+**Encryption.** Run `age-keygen -o identity.txt` on another computer. Set
+`UPKEEPD_BACKUP_AGE_RECIPIENTS` to its public key. The host can then write
+archives but cannot open them. Keep `identity.txt` somewhere that survives the
+loss of the host. Nobody can open the archives without it.
+
+**A copy off the host.** Put an `rclone.conf` in `./rclone`, and set
+`UPKEEPD_BACKUP_REMOTE`, for example `gdrive:Upkeepd`. The service refuses a
+remote without a recipient, because an archive holds the key to every stored
+credential. The rotation applies to both copies. It deletes only files with
+the name of an archive, and only after rclone has compared the copies.
+
+**Failures.** The container is unhealthy when the last run failed, or when the
+last good run is more than 26 hours old. A failed run is tried again after an
+hour. A failed upload keeps the local archive, and the next run uploads it.
+Monitor the health of the container, because nothing else reports a failure.
+
+To make an extra archive, for example before an upgrade:
+
+```sh
+docker compose --profile backup exec backup /opt/upkeepd/backup-service.sh now
+```
+
+To restore an encrypted archive, stop Upkeepd and run the same image with the
+identity file:
+
+```sh
+docker compose stop upkeepd
+export PGPASSWORD="$(sed -n 's/^POSTGRES_ADMIN_PASSWORD=//p' .env)"
+docker run --rm --network upkeepd_default \
+  -v upkeepd_upkeepd-data:/data \
+  -v "$PWD/backups:/backups:ro" \
+  -v "$PWD/identity.txt:/identity:ro" \
+  -e PGPASSWORD \
+  -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
+  -e UPKEEPD_DATA_OWNER=65532:65532 \
+  ghcr.io/mysticryuujin/upkeepd-backup:latest \
+  restore /backups/upkeepd-20260901T120000Z.tar.gz.age &&
+  docker compose start upkeepd
+```
+
+Delete `identity.txt` from the host after that. [Restore](#restore) explains
+what the script does and how to undo it.
+
 ### Why backup needs an admin connection
 
 Upkeepd connects as a role that row-level security applies to. `pg_dump`
@@ -214,6 +277,9 @@ Run it yourself after changing anything about the database or the deployment:
 ```sh
 ./scripts/restore-test.sh
 ```
+
+`scripts/backup-image-test.sh` does the same for the `upkeepd-backup` image:
+schedule, encryption, upload, rotation, a failed upload, and a restore.
 
 An untested backup is a guess.
 

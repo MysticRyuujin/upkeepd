@@ -100,6 +100,33 @@ services:
       timeout: 5s
       retries: 10
 
+  # Optional. Daily backups of the database, the instance secret and the
+  # uploads: docker compose --profile backup up -d. See "Scheduled backups" in
+  # docs/OPERATIONS.md before relying on it.
+  backup:
+    image: ghcr.io/mysticryuujin/upkeepd-backup:latest
+    profiles: [backup]
+    restart: unless-stopped
+    depends_on:
+      # Its first start creates the instance secret that the backup needs.
+      upkeepd:
+        condition: service_healthy
+    environment:
+      UPKEEPD_ADMIN_DATABASE_URL: postgres://postgres@db:5432/upkeepd
+      PGPASSWORD: ${POSTGRES_ADMIN_PASSWORD:?set a Postgres admin password}
+      TZ: ${UPKEEPD_BACKUP_TZ:-UTC}
+      UPKEEPD_BACKUP_HOUR: ${UPKEEPD_BACKUP_HOUR:-3}
+      UPKEEPD_BACKUP_KEEP_DAILY: ${UPKEEPD_BACKUP_KEEP_DAILY:-14}
+      UPKEEPD_BACKUP_KEEP_MONTHLY: ${UPKEEPD_BACKUP_KEEP_MONTHLY:-6}
+      UPKEEPD_BACKUP_AGE_RECIPIENTS: ${UPKEEPD_BACKUP_AGE_RECIPIENTS:-}
+      UPKEEPD_BACKUP_REMOTE: ${UPKEEPD_BACKUP_REMOTE:-}
+      RCLONE_CONFIG: /config/rclone.conf
+    volumes:
+      - upkeepd-data:/data:ro
+      - ./backups:/backups
+      # Holds rclone.conf, for a remote.
+      - ./rclone:/config
+
 volumes:
   upkeepd-data:
   upkeepd-postgres:

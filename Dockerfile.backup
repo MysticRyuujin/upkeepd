@@ -1,0 +1,19 @@
+# syntax=docker/dockerfile:1
+
+# The scheduled backup container. See "Scheduled backups" in
+# docs/OPERATIONS.md.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+# pg_dump refuses a server newer than itself, so the client major follows the
+# db service in docker-compose.yml. rclone needs the CA certificates.
+RUN apk add --no-cache \
+    age bash ca-certificates coreutils postgresql18-client rclone tzdata
+
+COPY scripts/backup-service.sh scripts/backup.sh scripts/restore.sh /opt/upkeepd/
+COPY scripts/lib /opt/upkeepd/lib
+
+VOLUME /backups
+HEALTHCHECK --interval=5m --timeout=10s --start-period=15m --retries=1 \
+  CMD ["/opt/upkeepd/backup-service.sh", "healthy"]
+ENTRYPOINT ["/opt/upkeepd/backup-service.sh"]
+CMD ["serve"]
