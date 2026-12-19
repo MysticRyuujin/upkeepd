@@ -14,7 +14,7 @@ set -euo pipefail
 # database dumps.
 umask 077
 
-ARCHIVE=${1:?usage: restore.sh <backup.tar.gz>}
+ARCHIVE=${1:?usage: restore.sh <backup.tar.zst>}
 
 ADMIN_URL=${UPKEEPD_ADMIN_DATABASE_URL:-}
 if [ -z "$ADMIN_URL" ]; then
@@ -52,7 +52,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tar -xzf "$ARCHIVE" -C "$WORK"
+# Archives from before v0.1.6 are gzip.
+case "$ARCHIVE" in
+    *.gz) tar -xzf "$ARCHIVE" -C "$WORK" ;;
+    *) zstd -dqc "$ARCHIVE" | tar -xf - -C "$WORK" ;;
+esac
 SRC=$(find "$WORK" -maxdepth 1 -type d -name 'upkeepd-*' | head -1)
 if [ -z "$SRC" ] || [ ! -f "$SRC/upkeepd.dump" ]; then
     echo "restore.sh: archive does not look like an Upkeepd backup" >&2

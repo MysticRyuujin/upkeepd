@@ -96,7 +96,7 @@ mkdir -p "$OUT_DIR"
 STAGING=$(mktemp -d "$OUT_DIR/.upkeepd-XXXXXX")
 trap 'rm -rf "$STAGING"' EXIT
 DEST="$STAGING/upkeepd-$STAMP"
-FINAL="$OUT_DIR/upkeepd-$STAMP.tar.gz"
+FINAL="$OUT_DIR/upkeepd-$STAMP.tar.zst"
 mkdir "$DEST"
 
 for dir in attachments avatars; do
@@ -120,18 +120,19 @@ done
 # check above insists on unless --live says otherwise.
 echo "dumping database..."
 # Custom format so pg_restore can run in parallel and select objects.
-pg_dump --format=custom --no-owner --no-privileges \
+# Not compressed here, because zstd does better on the whole archive.
+pg_dump --format=custom --compress=none --no-owner --no-privileges \
     --file "$DEST/upkeepd.dump" --dbname "$ADMIN_URL"
 
 echo "copying instance secret..."
 cp "$DATA_DIR/instance.key" "$DEST/instance.key"
 chmod 600 "$DEST/instance.key"
 
-tar -czf "$DEST.tar.gz" -C "$STAGING" "upkeepd-$STAMP"
-tar -tzf "$DEST.tar.gz" >/dev/null
-chmod 600 "$DEST.tar.gz"
+tar -cf - -C "$STAGING" "upkeepd-$STAMP" | zstd -q -10 -T0 -o "$DEST.tar.zst"
+zstd -dqc "$DEST.tar.zst" | tar -tf - >/dev/null
+chmod 600 "$DEST.tar.zst"
 # ln refuses an existing name, where mv would replace another run's archive.
-if ! ln "$DEST.tar.gz" "$FINAL"; then
+if ! ln "$DEST.tar.zst" "$FINAL"; then
     echo "backup.sh: could not publish $FINAL. Another backup may have taken the name." >&2
     exit 1
 fi

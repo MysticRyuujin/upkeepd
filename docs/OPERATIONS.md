@@ -47,8 +47,8 @@ The names `upkeepd_default` and `upkeepd_upkeepd-data` come from the compose
 project name, `upkeepd`. The container runs as root, so root owns the archive
 in `./backups`.
 
-For any other deployment, run the script on a host with the PostgreSQL 18
-client tools. Give it an admin connection and the directory that Upkeepd uses
+For any other deployment, run the script on a host with `zstd` and the
+PostgreSQL 18 client tools. Give it an admin connection and the directory that Upkeepd uses
 as `UPKEEPD_DATA_DIR`:
 
 ```sh
@@ -147,7 +147,7 @@ docker run --rm --network upkeepd_default \
   -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
   -e UPKEEPD_DATA_OWNER=65532:65532 \
   ghcr.io/mysticryuujin/upkeepd-backup:latest \
-  restore /backups/upkeepd-20260901T120000Z.tar.gz.age &&
+  restore /backups/upkeepd-20260901T120000Z.tar.zst.age &&
   docker compose start upkeepd
 ```
 
@@ -185,7 +185,7 @@ docker run --rm --network upkeepd_default \
   -e PGPASSWORD \
   -e UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres@db:5432/upkeepd \
   -e UPKEEPD_DATA_OWNER=65532:65532 \
-  postgres:18 /scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz &&
+  postgres:18 /scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.zst &&
   docker compose start upkeepd
 ```
 
@@ -200,7 +200,7 @@ For any other deployment:
 ```sh
 export UPKEEPD_ADMIN_DATABASE_URL=postgres://postgres:PASSWORD@db.example.internal:5432/upkeepd
 export UPKEEPD_DATA_DIR=/srv/upkeepd/data
-./scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.gz
+./scripts/restore.sh /backups/upkeepd-20260901T120000Z.tar.zst
 ```
 
 The script changes nothing live until it has staged the backup and saved the
