@@ -141,7 +141,7 @@ func (c *Config) MountPath() string {
 
 // URL builds an absolute URL for a path relative to the mount point.
 func (c *Config) URL(elem ...string) string {
-	return c.BaseURL.JoinPath(elem...).String()
+	return c.BaseURL.JoinPath(elem...).String() //nolint:gosec // G125: callers pass only fixed route segments.
 }
 
 func parseBaseURL(raw string) (*url.URL, error) {

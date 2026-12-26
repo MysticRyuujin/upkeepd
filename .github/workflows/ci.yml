@@ -40,7 +40,7 @@ jobs:
       # golangci-lint runs vet as one of its linters, so this covers both.
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
-          version: v2.15.0
+          version: v2.16.0
 
       # ubuntu-latest ships shellcheck, so this needs no install step.
       - name: Shell scripts
@@ -91,7 +91,7 @@ jobs:
           cache: true
       # Reports only vulnerabilities in code the binary can reach, so a hit
       # here is worth acting on rather than triaging.
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   web:
     runs-on: ubuntu-latest
@@ -134,7 +134,7 @@ jobs:
       # version and fail on any difference.
       - name: Generated code is current
         run: |
-          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate
+          go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0 generate
           git diff --exit-code -- internal/store/dbgen
 
   image:
@@ -231,7 +231,7 @@ jobs:
       # Fork pull requests get a read-only token, and a private repository
       # has no code scanning without a paid plan. The upload fails in both,
       # even though the scan itself passed.
-      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         if: always() && steps.scan.outputs.sarif != '' && !github.event.repository.private && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
