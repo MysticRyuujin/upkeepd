@@ -88,9 +88,11 @@ docker stop "$NAME" >/dev/null
 
 echo "== the rotation is the same on both sides =="
 # shellcheck disable=SC2016  # Expanded inside the container.
-shell 'for dir in /backups /remote; do cd $dir
-    for stamp in 20200101 20200120 20200215 20200220 20200301 20200302; do
-        echo $stamp > upkeepd-${stamp}T030000Z.tar.gz.age; done; done
+shell 'for stamp in 20200101 20200120 20200215 20200220 20200301 20200302; do
+        archive=upkeepd-${stamp}T030000Z.tar.gz.age
+        echo "$stamp" > "/backups/$archive"
+        cp -p "/backups/$archive" "/remote/$archive"
+    done
     echo mine > /remote/notes.txt; rm /backups/upkeepd-20200302*'
 image "$IMAGE" now >/dev/null
 # Two newest, and the first archive of the two newest months. The current
@@ -118,8 +120,12 @@ image "$IMAGE" healthy >/dev/null || fail "unhealthy after the retry"
 echo "== a remote copy that differs fails the run and deletes nothing =="
 shell "echo damaged > /remote/$LATEST"
 if image "$IMAGE" now >/dev/null 2>&1; then fail "a damaged remote copy went unnoticed"; fi
+PREVIOUS=$(shell 'ls /backups | tail -n 1')
+[ "$PREVIOUS" != "$LATEST" ] || fail "the failed run replaced the previous archive"
 shell "rm /remote/$LATEST"
 image "$IMAGE" now >/dev/null
+shell "cmp /backups/$PREVIOUS /remote/$PREVIOUS" || fail "the recovery changed the previous archive"
+[ "$(shell 'ls /backups | tail -n 1')" != "$PREVIOUS" ] || fail "the recovery reused an archive name"
 
 echo "== the remote copy restores =="
 admin_sql "UPDATE households SET name = 'After'"

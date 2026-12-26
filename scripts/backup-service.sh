@@ -57,10 +57,14 @@ kept() {
 }
 
 create_archive() {
-    local work archive name
+    local work archive name base
     rm -f "$OUT_DIR"/.partial-*
     work=$(mktemp -d)
     WORK_DIRS+=("$work")
+    # Archive names have one-second precision. Hold the backup lock until
+    # a second run can use a new name without replacing the first copy.
+    base="$OUT_DIR/upkeepd-$(date -u +%Y%m%dT%H%M%SZ).tar.zst"
+    if [[ -e "$base" || -e "$base.age" ]]; then sleep 1; fi
     # The service cannot stop the app, so it accepts what --live costs.
     "$SCRIPTS/backup.sh" --live "$work" >/dev/null
     archive=$(find "$work" -maxdepth 1 -name 'upkeepd-*.tar.zst')
@@ -73,7 +77,7 @@ create_archive() {
     else
         cp "$archive" "$OUT_DIR/.partial-$name"
     fi
-    mv "$OUT_DIR/.partial-$name" "$OUT_DIR/$name"
+    mv --update=none-fail "$OUT_DIR/.partial-$name" "$OUT_DIR/$name"
     rm -rf "$work"
     touch "$OUT_DIR/.last-archive"
     log "wrote $name"
