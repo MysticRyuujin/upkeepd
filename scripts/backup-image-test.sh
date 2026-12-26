@@ -88,9 +88,11 @@ docker stop "$NAME" >/dev/null
 
 echo "== the rotation is the same on both sides =="
 # shellcheck disable=SC2016  # Expanded inside the container.
-shell 'for dir in /backups /remote; do cd $dir
-    for stamp in 20200101 20200120 20200215 20200220 20200301 20200302; do
-        echo $stamp > upkeepd-${stamp}T030000Z.tar.gz.age; done; done
+shell 'for stamp in 20200101 20200120 20200215 20200220 20200301 20200302; do
+        archive=upkeepd-${stamp}T030000Z.tar.gz.age
+        echo "$stamp" > "/backups/$archive"
+        cp -p "/backups/$archive" "/remote/$archive"
+    done
     echo mine > /remote/notes.txt; rm /backups/upkeepd-20200302*'
 image "$IMAGE" now >/dev/null
 # Two newest, and the first archive of the two newest months. The current
