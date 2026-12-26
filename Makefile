@@ -3,7 +3,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/MysticRyuujin/upkeepd/internal/api.Version=$(VERSION)
 
 GO_DIRS := api cmd docs internal
-GOLANGCI_LINT_VERSION ?= v2.15.0
+GOLANGCI_LINT_VERSION ?= v2.16.0
 ACTIONLINT_VERSION ?= v1.7.12
 
 .PHONY: all build web test test-integration lint lint-go lint-web lint-shell lint-actions \
